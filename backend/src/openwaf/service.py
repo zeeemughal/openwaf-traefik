@@ -66,14 +66,12 @@ class Service:
         """Generate + lint. Returns files; raises ConfigError / GenerateError."""
         files = self.generate(cfg)
         # custom rules are the user's own text: `httpd -t` checks them; the linter checks what OpenWAF generates
-        plain = cfg.model_copy(update={"custom_rules": ""})
-        problems = lint(self.generate(plain)) if cfg.custom_rules else lint(files)
+        problems = lint(generator.without_custom_rules(files))
         if problems:
             raise ConfigError(["generator produced invalid rules (please report this bug):"] + problems)
         return files
 
-    def _apply_cfg(self, cfg: Config):
-        files = self._check(cfg)
+    def _apply_files(self, files: dict):
         res = applymod.apply_files(files, self.s.rules_dir, self.s.engine_rules_dir, self.s.status_file,
                                    self.s.reload_timeout)
         return res
@@ -102,12 +100,12 @@ class Service:
                 data = config.to_dict(cfg)
                 summary = mutate(data)
                 new = config.parse(data)
-                self._check(new)
+                files = self._check(new)
                 config.save(new, self.s.config_file)
                 result = {"ok": True, "change": summary}
                 if apply_now:
                     try:
-                        res = self._apply_cfg(new)
+                        res = self._apply_files(files)
                     except Exception:
                         self._restore_config(old_text)
                         raise
@@ -260,7 +258,7 @@ class Service:
         result = {}
         try:
             with self._locked():
-                res = self._apply_cfg(self.load())
+                res = self._apply_files(self._check(self.load()))
             result = {"ok": res.ok, **res.as_dict()}
             if not res.ok:
                 result["error"] = f"engine rejected the new rules ({res.result}): {res.message} - previous rules restored"
@@ -349,7 +347,7 @@ class Service:
         if any(r.get("updated") for r in res.values()) and lists.needed(cfg):
             try:
                 with self._locked():
-                    a = self._apply_cfg(self.load())
+                    a = self._apply_files(self._check(self.load()))
                 result["apply"] = a.as_dict()
                 result["ok"] = result["ok"] and a.ok
             except (ConfigError, generator.GenerateError) as e:

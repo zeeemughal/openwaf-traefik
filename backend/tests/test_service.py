@@ -149,3 +149,17 @@ def test_write_failure_is_rolled_back_and_audited(basic_config, watcher, monkeyp
     assert open(basic_config.config_file).read() == yml
     last = audit.tail(basic_config.audit_trail)[-1]
     assert last["command"] == "mode set" and last["result"]["ok"] is False
+
+
+def test_one_change_generates_the_rules_once(basic_config, watcher, monkeypatch):
+    """Review finding A9: validate + lint + apply reuse one generated set."""
+    from openwaf import generator
+    calls = []
+    real = generator.generate
+    monkeypatch.setattr(generator, "generate", lambda *a, **k: calls.append(1) or real(*a, **k))
+    s = svc(basic_config)
+    s.custom_rules_set('SecRule REQUEST_HEADERS:X-T "@streq x" "id:10005,phase:1,deny"\n')
+    assert len(calls) == 1
+    calls.clear()
+    s.apply()
+    assert len(calls) == 1
