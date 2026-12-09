@@ -24,7 +24,7 @@ api_status() { # PATH [TOKEN] - HTTP status of a REST API call, from another con
   local auth=()
   [ -n "${2:-}" ] && auth=(--header "Authorization: Bearer $2")
   # busybox wget prints the status as a header line (-S) or, for errors, in its error message
-  dc exec -T traefik wget -q -S -O /dev/null "${auth[@]}" "http://backend:8080$1" 2>&1 |
+  dc exec -T traefik wget -q -S -O /dev/null ${auth[@]+"${auth[@]}"} "http://backend:8080$1" 2>&1 |
     grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
 }
 
