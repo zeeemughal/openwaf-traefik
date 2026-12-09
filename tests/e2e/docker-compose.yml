@@ -56,3 +56,25 @@ services:
       - traefik.enable=true
       - traefik.http.routers.app.rule=Host(`app.localhost`)
       - traefik.http.routers.app.entrypoints=web,bare
+      # second site on the same app: per-site modes are matched by the Host header
+      - traefik.http.routers.app2.rule=Host(`monitor.localhost`)
+      - traefik.http.routers.app2.entrypoints=web
+  # OpenWAF backend (built from backend/): shares the rules dir, the reload status and the audit log with the engine.
+  # No docker.sock. The REST API is enabled here for the tests (it is off by default); the port is not published.
+  backend:
+    build: ../../backend
+    environment:
+      - OPENWAF_API=on
+      - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret
+      - OPENWAF_LISTEN_HOST=0.0.0.0
+      - OPENWAF_TRAEFIK_API=http://traefik:8080
+      - OPENWAF_TEST_URL=http://traefik
+      - OPENWAF_TEST_HOST=app.localhost
+      - OPENWAF_COLLECT_INTERVAL=3
+    volumes:
+      - backend-data:/data
+      - ./run/rules:/rules
+      - ./run/status:/status:ro
+      - ./run/logs:/var/log/modsec
+volumes:
+  backend-data:

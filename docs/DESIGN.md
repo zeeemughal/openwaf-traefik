@@ -1,6 +1,7 @@
 # OpenWAF for Traefik – design
 
-Status: plugin + engine done and tested (see `docs/research-step1-2.md`); backend in progress.
+Status: plugin + engine done and tested (see `docs/research-step1-2.md`); backend core, CLI, MCP server and REST API
+implemented and tested (unit tests + e2e) on branch `backend` – early development, not production ready. Web UI: later.
 
 ## Goal
 A free WAF for any Traefik v3 (plain Docker/Compose, Swarm, Dokploy, Coolify, Kubernetes later). Same engine and
@@ -81,6 +82,52 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> openwaf-engine (offi
 5. Backend container (python:3.12-slim based) added to `tests/e2e` compose: shares the rules dir and audit log with
    the engine. E2E grows: per-site Monitor vs Block via Host header, IP block, exclusion, logs collected, apply
    rollback on an invalid custom rule, CLI + MCP smoke tests.
+
+## Backend decisions
+Made while building the backend (simplest secure option where the spec left a choice):
+- **Layers – run only what you need.** (1) Plugin + engine work on their own; rule files in the CRS plugin dir can be
+  written by hand (the watcher reloads them). (2) The backend container has **no web UI**; it runs the log collector,
+  and the REST API and the network MCP server (streamable HTTP) are **off unless enabled** (`OPENWAF_API=on`,
+  `OPENWAF_MCP_HTTP=on`). A CLI-only install opens no ports; MCP over stdio via `docker exec -i ... openwaf mcp` needs
+  none. (3) The UI will be a separate optional container calling the REST API (compose profile `ui`), not built yet.
+- **Default mode `block`** (YAML `mode: block|monitor`; `detect` is accepted as an alias of `monitor`). The engine
+  already blocks without the backend, so installing the backend does not silently weaken protection.
+- **Config model**: pydantic models with `extra=forbid`; errors name the field (`sites.app.example.com.mode: ...`).
+  YAML 1.1 `off`/`on` are read as the words. Site keys are hosts (lower-cased, `*.example.com` allowed, optional
+  `aliases`); a `site:` reference in access rules / URL allowlist / exclusions may be any host. Saving rewrites the YAML
+  (comments are not preserved; the CLI/MCP/API edit it, users may also edit it by hand and run `openwaf apply`).
+- **Custom rules** are an allowlist of plain rule directives (`SecRule`, `SecAction`, `SecMarker`,
+  `SecRuleRemove*`, `SecRuleUpdate*`); `exec:`, `SecRuleScript`, `@inspectFile`, `*FromFile` operators and OpenWAF/
+  CRS/engine id ranges are rejected – they can be set over the REST API and MCP. Syntax is checked by `httpd -t`.
+- **Generated layout**: `openwaf-config.conf` (global paranoia: blocking *and* detection level – CRS 901500 rejects
+  detection < blocking – and inbound threshold), `openwaf-before.conf` (everything else, custom rules last),
+  `openwaf-after.conf` (global exclusions, deny status); list files in `openwaf-lists/` referenced by the engine-side
+  path. Only referenced lists are written (the watcher hashes every file in the dir). Rate limiting, CRS category
+  toggles and response inspection from OpenWAF aaPanel are not ported yet.
+- **Monitor mode** raises the CRS inbound threshold only; OpenWAF's own rules (IP lists, access rules, countries,
+  anonymous networks in `block`, direct-IP) and the image's own request-body/multipart deny rules (200002–200007)
+  still enforce – they protect the parser, not the application.
+- **Missing list data is an error**: country / anonymous-network rules are refused with "run `openwaf lists update`"
+  instead of being skipped (an allow-only country rule without data would lock everyone out; a skipped block rule
+  would be a silent gap).
+- **Apply**: generate + lint, then swap file by file (temp file next to the target + `os.replace`, lists first, conf
+  files last, stale lists removed, conf files never deleted), compute the watcher's checksum from disk with
+  engine-side paths, wait for `reload.json` with that checksum (reports with other checksums are ignored), restore the
+  previous files on `invalid`/`error`/timeout and wait for the engine to reload them. Changes from the CLI/MCP/API
+  edit `openwaf.yml` and apply in one transaction under a lock; a rejected apply restores `openwaf.yml` too.
+- **Backend user uid/gid 999** = the engine's `httpd` user: ModSecurity creates the audit log `0640`, and rule files
+  must be readable by the engine. No docker.sock; Traefik discovery uses the Traefik API (read-only, optional).
+- **Audit trail**: JSON lines in `/data/audit-trail.jsonl` (`time, interface, actor, command, arguments, result`),
+  written by the service layer for every change from any interface, including failed changes and rollbacks.
+- **Auth**: one bearer token (`OPENWAF_API_TOKEN` or `OPENWAF_API_TOKEN_FILE`) for the REST API and MCP over HTTP,
+  compared with `hmac.compare_digest`; both refuse to start without it (REST: min. 16 characters). They listen on
+  127.0.0.1 unless `OPENWAF_LISTEN_HOST` is set; MCP DNS-rebinding host allowlist via `OPENWAF_MCP_ALLOWED_HOSTS`.
+  REST API docs pages are disabled.
+- **MCP SDK**: official `mcp` 2.x (`MCPServer`), pinned `<3`. Read-only tools: `readOnlyHint=true`; changing tools:
+  `readOnlyHint=false, destructiveHint=true`. Anticipated failures are returned as tool errors with the reason.
+- **Collector labels**: `blocked` (intercepted), `monitored` (over the threshold or an OpenWAF rule matched, let
+  through), `logged` (below the threshold, only with `logs.low_score`). The aaPanel `server`/`counted` labels do not
+  apply here.
 
 ## Quality bar
 Small commits, tests with every feature (pytest + the e2e suite), CI green, no secrets, nothing server-specific in

@@ -1,0 +1,32 @@
+# every feature on at once: must pass the real `httpd -t` in the engine (lists are seeded with documentation ranges)
+mode: block
+paranoia: 2
+inbound_threshold: 7
+deny_status: 406
+ip_allow: [198.51.100.0/24]
+ip_block: [203.0.113.9, "2001:db8::/32"]
+access_rules:
+  - {name: Admin only office, site: app.localhost, path: /admin/, action: only, ips: [192.0.2.0/24]}
+  - {name: Bad net, action: block, ips: [203.0.113.0/24]}
+url_allow:
+  - {path: /healthz, match: exact}
+  - {path: "^/hooks/[a-z]+$", match: regex, site: app.localhost}
+countries:
+  mode: block
+  list: [XA]
+  sites:
+    monitor.localhost: {setting: own, own_mode: allow, own_list: [XB]}
+anon: {tor: block, vpn: monitor, datacenter: block, exempt_sites: [app.localhost], paths: [/login]}
+exclusions:
+  - {rules: [942100, 941100-941999], target: "ARGS:comment", site: app.localhost, path: /t.php, match: exact}
+  - {rules: "tag:attack-sqli", site: other.localhost}
+  - {rules: [920350]}
+  - {rules: [tag:attack-xss], target: "REQUEST_COOKIES:pref"}
+custom_rules: |
+  SecRule REQUEST_HEADERS:X-Custom "@streq block" \
+      "id:10001,phase:1,deny,status:403,log,msg:'custom rule'"
+sites:
+  app.localhost: {mode: block, paranoia: 3, aliases: [www.app.localhost]}
+  monitor.localhost: {mode: monitor}
+  off.localhost: {mode: "off"}
+  "*.wild.localhost": {inbound_threshold: 10}

@@ -11,7 +11,7 @@ setup() {
   rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
   cp ../../engine/rules/*.conf run/rules/ && cp dynamic/*.yml run/dynamic/
   chmod -R a+rwX run
-  $DC up -d --quiet-pull >/dev/null 2>&1 || { echo "compose up failed"; $DC logs; exit 1; }
+  out=$($DC up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; $DC logs --tail 50; exit 1; }
   for _ in $(seq 1 60); do   # ready = WAF answers through Traefik (attack blocked)
     [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$H" "$U/?id=1%27%20OR%201=1--")" = 403 ] && return 0; sleep 2
   done
@@ -79,6 +79,67 @@ sed -i.bak 's/failOpen: true/failOpen: false/' run/dynamic/waf.yml && rm -f run/
 $DC start waf >/dev/null 2>&1
 for _ in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$H" "$U/?id=1%27%20OR%201=1--")" = 403 ] && break; sleep 2; done
 c "WAF back -> attacks blocked again" 403 "$U/?id=1%27%20UNION%20SELECT%20password--"
+
+echo "== backend (CLI, apply with rollback, per-site modes, lists, logs, REST API, MCP)"
+M="Host: monitor.localhost"
+ow() { $DC exec -T backend openwaf "$@"; }
+ch() { # name expected host curl-args...   (own Host header, not $H)
+  n=$1; e=$2; h=$3; shift 3; got=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $h" "$@")
+  if [ "$got" = "$e" ]; then pass=$((pass+1)); echo "PASS $n ($got)"; else fail=$((fail+1)); echo "FAIL $n: expected $e got $got"; fi; }
+rules_md5() { python3 -c "import hashlib,os
+h=[]
+for r,_,fs in os.walk('run/rules'):
+    for f in fs: h.append(os.path.join(r,f)+' '+hashlib.md5(open(os.path.join(r,f),'rb').read()).hexdigest())
+print(hashlib.md5(chr(10).join(sorted(h)).encode()).hexdigest())"; }
+SQLI="$U/?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+$DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
+ow validate >/dev/null; ok "backend: config valid" $?
+ow apply >/dev/null; ok "backend: apply -> engine reloaded" $?
+[ "$(status)" = reloaded ]; ok "watcher reports reloaded" $?
+ow sites | grep -q "monitor.localhost .*monitor"; ok "sites discovered from the Traefik API" $?
+ch "block site: SQLi blocked"           403 app.localhost "$SQLI"
+ch "monitor site: SQLi let through"     200 monitor.localhost "$SQLI"
+ch "monitor site: normal page"          200 monitor.localhost "$U/"
+ow ip block add "$ip" >/dev/null; ok "ip block add $ip" $?
+c "blocked IP -> 403"                   403 "$U/"
+ch "blocked IP -> 403 on monitor site too" 403 monitor.localhost "$U/"
+ow ip block del "$ip" >/dev/null; ok "ip block del $ip" $?
+c "unblocked IP -> 200"                 200 "$U/"
+c "scanner UA blocked before exclusion" 403 -A "Nikto/2.5.0" "$U/"
+ow exclusion add --rule 913100 --site app.localhost --comment e2e >/dev/null; ok "exclusion add 913100 for app.localhost" $?
+c "scanner UA allowed by exclusion"     200 -A "Nikto/2.5.0" "$U/"
+c "other attacks still blocked"         403 "$SQLI"
+ow exclusion del 0 >/dev/null; ok "exclusion del" $?
+c "scanner UA blocked again"            403 -A "Nikto/2.5.0" "$U/"
+sleep 1
+n=$(ow --json logs --site app.localhost --action blocked | python3 -c "import json,sys; print(len(json.load(sys.stdin)))")
+[ "${n:-0}" -gt 0 ]; ok "blocked events collected into SQLite ($n)" $?
+n=$(ow --json logs --site monitor.localhost --action monitored | python3 -c "import json,sys; print(len(json.load(sys.stdin)))")
+[ "${n:-0}" -gt 0 ]; ok "monitored events labelled monitored ($n)" $?
+uid=$(ow --json logs --site app.localhost --action blocked --limit 1 | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['unique_id'])")
+ow explain "$uid" | grep -q "rule 9"; ok "explain $uid" $?
+before=$(rules_md5); yml_before=$($DC exec -T backend cat /data/openwaf.yml | python3 -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())")
+out=$(printf '%s\n' 'SecRule REQUEST_HEADERS:X-T "@streq x" "id:10002,phase:1,deny,nonsense_action"' | $DC exec -T backend openwaf custom-rules set - 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "nonsense_action" && echo "$out" | grep -q "restored"; ok "invalid custom rule rejected by httpd -t (exit $rc)" $?
+wait_status reloaded; ok "engine reloaded the restored rules" $?
+[ "$(rules_md5)" = "$before" ]; ok "previous rule files restored byte-identical" $?
+[ "$($DC exec -T backend cat /data/openwaf.yml | python3 -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())")" = "$yml_before" ]; ok "openwaf.yml restored" $?
+c "sites keep working after rollback"   200 "$U/"
+c "attacks still blocked after rollback" 403 "$SQLI"
+$DC exec -T backend sh -c 'mkdir -p /data/lists/geo/cc && echo 192.0.2.0/25 > /data/lists/geo/cc/XA.txt && echo 192.0.2.128/25 > /data/lists/geo/cc/XB.txt && for l in tor vpn datacenter crawlers relay; do echo 198.51.100.0/24 > /data/lists/$l.txt; done; cat > /data/openwaf.yml' < kitchen-sink.yml
+ow apply >/dev/null; ok "kitchen-sink config (every feature) passes httpd -t and reloads" $?
+c "custom rule active"                  403 -H "X-Custom: block" "$U/"
+$DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
+ow apply >/dev/null; ok "back to the e2e config" $?
+ow test >/dev/null; ok "canary: openwaf test (attack through Traefik blocked)" $?
+api() { $DC exec -T backend python -c "import sys,urllib.request as u
+r=u.Request('http://127.0.0.1:8080'+sys.argv[1], headers={'Authorization': 'Bearer '+sys.argv[2]} if sys.argv[2] else {})
+try: print(u.urlopen(r).status)
+except Exception as e: print(getattr(e, 'code', e))" "$1" "${2:-}"; }
+[ "$(api /api/status)" = 401 ]; ok "REST API without token -> 401" $?
+[ "$(api /api/status e2e-test-token-not-a-secret)" = 200 ]; ok "REST API with token -> 200" $?
+$DC exec -T backend python - < mcp_smoke.py; ok "MCP over stdio: tools, annotations, calls" $?
+ow audit | grep -q '"command": "custom-rules set"'; ok "audit trail records changes" $?
 
 echo "== RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
