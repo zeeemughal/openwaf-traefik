@@ -38,7 +38,9 @@ c "XSS in POST JSON body"       403 -X POST -H 'Content-Type: application/json' 
 c "normal POST form"            200 -X POST --data "name=John&city=Lahore" "$U/contact"
 c "normal POST JSON"            200 -X POST -H 'Content-Type: application/json' --data '{"name":"John","items":[1,2,3]}' "$U/api/order"
 c "scanner User-Agent"          403 -A "Nikto/2.5.0" "$U/"
-head -c 5000000 /dev/urandom > run/5mb.bin; head -c 12000000 /dev/urandom > run/12mb.bin
+# deterministic, harmless payloads (random bytes occasionally matched a CRS rule -> flaky 403)
+yes 'openwaf e2e upload payload 0123456789' | head -c 5000000 > run/5mb.bin
+yes 'openwaf e2e upload payload 0123456789' | head -c 12000000 > run/12mb.bin
 c "5 MB upload (curl sends Expect)" 200 -X POST -F "file=@run/5mb.bin" "$U/upload"
 c "12 MB upload capped"         413 -X POST -F "file=@run/12mb.bin" "$U/upload"
 c "bare entrypoint (no WAF)"    200 "http://127.0.0.1:8001/?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
