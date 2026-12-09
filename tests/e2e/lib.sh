@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Shared helpers for the e2e sections (sourced by test.sh and by every section; safe to source twice).
+# Requirements on the host: docker compose, curl, jq.
+# shellcheck disable=SC2034  # variables are used by the sections that source this file
+
+dc() { docker compose "$@"; }
+U=http://127.0.0.1:8000           # protected entrypoint (Traefik -> OpenWAF plugin -> engine)
+BARE=http://127.0.0.1:8001        # entrypoint without WAF (comparison only)
+SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+TOKEN=e2e-test-token-not-a-secret  # REST API token of the e2e backend (test only)
+: "${pass:=0}" "${fail:=0}"
+
+result() { # NAME RC [DETAIL] - count and print one check
+  if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1${3:+: $3}"; fi
+}
+check() { # NAME COMMAND... - passes when the command succeeds (output hidden)
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then result "$name" 0; else result "$name" 1; fi
+}
+http_code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+expect() { # NAME EXPECTED_STATUS HOST CURL_ARGS... - HTTP status of a request with this Host header
+  local name=$1 want=$2 host=$3 got
+  shift 3
+  got=$(http_code -H "Host: $host" "$@")
+  if [ "$got" = "$want" ]; then result "$name ($got)" 0; else result "$name" 1 "expected $want got $got"; fi
+}
+watcher_status() { jq -r .result run/status/reload.json 2>/dev/null; }
+wait_status() { # RESULT - wait up to 20 s for the engine watcher to report it
+  local _
+  for _ in $(seq 1 20); do
+    [ "$(watcher_status)" = "$1" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+ow() { dc exec -T backend openwaf "$@"; }
+backend_config() { dc exec -T backend sh -c 'cat > /data/openwaf.yml' < "$1"; }
+backend_md5() { dc exec -T backend md5sum "$1" | cut -c1-32; }
+# checksum of the engine's rules dir, computed inside the engine exactly like engine/watcher.sh does
+# (the backend's Python implementation, openwaf.apply.watcher_checksum, is tested against the same pipeline)
+rules_checksum() {
+  dc exec -T waf sh -c 'find /etc/modsecurity.d/owasp-crs/plugins -type f -exec md5sum {} + | sort | md5sum | cut -c1-32'
+}
+audit_ip() { # MARKER - client IP of the last audit log entry whose request contains MARKER
+  grep -a "$1" run/logs/audit.log | tail -1 | jq -r .transaction.remote_address
+}
+client_ip() { # the IP the engine sees for requests from this host
+  local marker="ipcheck$RANDOM"
+  curl -s -o /dev/null -H "Host: app.localhost" "$U/?$marker=1%27%20OR%201=1--"
+  sleep 1
+  audit_ip "$marker"
+}
