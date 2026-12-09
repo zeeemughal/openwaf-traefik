@@ -20,6 +20,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 
+from .config import ConfigError
+from .generator import GenerateError
 from .service import OpError, Service
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
@@ -43,7 +45,9 @@ def _run(fn, *args, **kwargs) -> dict:
         return fn(*args, **kwargs)
     except OpError as e:
         raise ToolError(f"{e} | details: {e.result}") from None
-    except (ValueError, OSError) as e:
+    except ConfigError as e:
+        raise ToolError("invalid config (openwaf.yml): " + "; ".join(e.errors)) from None
+    except (GenerateError, ValueError, OSError) as e:
         raise ToolError(str(e)) from None
 
 
@@ -80,7 +84,7 @@ def build(service_factory=_svc) -> MCPServer:
         """Recent WAF events, newest first. Filter by host, client IP, action and rule id."""
         import time
         since = int(time.time() - hours * 3600) if hours else 0
-        return {"events": S().logs(site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=min(limit, 500))}
+        return {"events": _run(S().logs, site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=min(limit, 500))}
 
     @mcp.tool(annotations=READ)
     def explain(key: str) -> dict[str, Any]:
@@ -91,7 +95,7 @@ def build(service_factory=_svc) -> MCPServer:
     @mcp.tool(annotations=READ)
     def audit_trail(n: int = 50) -> dict[str, Any]:
         """Recent changes made through the CLI, MCP or REST API (who, what, when, result)."""
-        return {"entries": S().audit_trail(n)}
+        return {"entries": _run(S().audit_trail, n)}
 
     @mcp.tool(annotations=READ_NET)
     def test_protection(url: str = "", host: str = "") -> dict[str, Any]:

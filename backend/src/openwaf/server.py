@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import sys
 import threading
 
@@ -49,6 +50,13 @@ def serve(settings: Settings, api=False, mcp_http=False, host="127.0.0.1", port=
             servers.append(uvicorn.Server(uvicorn.Config(http_app(token, host), host=host, port=mport, log_level="warning")))
             print(f"MCP (streamable HTTP) on http://{host}:{mport}/mcp", file=sys.stderr, flush=True)
     print(f"collector: every {interval:g} s from {settings.audit_log}", file=sys.stderr, flush=True)
+
+    def on_signal(_signo, _frame):        # PID 1 in a container: SIGTERM must stop us promptly
+        stop.set()
+        for s in servers:
+            s.should_exit = True
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
     try:
         if servers:
             async def main():

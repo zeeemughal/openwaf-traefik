@@ -12,6 +12,8 @@ import sys
 import time
 
 from . import __version__
+from .config import ConfigError
+from .generator import GenerateError
 from .service import OpError, Service
 
 
@@ -349,7 +351,10 @@ def main(argv=None):
         else:
             print("ERROR: " + str(e), file=sys.stderr)
         return 1
-    except (ValueError, OSError) as e:
+    except ConfigError as e:
+        print("ERROR: invalid config:\n  " + "\n  ".join(e.errors), file=sys.stderr)
+        return 1
+    except (GenerateError, ValueError, OSError) as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
 

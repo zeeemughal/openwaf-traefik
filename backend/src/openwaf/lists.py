@@ -237,6 +237,14 @@ class Lists:
         db.close()
         for f in handles.values():
             f.close()
+        for cc in handles:                    # merge adjacent / overlapping ranges per country
+            path = f"{tmp_dir}/cc/{cc}.txt"
+            with open(path) as f:
+                nets = [ipaddress.ip_network(x.strip()) for x in f if x.strip()]
+            with open(path, "w") as f:
+                for v in (4, 6):
+                    for net in ipaddress.collapse_addresses(x for x in nets if x.version == v):
+                        f.write((str(net.network_address) if net.num_addresses == 1 else str(net)) + "\n")
         if n < min_ranges:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise RuntimeError(f"country database looks incomplete ({n} ranges) - keeping the one in use")
@@ -317,13 +325,17 @@ class Lists:
         return out
 
 
+_PRIVATE = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")]
+
+
 @lru_cache(maxsize=50000)
 def _lookup_cached(db_path, _stamp, ip):
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return ""
-    if a.is_private or a.is_loopback:
+    if any(a in n for n in _PRIVATE if n.version == a.version):
         return "LAN"
     try:
         db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)

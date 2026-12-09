@@ -32,9 +32,9 @@ def tor_list(n=150):
 
 def test_parse_and_merge():
     assert lists.Lists.parse("lines", "192.0.2.1 # x\n\nnope\n192.0.2.1\n2001:db8::/32") == ["192.0.2.1", "2001:db8::/32"]
-    j = json.dumps({"prefixes": [{"ipv4Prefix": "66.249.64.0/27"}, {"ipv6Prefix": "2001:4860:4801:10::/64"}]})
-    assert lists.Lists.parse("google_json", j) == ["66.249.64.0/27", "2001:4860:4801:10::/64"]
-    assert lists.Lists.parse("first_csv_column", "172.224.226.0/27,GB,GB-EN,London,\n") == ["172.224.226.0/27"]
+    j = json.dumps({"prefixes": [{"ipv4Prefix": "198.51.100.64/27"}, {"ipv6Prefix": "2001:db8:4801:10::/64"}]})
+    assert lists.Lists.parse("google_json", j) == ["198.51.100.64/27", "2001:db8:4801:10::/64"]
+    assert lists.Lists.parse("first_csv_column", "203.0.113.32/27,GB,GB-EN,London,\n") == ["203.0.113.32/27"]
     assert lists.Lists.merge(["192.0.2.0/25", "192.0.2.128/25", "192.0.2.5", "2001:db8::/33", "2001:db8:8000::/33"]) == \
         ["192.0.2.0/24", "2001:db8::/32"]
 
@@ -55,9 +55,12 @@ def test_update_anon_and_keep_old_on_failure(settings, net):
 
 
 def user_csv(v):
+    """Documentation ranges split into /28 rows: 192.0.2.0/24 and 203.0.113.0/24 = GB, 198.51.100.0/24 = RU."""
     if v == 4:
-        return "\n".join(f"{a}.0.0.0,{a}.255.255.255,{'GB' if a % 2 else 'RU'}" for a in range(1, 100)) + "\n1.2.3.4,bad,ZZ\n"
-    return "2a00:1450::,2a00:1450:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"
+        rows = [f"{net}.{i * 16},{net}.{i * 16 + 15},{cc}" for net, cc in (("192.0.2", "GB"), ("198.51.100", "RU"),
+                                                                         ("203.0.113", "GB")) for i in range(16)]
+        return "\n".join(rows) + "\n192.0.2.1,bad,ZZ\n"
+    return "2001:db8::,2001:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"
 
 
 def test_geo_user_country_build_and_lookup(settings, net, monkeypatch):
@@ -69,9 +72,10 @@ def test_geo_user_country_build_and_lookup(settings, net, monkeypatch):
     lst = lists.Lists(settings.data_dir)
     r = lst.update(["geo"], geo_source="user")
     assert r["geo"]["updated"] and r["geo"]["version"] == "2026-12-09"
-    assert "1.0.0.0/8" in lst.geo_nets("GB") and "2a00:1450::/32" in lst.geo_nets("GB")
-    assert lst.lookup("3.1.2.3") == "GB" and lst.lookup("2.1.1.1") == "RU" and lst.lookup("10.0.0.1") == "LAN"
-    assert lst.lookup("2a00:1450::1") == "GB" and lst.lookup("bogus") == ""
+    # 16 /28 rows per network are merged back into one /24 per country file
+    assert lst.geo_nets("GB") == ["192.0.2.0/24", "203.0.113.0/24", "2001:db8::/32"]
+    assert lst.lookup("192.0.2.77") == "GB" and lst.lookup("198.51.100.5") == "RU" and lst.lookup("10.0.0.1") == "LAN"
+    assert lst.lookup("2001:db8::1") == "GB" and lst.lookup("bogus") == ""
     n = len(calls)
     assert lst.update(["geo"], geo_source="user")["geo"]["updated"] is False     # same date: only a HEAD request
     assert calls[n:] == [("HEAD", lists.UC_URL.format(4))]

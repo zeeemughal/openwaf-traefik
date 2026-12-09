@@ -36,7 +36,7 @@ CUSTOM_DIRECTIVES = {
     "SecRule", "SecAction", "SecMarker", "SecRuleRemoveById", "SecRuleRemoveByTag", "SecRuleRemoveByMsg",
     "SecRuleUpdateTargetById", "SecRuleUpdateTargetByTag", "SecRuleUpdateTargetByMsg", "SecRuleUpdateActionById",
 }
-CUSTOM_FORBIDDEN_RE = re.compile(r"\bexec\s*:|@inspectFile|FromFile\b|@gsbLookup|\bSecRuleScript\b", re.I)
+CUSTOM_FORBIDDEN_RE = re.compile(r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b", re.I)
 
 
 def _yaml_bool_to_word(v: Any) -> Any:

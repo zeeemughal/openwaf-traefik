@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__
+from .config import ConfigError
+from .generator import GenerateError
 from .service import OpError, Service
 from .settings import Settings
 
@@ -81,6 +83,15 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(OpError)
     async def op_error(_request, exc: OpError):
         return JSONResponse(status_code=409, content=exc.result)
+
+    @app.exception_handler(ConfigError)
+    async def config_error(_request, exc: ConfigError):
+        return JSONResponse(status_code=409, content={"ok": False, "error": "invalid config (openwaf.yml)",
+                                                      "errors": exc.errors})
+
+    @app.exception_handler(GenerateError)
+    async def generate_error(_request, exc: GenerateError):
+        return JSONResponse(status_code=409, content={"ok": False, "error": str(exc)})
 
     @app.exception_handler(ValueError)
     async def value_error(_request, exc: ValueError):

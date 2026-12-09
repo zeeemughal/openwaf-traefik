@@ -129,6 +129,8 @@ c "attacks still blocked after rollback" 403 "$SQLI"
 $DC exec -T backend sh -c 'mkdir -p /data/lists/geo/cc && echo 192.0.2.0/25 > /data/lists/geo/cc/XA.txt && echo 192.0.2.128/25 > /data/lists/geo/cc/XB.txt && for l in tor vpn datacenter crawlers relay; do echo 198.51.100.0/24 > /data/lists/$l.txt; done; cat > /data/openwaf.yml' < kitchen-sink.yml
 ow apply >/dev/null; ok "kitchen-sink config (every feature) passes httpd -t and reloads" $?
 c "custom rule active"                  403 -H "X-Custom: block" "$U/"
+c "per-site paranoia 3: normal page 200" 200 "$U/"
+c "per-site paranoia 3: attack blocked with deny_status 406" 406 "$SQLI"
 $DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
 ow apply >/dev/null; ok "back to the e2e config" $?
 ow test >/dev/null; ok "canary: openwaf test (attack through Traefik blocked)" $?

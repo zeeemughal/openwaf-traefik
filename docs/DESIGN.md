@@ -103,10 +103,13 @@ Made while building the backend (simplest secure option where the spec left a ch
   detection < blocking – and inbound threshold), `openwaf-before.conf` (everything else, custom rules last),
   `openwaf-after.conf` (global exclusions, deny status); list files in `openwaf-lists/` referenced by the engine-side
   path. Only referenced lists are written (the watcher hashes every file in the dir). Rate limiting, CRS category
-  toggles and response inspection from OpenWAF aaPanel are not ported yet.
+  toggles and response inspection from OpenWAF aaPanel are not ported yet. Country files are merged per country
+  (adjacent / overlapping ranges collapsed), like the Tor / VPN / datacenter lists.
 - **Monitor mode** raises the CRS inbound threshold only; OpenWAF's own rules (IP lists, access rules, countries,
   anonymous networks in `block`, direct-IP) and the image's own request-body/multipart deny rules (200002–200007)
   still enforce – they protect the parser, not the application.
+- **`block_direct_ip: true` by default** (as in OpenWAF aaPanel): requests without a Host header or with an IP
+  address as Host are denied, also in monitor mode (scanners); loopback and `/.well-known/` are exempt.
 - **Missing list data is an error**: country / anonymous-network rules are refused with "run `openwaf lists update`"
   instead of being skipped (an allow-only country rule without data would lock everyone out; a skipped block rule
   would be a silent gap).
@@ -125,6 +128,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   REST API docs pages are disabled.
 - **MCP SDK**: official `mcp` 2.x (`MCPServer`), pinned `<3`. Read-only tools: `readOnlyHint=true`; changing tools:
   `readOnlyHint=false, destructiveHint=true`. Anticipated failures are returned as tool errors with the reason.
+- **Measured with real lists** (2026-12-10, Docker Desktop): `openwaf lists update` (all six sources) 36 s –
+  ip-location-db user-country 597k ranges / 253 countries, Tor 760, VPN 12k, datacenter 54k, crawlers 88, iCloud relay
+  14k merged entries. Apply with 4 large countries + Tor + VPN + datacenter (432k list lines, 8 MB rules dir):
+  `httpd -t` + graceful reload confirmed in 2.5 s; engine memory 121 MB (63 MB without lists).
 - **Collector labels**: `blocked` (intercepted), `monitored` (over the threshold or an OpenWAF rule matched, let
   through), `logged` (below the threshold, only with `logs.low_score`). The aaPanel `server`/`counted` labels do not
   apply here.

@@ -9,9 +9,9 @@ from openwaf.generator import GenerateError
 from openwaf.lint import lint
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-LISTS = {"tor": "192.0.2.1\n", "vpn": "192.0.2.0/24\n", "datacenter": "198.51.100.0/24\n", "crawlers": "66.249.64.0/19\n",
-         "relay": "172.224.226.0/27\n"}
-GEO = {"RU": ["198.51.100.0/24"], "GB": ["2.16.0.0/13", "2a00:1450::/32"], "PK": ["39.32.0.0/11"]}
+LISTS = {"tor": "192.0.2.1\n", "vpn": "192.0.2.0/24\n", "datacenter": "198.51.100.0/24\n", "crawlers": "198.51.100.64/27\n",
+         "relay": "203.0.113.32/27\n"}
+GEO = {"RU": ["198.51.100.0/24"], "GB": ["192.0.2.0/25", "2001:db8::/33"], "PK": ["203.0.113.0/25"]}
 CTX = {"geo_nets": lambda cc: GEO.get(cc, []), "list_text": LISTS.get}
 
 
@@ -115,7 +115,7 @@ def test_countries_global_allow_adds_private_nets_and_site_rules():
     files = gen("countries: {mode: allow, list: [GB, PK], sites: {shop.example.com: {setting: own, own_list: [RU]},"
                 " open.example.com: {setting: 'off'}}}")
     geo = files["openwaf-lists/geo.txt"].split()
-    assert "2.16.0.0/13" in geo and "39.32.0.0/11" in geo and "192.168.0.0/16" in geo
+    assert "192.0.2.0/25" in geo and "203.0.113.0/25" in geo and "192.168.0.0/16" in geo
     assert files["openwaf-lists/geo-1.txt"] == "198.51.100.0/24\n"
     before = files["openwaf-before.conf"]
     assert "!@ipMatchFromFile /etc/modsecurity.d/owasp-crs/plugins/openwaf-lists/geo.txt" in before

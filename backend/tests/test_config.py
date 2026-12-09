@@ -49,6 +49,9 @@ def test_round_trip(tmp_path):
     ("custom_rules: 'SecRule ARGS \"@rx x\" \"id:5,pass,exec:/bin/sh\"'", "exec"),
     ("custom_rules: 'SecRule ARGS \"@inspectFile /x.lua\" \"id:5,pass\"'", "inspectFile"),
     ("custom_rules: 'SecAuditLog /tmp/x'", "not allowed"),
+    ("custom_rules: 'SecRule ARGS \"@pmf /etc/x\" \"id:5,pass\"'", "@pmf"),
+    ("custom_rules: 'SecRule REMOTE_ADDR \"@ipMatchF /etc/x\" \"id:5,pass\"'", "@ipMatchF"),
+    ("custom_rules: 'SecRule ARGS \"@pmFromFile x.data\" \"id:5,pass\"'", "FromFile"),
     ("[1, 2]", "mapping"),
     ("mode: [", "YAML syntax"),
 ])
