@@ -4,7 +4,7 @@ import os
 
 from openwaf import collector, config, sites
 
-CFG = config.loads("mode: block\nsites: {second.example.org: {mode: monitor}}")
+CFG = config.loads("mode: monitor\nsites: {app.localhost: {mode: block}}")  # as recorded (tests/e2e/security.yml)
 MODES = sites.site_modes(CFG)
 
 
@@ -15,22 +15,16 @@ def write_log(path, entries, mode="w"):
 
 
 def test_fixture_classification(events):
-    # fixtures recorded on the aaPanel engine (same ModSecurity 2.9 + CRS 4 audit format); "server" / "counted" labels
+    # recorded from the e2e stack by tests/e2e/record-fixtures.sh; expectations come from the recorder's table
     # and rate limiting do not exist in OpenWAF for Traefik
     for ev in events:
-        if ev["expect_action"] in ("server", "counted") or ev["expect_category"] == "Rate limit":
-            continue
         act, cat, rid, _msg, ids, _score = collector.classify(ev["entry"], MODES)
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
         assert rid and ids
 
 
 def test_collect_incremental_and_rotation_safe(settings, events):
-    entries = [
-        e["entry"]
-        for e in events
-        if e["expect_action"] in ("blocked", "monitored") and e["expect_category"] != "Rate limit"
-    ]
+    entries = [e["entry"] for e in events]
     c = collector.Collector(settings.audit_log, settings.db_file, settings.state_dir, lambda ip: "ZZ")
     write_log(settings.audit_log, entries[:3])
     assert c.run(CFG) == 3
@@ -51,11 +45,11 @@ def test_collect_incremental_and_rotation_safe(settings, events):
 
 
 def test_query_and_detail(settings, events):
-    entries = [e["entry"] for e in events if e["expect_category"] != "Rate limit" and e["expect_action"] != "counted"]
+    entries = [e["entry"] for e in events]
     write_log(settings.audit_log, entries)
     collector.Collector(settings.audit_log, settings.db_file, settings.state_dir).run(CFG)
-    rows = collector.query(settings.db_file, site="Second.example.org", since=0, limit=100)
-    assert rows and all(r["site"] == "second.example.org" and r["action"] == "monitored" for r in rows)
+    rows = collector.query(settings.db_file, site="Monitor.localhost", since=0, limit=100)
+    assert rows and all(r["site"] == "monitor.localhost" and r["action"] == "monitored" for r in rows)
     blocked = collector.query(settings.db_file, action="blocked", limit=100)
     assert blocked and all(r["action"] == "blocked" for r in blocked)
     d = collector.detail(settings.db_file, unique_id=blocked[0]["unique_id"])

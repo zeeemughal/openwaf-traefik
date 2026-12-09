@@ -107,10 +107,9 @@ def test_validate(basic_config):
 def test_logs_explain(basic_config, events):
     with open(basic_config.audit_log, "w") as f:
         for e in events:
-            if e["expect_category"] != "Rate limit":
-                f.write(json.dumps(e["entry"]) + "\n")
+            f.write(json.dumps(e["entry"]) + "\n")
     s = svc(basic_config)
-    rows = s.logs(action="blocked")
+    rows = [r for r in s.logs(action="blocked") if r["category"] == "SQL injection"]
     assert rows and rows[0]["action"] == "blocked"
     ex = s.explain(rows[0]["unique_id"])
     assert ex["type"] == "event" and ex["messages"]

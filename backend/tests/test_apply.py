@@ -66,15 +66,20 @@ def test_conf_files_never_deleted(settings, watcher):
     assert os.listdir(os.path.join(settings.rules_dir, "openwaf-lists")) == []
 
 
-@pytest.mark.skipif(not shutil.which("md5sum"), reason="needs GNU md5sum (Linux)")
+@pytest.mark.skipif(not (shutil.which("md5sum") or shutil.which("md5")), reason="needs md5sum or md5")
 def test_checksum_matches_watcher_shell_pipeline(tmp_path):
+    """The Python checksum equals engine/watcher.sh's `find | md5sum | sort | md5sum` (BSD `md5 -r` on macOS)."""
     d = tmp_path / "plugins"
     (d / "openwaf-lists").mkdir(parents=True)
     for name, text in GOOD.items():
         (d / name).write_text(text)
     (d / "openwaf-lists" / "same.txt").write_text("# c\n")  # identical content: sort falls back to the path
+    if shutil.which("md5sum"):
+        pipeline = 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32'
+    else:  # md5 -r prints "hash path" (one space), md5sum "hash  path"; md5 -q of stdin prints the bare hash
+        pipeline = "find \"$1\" -type f -exec md5 -r {} + 2>/dev/null | sed 's/ /  /' | sort | md5 -q"
     out = subprocess.run(
-        ["sh", "-c", 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32', "sh", str(d)],
+        ["sh", "-c", pipeline, "sh", str(d)],
         capture_output=True,
         text=True,
         env={"LC_ALL": "C", "PATH": os.environ["PATH"]},
