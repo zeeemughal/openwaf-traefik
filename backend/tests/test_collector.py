@@ -82,3 +82,15 @@ def test_enforce_size(settings, events):
     db.commit()
     assert collector.enforce_size(db, 64 * 1024) > 0
     assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] < 300
+
+
+def test_large_log_is_parsed_in_linear_time(settings):
+    """Review finding A10: slicing the buffer once per line made parsing quadratic in the chunk size."""
+    import time
+    with open(settings.audit_log, "w") as f:
+        f.write(" \n" * 1_000_000)                     # 2 MB of blank lines: only the line splitting is timed
+    c = collector.Collector(settings.audit_log, settings.db_file, settings.state_dir)
+    t = time.monotonic()
+    assert c.run(CFG) == 0
+    assert time.monotonic() - t < 3                    # quadratic slicing: ~15 s
+    assert c._state()["offset"] == 2_000_000

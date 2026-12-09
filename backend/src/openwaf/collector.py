@@ -25,6 +25,8 @@ from . import sites
 from .util import norm_host
 
 ROTATE_BYTES = 20 * 1024 * 1024
+READ_CHUNK = 1024 * 1024
+COMMIT_EVERY = 500
 MAX_BODY = 64 * 1024
 SEVERITY_POINTS = {"CRITICAL": 5, "ERROR": 4, "WARNING": 3, "NOTICE": 2}
 SEVERITY_NUM = {"0": "EMERGENCY", "1": "ALERT", "2": "CRITICAL", "3": "ERROR", "4": "WARNING", "5": "NOTICE", "6": "INFO",
@@ -327,17 +329,11 @@ class Collector:
             with open(self.audit_log, "rb") as f:
                 f.seek(offset)
                 buf = b""
-                while True:
-                    chunk = f.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    buf += chunk
-                    while True:
-                        nl = buf.find(b"\n")
-                        if nl < 0:
-                            break
-                        line = buf[:nl].strip()
-                        buf = buf[nl + 1:]
+                while chunk := f.read(READ_CHUNK):
+                    lines = (buf + chunk).split(b"\n")
+                    buf = lines.pop()                   # incomplete last line: read again with the next chunk
+                    for raw in lines:
+                        line = raw.strip()
                         if not line:
                             continue
                         try:
@@ -346,8 +342,8 @@ class Collector:
                             continue
                         if isinstance(entry, dict) and store(db, entry, modes, self.geo_lookup, low_score):
                             n += 1
-                        if n and n % 500 == 0:
-                            db.commit()
+                            if n % COMMIT_EVERY == 0:
+                                db.commit()
                 offset = f.tell() - len(buf)       # an incomplete last line is read again next time
             db.commit()
         finally:
