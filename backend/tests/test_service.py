@@ -136,3 +136,16 @@ def test_sites_discovery_error_is_reported(basic_config):
 def test_canary_needs_target(basic_config):
     assert not svc(basic_config).canary()["ok"]
     assert "http(s)" in svc(basic_config).canary("ftp://x")["error"]
+
+
+def test_write_failure_is_rolled_back_and_audited(basic_config, watcher, monkeypatch):
+    """A7 at the service level: config restored, audit entry written, clear error."""
+    import errno
+    s = svc(basic_config)
+    yml = open(basic_config.config_file).read()
+    monkeypatch.setattr(applymod, "_write", lambda *a: (_ for _ in ()).throw(OSError(errno.EACCES, "Permission denied")))
+    with pytest.raises(OpError, match="Permission denied"):
+        s.set_mode("monitor")
+    assert open(basic_config.config_file).read() == yml
+    last = audit.tail(basic_config.audit_trail)[-1]
+    assert last["command"] == "mode set" and last["result"]["ok"] is False

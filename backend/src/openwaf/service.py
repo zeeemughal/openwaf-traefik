@@ -117,7 +117,7 @@ class Service:
                         result["ok"] = False
                         result["error"] = (f"engine rejected the new rules ({res.result}): {res.message} - "
                                            "previous rules and config restored")
-        except (ConfigError, generator.GenerateError, ValueError) as e:
+        except (ConfigError, generator.GenerateError, ValueError, OSError) as e:
             result = {"ok": False, "error": str(e)}
         self._audit(command, arguments, result)
         if not result.get("ok"):
@@ -264,7 +264,7 @@ class Service:
             result = {"ok": res.ok, **res.as_dict()}
             if not res.ok:
                 result["error"] = f"engine rejected the new rules ({res.result}): {res.message} - previous rules restored"
-        except (ConfigError, generator.GenerateError) as e:
+        except (ConfigError, generator.GenerateError, OSError) as e:
             result = {"ok": False, "error": str(e)}
         self._audit("apply", {}, result)
         if not result["ok"]:

@@ -69,3 +69,52 @@ def test_checksum_matches_watcher_shell_pipeline(tmp_path):
     out = subprocess.run(["sh", "-c", 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32', "sh",
                           str(d)], capture_output=True, text=True, env={"LC_ALL": "C", "PATH": os.environ["PATH"]})
     assert out.stdout.strip() == applymod.watcher_checksum(str(d), str(d))
+
+
+# ---- review findings A5-A7 ----
+def write_status(settings, result, checksum):
+    import json
+    with open(settings.status_file, "w") as f:
+        json.dump({"result": result, "time": 1, "checksum": checksum, "message": "AH00526: broken"}, f)
+
+
+def test_unchanged_but_engine_rejected_it_is_not_ok(settings):
+    """A5: files already in place are only 'unchanged / ok' if the engine reports it loaded exactly them."""
+    applymod.write_files(settings.rules_dir, {k: v.encode() for k, v in GOOD.items()}, snapshot(settings.rules_dir))
+    checksum = applymod.watcher_checksum(settings.rules_dir, settings.engine_rules_dir)
+    write_status(settings, "invalid", checksum)
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
+    assert not r.ok and r.result == "invalid" and "AH00526" in r.message
+    write_status(settings, "reloaded", "someotherchecksum")       # engine never confirmed these files
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
+    assert not r.ok and r.result == "timeout"
+    write_status(settings, "reloaded", checksum)
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
+    assert r.ok and r.result == "unchanged"
+
+
+def test_rollback_restores_exactly_the_previous_set(settings):
+    """A6: files that did not exist before are deleted on rollback, conf files included."""
+    for name in os.listdir(settings.rules_dir):
+        os.remove(os.path.join(settings.rules_dir, name))
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
+    assert not r.ok and r.rolled_back
+    leftovers = [os.path.relpath(os.path.join(d, f), settings.rules_dir) for d, _s, fs in os.walk(settings.rules_dir) for f in fs]
+    assert leftovers == []
+
+
+def test_write_failure_rolls_back(settings, watcher, monkeypatch):
+    """A7: an OSError while writing (ENOSPC, EACCES) restores the previous files and reports an error."""
+    import errno
+    before = snapshot(settings.rules_dir)
+    real, calls = applymod._write, []
+
+    def failing(rules_dir, rel, data):
+        calls.append(rel)
+        if len(calls) == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(rules_dir, rel, data)
+    monkeypatch.setattr(applymod, "_write", failing)
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    assert not r.ok and r.result == "error" and "No space left" in r.message and r.rolled_back
+    assert snapshot(settings.rules_dir) == before

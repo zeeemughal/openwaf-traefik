@@ -95,8 +95,10 @@ def _write(rules_dir, rel, data):
     os.replace(tmp, path)
 
 
-def write_files(rules_dir, new, old):
-    """Swap to `new` ({rel: bytes}); `old` is what is there now. Returns the list of changed paths."""
+def write_files(rules_dir, new, old, exact=False):
+    """Swap to `new` ({rel: bytes}); `old` is what is there now. Lists first, conf files last, then stale lists are
+    removed. With exact=True (rollback) every managed file not in `new` is removed, conf files included, so the
+    previous set is restored exactly. Returns the list of changed paths."""
     changed = []
     order = sorted(new, key=lambda r: (not r.startswith(LISTS_DIR + "/"), r))      # lists first, then confs
     for rel in order:
@@ -104,13 +106,22 @@ def write_files(rules_dir, new, old):
             _write(rules_dir, rel, new[rel])
             changed.append(rel)
     for rel in old:
-        if rel not in new and rel.startswith(LISTS_DIR + "/"):
+        if rel not in new and (exact or rel.startswith(LISTS_DIR + "/")):
             try:
                 os.remove(os.path.join(rules_dir, rel))
                 changed.append(rel)
-            except OSError:
+            except FileNotFoundError:
                 pass
     return changed
+
+
+def _restore(rules_dir, old):
+    """Best effort: put back exactly the previous files. Returns an error text ('' = ok)."""
+    try:
+        write_files(rules_dir, old, managed_files(rules_dir), exact=True)
+        return ""
+    except OSError as e:
+        return str(e)
 
 
 def wait_for(status_file, checksum, timeout, poll=0.25):
@@ -145,9 +156,23 @@ def apply_files(files, rules_dir, engine_dir, status_file, timeout=20.0, poll=0.
             raise ValueError(f"{name} missing from generated files")
     old = managed_files(rules_dir)
     if old == new:
-        st = read_status(status_file) or {}
-        return ApplyResult(True, "unchanged", "rules already in place", st.get("checksum", ""))
-    changed = write_files(rules_dir, new, old)
+        # the files are in place - but "unchanged" is only ok if the engine reports it loaded exactly these files
+        checksum = watcher_checksum(rules_dir, engine_dir)
+        st = read_status(status_file)
+        if not (st and st.get("checksum") == checksum):
+            st = wait_for(status_file, checksum, timeout, poll)
+        if st and st.get("result") in ("reloaded", "started"):
+            return ApplyResult(True, "unchanged", "rules already in place and loaded", checksum)
+        result = st.get("result", "error") if st else "timeout"
+        message = st.get("message", "") if st else f"the engine has not confirmed loading the current rules within {timeout:g} s"
+        return ApplyResult(False, result, "the rule files are unchanged but the engine has not loaded them: " + message,
+                           checksum)
+    try:
+        changed = write_files(rules_dir, new, old)
+    except OSError as e:
+        err = _restore(rules_dir, old)
+        return ApplyResult(False, "error", f"writing the rules failed: {e}" + (f"; restoring failed too: {err}" if err else ""),
+                           rolled_back=True, rollback_result="error" if err else "restored")
     checksum = watcher_checksum(rules_dir, engine_dir)
     st = wait_for(status_file, checksum, timeout, poll)
     if st and st.get("result") in ("reloaded", "started"):
@@ -156,8 +181,11 @@ def apply_files(files, rules_dir, engine_dir, status_file, timeout=20.0, poll=0.
     message = st.get("message", "") if st else (
         f"the engine did not confirm the new rules within {timeout:g} s (is the engine watcher running and is "
         f"{status_file} shared with the backend?)")
-    # roll back to the previous files and wait for the engine to (re)load them
-    write_files(rules_dir, old, managed_files(rules_dir))
+    # roll back to exactly the previous files and wait for the engine to (re)load them
+    err = _restore(rules_dir, old)
+    if err:
+        return ApplyResult(False, result, message + f"; restoring the previous rules failed: {err}", checksum, changed,
+                           rolled_back=True, rollback_result="error")
     back = watcher_checksum(rules_dir, engine_dir)
     st2 = wait_for(status_file, back, timeout, poll)
     return ApplyResult(False, result, message, checksum, changed, rolled_back=True,
