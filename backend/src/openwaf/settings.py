@@ -1,69 +1,114 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runtime settings (where things are), from environment variables. The WAF policy itself is in openwaf.yml."""
+"""Runtime settings - where things are and which interfaces run - from environment variables (see
+docs/configuration.md). The WAF policy itself is in openwaf.yml."""
 
 from __future__ import annotations
 
+import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+DEFAULT_DATA = "/data"
+DEFAULT_ENGINE_RULES_DIR = "/etc/modsecurity.d/owasp-crs/plugins"
+TRUE_WORDS = ("1", "on", "true", "yes")
 
 
-def _env(name, default=""):
+def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
+
+
+def env_bool(name: str, default: bool = False) -> bool:
+    """OPENWAF_X=on|true|1|yes -> True; unset -> default."""
+    value = os.environ.get(name)
+    return default if value is None else value.strip().lower() in TRUE_WORDS
+
+
+def _env_list(name: str) -> list[str]:
+    return [x.strip() for x in _env(name).split(",") if x.strip()]
 
 
 @dataclass
 class Settings:
-    config_file: str = "/data/openwaf.yml"
-    data_dir: str = "/data"
+    config_file: str = DEFAULT_DATA + "/openwaf.yml"
+    data_dir: str = DEFAULT_DATA
     rules_dir: str = "/rules"  # CRS plugin dir, as mounted in the backend
-    engine_rules_dir: str = "/etc/modsecurity.d/owasp-crs/plugins"  # the same dir, as mounted in the engine
+    engine_rules_dir: str = DEFAULT_ENGINE_RULES_DIR  # the same dir, as mounted in the engine
     status_file: str = "/status/reload.json"  # written by engine/watcher.sh
     audit_log: str = "/var/log/modsec/audit.log"  # ModSecurity JSON audit log
-    traefik_api: str = ""  # e.g. http://traefik:8080 (optional)
+    reload_timeout: float = 20.0
+    traefik_api: str = ""  # e.g. http://traefik:8080 (optional, read-only)
     traefik_api_auth: str = ""  # optional Authorization header value
     test_url: str = ""  # canary target, e.g. http://traefik
     test_host: str = ""  # Host header for the canary
-    reload_timeout: float = 20.0
+    # optional network interfaces (off by default: a CLI-only install opens no ports)
+    api_enabled: bool = False
+    mcp_http_enabled: bool = False
+    listen_host: str = "127.0.0.1"  # REST API
+    listen_port: int = 8080
+    mcp_host: str = "127.0.0.1"  # MCP over streamable HTTP
+    mcp_port: int = 8081
+    mcp_allowed_hosts: list[str] = field(default_factory=list)  # DNS-rebinding Host allowlist for MCP over HTTP
+    collect_interval: float = 10.0
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> Settings:
-        data = _env("OPENWAF_DATA", "/data")
+        data = _env("OPENWAF_DATA", DEFAULT_DATA)
+        listen_host = _env("OPENWAF_LISTEN_HOST", "127.0.0.1")
         return cls(
             config_file=_env("OPENWAF_CONFIG", os.path.join(data, "openwaf.yml")),
             data_dir=data,
             rules_dir=_env("OPENWAF_RULES_DIR", "/rules"),
-            engine_rules_dir=_env("OPENWAF_ENGINE_RULES_DIR", "/etc/modsecurity.d/owasp-crs/plugins"),
+            engine_rules_dir=_env("OPENWAF_ENGINE_RULES_DIR", DEFAULT_ENGINE_RULES_DIR),
             status_file=_env("OPENWAF_STATUS_FILE", "/status/reload.json"),
             audit_log=_env("OPENWAF_AUDIT_LOG", "/var/log/modsec/audit.log"),
+            reload_timeout=float(_env("OPENWAF_RELOAD_TIMEOUT", "20")),
             traefik_api=_env("OPENWAF_TRAEFIK_API"),
             traefik_api_auth=_env("OPENWAF_TRAEFIK_API_AUTH"),
             test_url=_env("OPENWAF_TEST_URL"),
             test_host=_env("OPENWAF_TEST_HOST"),
-            reload_timeout=float(_env("OPENWAF_RELOAD_TIMEOUT", "20")),
+            api_enabled=env_bool("OPENWAF_API"),
+            mcp_http_enabled=env_bool("OPENWAF_MCP_HTTP"),
+            listen_host=listen_host,
+            listen_port=int(_env("OPENWAF_LISTEN_PORT", "8080")),
+            mcp_host=_env("OPENWAF_MCP_HOST", listen_host),
+            mcp_port=int(_env("OPENWAF_MCP_PORT", "8081")),
+            mcp_allowed_hosts=_env_list("OPENWAF_MCP_ALLOWED_HOSTS"),
+            collect_interval=float(_env("OPENWAF_COLLECT_INTERVAL", "10")),
+            log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
         )
 
     @property
-    def db_file(self):
+    def db_file(self) -> str:
         return os.path.join(self.data_dir, "events.db")
 
     @property
-    def state_dir(self):
+    def state_dir(self) -> str:
         return os.path.join(self.data_dir, "state")
 
     @property
-    def audit_trail(self):
+    def audit_trail(self) -> str:
         return os.path.join(self.data_dir, "audit-trail.jsonl")
 
     @property
-    def lock_file(self):
+    def lock_file(self) -> str:
         return os.path.join(self.state_dir, "apply.lock")
 
+    @staticmethod
+    def api_token() -> str:
+        """Bearer token for the REST API / MCP over HTTP: OPENWAF_API_TOKEN, or the file in OPENWAF_API_TOKEN_FILE."""
+        token = _env("OPENWAF_API_TOKEN").strip()
+        path = _env("OPENWAF_API_TOKEN_FILE")
+        if not token and path:
+            with open(path, encoding="utf-8") as f:
+                token = f.read().strip()
+        return token
 
-def api_token() -> str:
-    """Bearer token for the REST API / MCP over HTTP: OPENWAF_API_TOKEN or the file in OPENWAF_API_TOKEN_FILE."""
-    tok = _env("OPENWAF_API_TOKEN").strip()
-    path = _env("OPENWAF_API_TOKEN_FILE")
-    if not tok and path:
-        with open(path, encoding="utf-8") as f:
-            tok = f.read().strip()
-    return tok
+
+def configure_logging(level: str = "INFO") -> None:
+    """One logging setup for the process (stderr: stdout belongs to command output and the MCP stdio stream)."""
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )

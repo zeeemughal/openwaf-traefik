@@ -6,7 +6,8 @@ def test_clean():
     assert (
         lint(
             {
-                "a.conf": 'SecRule ARGS "@rx x" "id:1,phase:1,deny,chain"\n    SecRule ARGS "@rx y" "t:none,setvar:tx.a=1"\n'
+                "a.conf": 'SecRule ARGS "@rx x" "id:1,phase:1,deny,chain"\n'
+                '    SecRule ARGS "@rx y" "t:none,setvar:tx.a=1"\n'
             }
         )
         == []

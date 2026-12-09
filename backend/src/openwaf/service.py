@@ -1,420 +1,545 @@
 # SPDX-License-Identifier: Apache-2.0
 """The one core behind every interface (CLI, MCP server, REST API).
 
-Read-only operations return data. Changing operations edit openwaf.yml and apply the rules in one transaction
-(under the apply lock): if the engine rejects the new rules, both the rule files and openwaf.yml are restored.
-Every change - successful or not - is appended to the audit trail with the interface it came from.
+Error contract: operations return data; every failure raises `OpError` (its `.result` carries the details, its
+`.status` the HTTP status the REST API uses). Changing operations edit openwaf.yml and apply the rules in one
+transaction under the apply lock: if the engine rejects the new rules - or writing them fails - both the rule files
+and openwaf.yml are restored. Every change, successful or not, is appended to the audit trail with the interface
+it came from.
 """
 
 from __future__ import annotations
 
 import http.client
+import ipaddress
+import logging
 import os
+import time
 import urllib.parse
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
 from . import audit, collector, config, discovery, generator, lists, sites
+from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_AUDIT_ENTRIES, MAX_LOG_LIMIT
 from .config import Config, ConfigError
 from .lint import lint
 from .settings import Settings
-from .util import norm_host
+from .util import norm_host, norm_ip
+
+log = logging.getLogger(__name__)
 
 CANARY_QUERY = "/?openwaf_canary=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+CANARY_TIMEOUT = 10.0
+EXPLAIN_IP_EVENTS = 20
 
 
 class OpError(Exception):
-    """A changing operation failed; `.result` holds the details (also written to the audit trail)."""
+    """An operation failed. `.result` has the details (also written to the audit trail for changes); `.status` is
+    the HTTP status for the REST API (409 = rejected / failed, 404 = not found, 502 = upstream failed)."""
 
-    def __init__(self, message, result=None):
+    def __init__(self, message: str, result: dict[str, Any] | None = None, status: int = 409) -> None:
         super().__init__(message)
-        self.result = result or {"ok": False, "error": message}
+        self.result: dict[str, Any] = result or {"ok": False, "error": message}
+        self.result.setdefault("ok", False)
+        self.result.setdefault("error", message)
+        self.status = status
+
+
+class ChangeResult(TypedDict):
+    ok: bool
+    change: Any
+    apply: NotRequired[dict[str, Any]]
+
+
+class ApplyOutcome(TypedDict):
+    ok: bool
+    result: str
+    message: str
+    checksum: str
+    changed: list[str]
+    rolled_back: bool
+    rollback_result: str
+
+
+class StatusResult(TypedDict, total=False):
+    engine: dict[str, Any]
+    config_file: str
+    config_error: str
+    collector: collector.CollectorStatus
+    lists: dict[str, Any]
+    mode: str
+    paranoia: int
+    inbound_threshold: int
+    sites: dict[str, str]
+    counts: dict[str, Any]
+    rules_in_sync: bool
+
+
+class ValidateResult(TypedDict):
+    ok: bool
+    files: dict[str, int]
+
+
+class SitesResult(TypedDict):
+    global_mode: str
+    configured: dict[str, Any]
+    discovered: list[discovery.Discovered]
+    discovery: str
+
+
+class CanaryResult(TypedDict):
+    ok: bool
+    status: int
+    url: str
+    host: str
+    message: str
 
 
 class Service:
-    def __init__(self, settings: Settings | None = None, interface: str = "cli", actor: str = ""):
-        self.s = settings or Settings.from_env()
+    """All operations. One instance per request / command; `interface` and `actor` go into the audit trail."""
+
+    def __init__(self, settings: Settings | None = None, interface: str = "cli", actor: str = "") -> None:
+        self.settings = settings or Settings.from_env()
         self.interface = interface
         self.actor = actor
-        self.lists = lists.Lists(self.s.data_dir)
+        self.lists = lists.Lists(self.settings.data_dir)
 
     # ------------------------------------------------------------------ helpers
     def load(self) -> Config:
-        return config.load(self.s.config_file)
+        """The validated config. Raises ConfigError."""
+        return config.load(self.settings.config_file)
 
-    def cfg_dict(self) -> dict:
-        return config.to_dict(self.load())
+    def context(self) -> generator.Context:
+        return generator.Context(
+            lists_path=self.settings.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
+            geo_nets=self.lists.geo_nets,
+            list_text=self.lists.text,
+        )
 
-    def _ctx(self):
-        return {
-            "lists_path": self.s.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
-            "geo_nets": self.lists.geo_nets,
-            "list_text": self.lists.text,
-        }
-
-    def generate(self, cfg: Config) -> dict:
-        return generator.generate(config.to_dict(cfg), self._ctx())
-
-    def _audit(self, command, arguments, result):
-        try:
-            audit.record(self.s.audit_trail, self.interface, command, arguments, result, self.actor)
-        except OSError:
-            pass
-
-    @contextmanager
-    def _locked(self):
-        with applymod.lock(self.s.lock_file):
-            yield
-
-    def _check(self, cfg: Config) -> dict:
-        """Generate + lint. Returns files; raises ConfigError / GenerateError."""
-        files = self.generate(cfg)
+    def generate(self, cfg: Config) -> dict[str, str]:
+        """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError."""
+        files = generator.generate(cfg, self.context())
         # custom rules are the user's own text: `httpd -t` checks them; the linter checks what OpenWAF generates
         problems = lint(generator.without_custom_rules(files))
         if problems:
-            raise ConfigError(["generator produced invalid rules (please report this bug):"] + problems)
+            raise ConfigError(["generator produced invalid rules (please report this bug):", *problems])
         return files
 
-    def _apply_files(self, files: dict):
-        res = applymod.apply_files(
-            files, self.s.rules_dir, self.s.engine_rules_dir, self.s.status_file, self.s.reload_timeout
-        )
-        return res
+    def _audit(self, command: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
+        try:
+            audit.record(self.settings.audit_trail, self.interface, command, arguments, result, self.actor)
+        except OSError as error:
+            log.error("could not write the audit trail %s: %s", self.settings.audit_trail, error)
 
-    def _restore_config(self, old_text):
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with applymod.lock(self.settings.lock_file):
+            yield
+
+    def _apply_files(self, files: dict[str, str]) -> applymod.ApplyResult:
+        return applymod.apply_files(
+            files,
+            self.settings.rules_dir,
+            self.settings.engine_rules_dir,
+            self.settings.status_file,
+            self.settings.reload_timeout,
+        )
+
+    def _restore_config(self, old_text: str | None) -> None:
+        path = self.settings.config_file
         if old_text is None:
-            if os.path.exists(self.s.config_file):
-                os.remove(self.s.config_file)
+            if os.path.exists(path):
+                os.remove(path)
             return
-        tmp = self.s.config_file + ".tmp"
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(old_text)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, self.s.config_file)
+        os.replace(tmp, path)
 
-    def _change(self, command, arguments, mutate, apply_now=True):
-        """Load config, mutate it, validate, save + apply atomically (restore openwaf.yml on failure)."""
-        result = {}
+    def _change(
+        self, command: str, arguments: dict[str, Any], mutate: Callable[[dict[str, Any]], Any], apply_now: bool = True
+    ) -> ChangeResult:
+        """Load config, mutate its dict, validate, generate, save + apply (restore openwaf.yml on failure), audit."""
+        result: dict[str, Any] = {}
         try:
             with self._locked():
                 old_text = None
-                if os.path.exists(self.s.config_file):
-                    with open(self.s.config_file, encoding="utf-8") as f:
+                if os.path.exists(self.settings.config_file):
+                    with open(self.settings.config_file, encoding="utf-8") as f:
                         old_text = f.read()
-                cfg = self.load()
-                data = config.to_dict(cfg)
+                data = config.to_dict(self.load())
                 summary = mutate(data)
                 new = config.parse(data)
-                files = self._check(new)
-                config.save(new, self.s.config_file)
+                files = self.generate(new)
+                config.save(new, self.settings.config_file)
                 result = {"ok": True, "change": summary}
                 if apply_now:
                     try:
-                        res = self._apply_files(files)
+                        outcome = self._apply_files(files)
                     except Exception:
                         self._restore_config(old_text)
                         raise
-                    result["apply"] = res.as_dict()
-                    if not res.ok:
+                    result["apply"] = outcome.as_dict()
+                    if not outcome.ok:
                         self._restore_config(old_text)
                         result["ok"] = False
                         result["error"] = (
-                            f"engine rejected the new rules ({res.result}): {res.message} - "
+                            f"engine rejected the new rules ({outcome.result}): {outcome.message} - "
                             "previous rules and config restored"
                         )
-        except (ConfigError, generator.GenerateError, ValueError, OSError) as e:
-            result = {"ok": False, "error": str(e)}
+        except (ConfigError, generator.GenerateError, ValueError, OSError) as error:
+            result = {"ok": False, "error": str(error)}
+            if isinstance(error, ConfigError):
+                result["errors"] = error.errors
         self._audit(command, arguments, result)
         if not result.get("ok"):
             raise OpError(result.get("error", "failed"), result)
-        return result
-
-    # ------------------------------------------------------------------ read-only
-    def status(self) -> dict:
-        cfg = None
-        cfg_error = ""
-        try:
-            cfg = self.cfg_dict()
-        except ConfigError as e:
-            cfg_error = str(e)
-        engine = applymod.read_status(self.s.status_file)
-        out = {
-            "engine": engine or {"result": "unknown", "message": f"no status at {self.s.status_file}"},
-            "config_file": self.s.config_file,
-            "config_error": cfg_error,
-            "collector": collector.Collector(self.s.audit_log, self.s.db_file, self.s.state_dir).status(),
-            "lists": self.lists.summary(),
-        }
-        if cfg:
-            out["mode"] = cfg["mode"]
-            out["paranoia"] = cfg["paranoia"]
-            out["inbound_threshold"] = cfg["inbound_threshold"]
-            out["sites"] = {h: s["mode"] for h, s in cfg["sites"].items()}
-            out["counts"] = {
-                "ip_allow": len(cfg["ip_allow"]),
-                "ip_block": len(cfg["ip_block"]),
-                "exclusions": len(cfg["exclusions"]),
-                "access_rules": len(cfg["access_rules"]),
-                "url_allow": len(cfg["url_allow"]),
-                "custom_rules": bool(cfg["custom_rules"].strip()),
-            }
-            try:
-                out["rules_in_sync"] = applymod.managed_files(self.s.rules_dir) == {
-                    k: v.encode() for k, v in self.generate(self.load()).items()
-                }
-            except Exception:  # noqa: BLE001 - status must never fail
-                out["rules_in_sync"] = False
-        return out
-
-    def validate(self, text: str | None = None) -> dict:
-        """Validate openwaf.yml (or the given YAML text) and the rules generated from it."""
-        try:
-            cfg = config.loads(text) if text is not None else self.load()
-            files = self._check(cfg)
-        except (ConfigError, generator.GenerateError) as e:
-            errors = e.errors if isinstance(e, ConfigError) else [str(e)]
-            return {"ok": False, "errors": errors}
-        return {"ok": True, "files": {k: len(v) for k, v in files.items()}}
-
-    def show_config(self) -> dict:
-        return self.cfg_dict()
-
-    def sites(self) -> dict:
-        cfg = self.cfg_dict()
-        configured = {h: dict(s) for h, s in cfg["sites"].items()}
-        out = {"global_mode": cfg["mode"], "configured": configured, "discovered": [], "discovery": "off"}
-        if self.s.traefik_api:
-            try:
-                out["discovered"] = discovery.discover(self.s.traefik_api, self.s.traefik_api_auth)
-                out["discovery"] = "ok"
-            except Exception as e:  # noqa: BLE001 - discovery is optional
-                out["discovery"] = f"error: {e}"
-        modes = sites.site_modes(cfg)
-        for d in out["discovered"]:
-            d["mode"] = sites.host_mode(modes, d["host"])
-        return out
+        return result  # type: ignore[return-value]
 
     def collect(self) -> int:
-        cfg = self.cfg_dict()
-        return collector.Collector(self.s.audit_log, self.s.db_file, self.s.state_dir, self.lists.lookup).run(cfg)
-
-    def logs(self, site="", ip="", action="attacks", rule_id="", since=0, limit=50, collect=True) -> list:
-        if collect:
-            try:
-                self.collect()
-            except OSError:
-                pass
-        return collector.query(
-            self.s.db_file, site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=limit
+        """Read new audit log entries into the database now. Returns the number of stored events."""
+        audit_reader = collector.Collector(
+            self.settings.audit_log, self.settings.db_file, self.settings.state_dir, self.lists.lookup
         )
+        return audit_reader.run(self.load())
 
-    def explain(self, key: str) -> dict:
-        """Explain an event (ModSecurity unique id / event number) or an IP address."""
-        key = (key or "").strip()
+    def _collect_quietly(self) -> None:
         try:
             self.collect()
-        except OSError:
-            pass
-        from .util import norm_ip
+        except OSError as error:
+            log.warning("collecting the audit log failed: %s", error)
 
-        if norm_ip(key) and "/" not in key:
-            cfg = self.cfg_dict()
-            ip = norm_ip(key)
-            import ipaddress
+    # ------------------------------------------------------------------ read-only
+    def status(self) -> StatusResult:
+        """Engine reload status, config summary, rules in sync, collector and lists (never raises for a bad config)."""
+        engine = applymod.read_status(self.settings.status_file)
+        out: StatusResult = {
+            "engine": engine or {"result": "unknown", "message": f"no status at {self.settings.status_file}"},
+            "config_file": self.settings.config_file,
+            "config_error": "",
+            "collector": collector.Collector(
+                self.settings.audit_log, self.settings.db_file, self.settings.state_dir
+            ).status(),
+            "lists": self.lists.summary(),
+        }
+        try:
+            cfg = self.load()
+        except ConfigError as error:
+            out["config_error"] = str(error)
+            return out
+        out.update(
+            {
+                "mode": cfg.mode,
+                "paranoia": cfg.paranoia,
+                "inbound_threshold": cfg.inbound_threshold,
+                "sites": {host: site.mode for host, site in cfg.sites.items()},
+                "counts": {
+                    "ip_allow": len(cfg.ip_allow),
+                    "ip_block": len(cfg.ip_block),
+                    "exclusions": len(cfg.exclusions),
+                    "access_rules": len(cfg.access_rules),
+                    "url_allow": len(cfg.url_allow),
+                    "custom_rules": bool(cfg.custom_rules.strip()),
+                },
+            }
+        )
+        try:
+            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
+            out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected
+        except (ConfigError, generator.GenerateError, OSError) as error:
+            log.info("rules_in_sync unknown: %s", error)
+            out["rules_in_sync"] = False
+        return out
 
-            def in_list(lst):
-                a = ipaddress.ip_address(ip)
-                return [x for x in lst if a in ipaddress.ip_network(x, strict=False)]
+    def validate(self, text: str | None = None) -> ValidateResult:
+        """Validate openwaf.yml (or the given YAML text) and the rules generated from it. Raises OpError."""
+        try:
+            cfg = config.loads(text) if text is not None else self.load()
+            files = self.generate(cfg)
+        except ConfigError as error:
+            raise OpError("invalid config", {"errors": error.errors}) from None
+        except generator.GenerateError as error:
+            raise OpError(str(error), {"errors": [str(error)]}) from None
+        return {"ok": True, "files": {name: len(content) for name, content in files.items()}}
+
+    def show_config(self) -> dict[str, Any]:
+        """The effective config with all defaults."""
+        return config.to_dict(self.load())
+
+    def sites(self) -> SitesResult:
+        """Configured sites plus hosts discovered from the Traefik API (with the mode each one is in)."""
+        cfg = self.load()
+        out: SitesResult = {
+            "global_mode": cfg.mode,
+            "configured": {host: site.model_dump() for host, site in cfg.sites.items()},
+            "discovered": [],
+            "discovery": "off",
+        }
+        if self.settings.traefik_api:
+            try:
+                out["discovered"] = list(discovery.discover(self.settings.traefik_api, self.settings.traefik_api_auth))
+                out["discovery"] = "ok"
+            except (OSError, ValueError) as error:  # discovery is optional
+                log.warning("Traefik discovery failed: %s", error)
+                out["discovery"] = f"error: {error}"
+        modes = sites.site_modes(cfg)
+        for found in out["discovered"]:
+            found["mode"] = sites.host_mode(modes, found["host"])
+        return out
+
+    def logs(
+        self,
+        site: str = "",
+        ip: str = "",
+        action: str = "attacks",
+        rule_id: str = "",
+        hours: float = 0,
+        limit: int = DEFAULT_LOG_LIMIT,
+        collect: bool = True,
+    ) -> list[collector.Event]:
+        """Recent events, newest first (collects new audit log entries first). hours=0: no time limit."""
+        if action not in LOG_ACTIONS:
+            raise OpError(f"action must be one of {', '.join(LOG_ACTIONS)}", status=400)
+        if collect:
+            self._collect_quietly()
+        since = int(time.time() - hours * 3600) if hours else 0
+        return collector.query(
+            self.settings.db_file,
+            site=site,
+            ip=ip,
+            action=action,
+            rule_id=rule_id,
+            since=since,
+            limit=max(1, min(limit, MAX_LOG_LIMIT)),
+        )
+
+    def explain(self, key: str) -> dict[str, Any]:
+        """Explain an event (ModSecurity unique id / event number) or an IP address. Raises OpError (404)."""
+        key = (key or "").strip()
+        self._collect_quietly()
+        ip = norm_ip(key) if "/" not in key else None
+        if ip:
+            cfg = self.load()
+            address = ipaddress.ip_address(ip)
+
+            def containing(networks: list[str]) -> list[str]:
+                return [n for n in networks if address in ipaddress.ip_network(n, strict=False)]
 
             return {
                 "type": "ip",
                 "ip": ip,
                 "country": self.lists.lookup(ip),
-                "in_ip_allow": in_list(cfg["ip_allow"]),
-                "in_ip_block": in_list(cfg["ip_block"]),
-                "events": collector.query(self.s.db_file, ip=ip, action="all", limit=20),
+                "in_ip_allow": containing(cfg.ip_allow),
+                "in_ip_block": containing(cfg.ip_block),
+                "events": collector.query(self.settings.db_file, ip=ip, action="all", limit=EXPLAIN_IP_EVENTS),
             }
-        ev = collector.detail(self.s.db_file, unique_id=key)
-        if ev is None and key.isdigit():
-            ev = collector.detail(self.s.db_file, event_id=int(key))
-        if ev is None:
-            return {
-                "type": "unknown",
-                "key": key,
-                "error": "no event with this unique id / number, and not an IP address",
-            }
+        event = collector.detail(self.settings.db_file, unique_id=key)
+        if event is None and key.isdigit():
+            event = collector.detail(self.settings.db_file, event_id=int(key))
+        if event is None:
+            raise OpError(f"no event {key!r} (unique id or number) and not an IP address", status=404)
         crs = [
             m
-            for m in ev["messages"]
+            for m in event.get("messages", [])
             if m["id"] and not m["id"].startswith("41") and m["id"] not in collector.SUMMARY_IDS
         ]
         suggestion = None
-        if crs and ev["action"] in ("blocked", "monitored"):
+        targets = event.get("targets", [])
+        if crs and event["action"] in ("blocked", "monitored"):
             suggestion = {
                 "rules": sorted({m["id"] for m in crs}),
-                "site": ev["site"],
-                "path": urllib.parse.urlsplit(ev["uri"]).path or "/",
-                "target": ev["targets"][0] if len(ev["targets"]) == 1 else "",
+                "site": event["site"],
+                "path": urllib.parse.urlsplit(event["uri"]).path or "/",
+                "target": targets[0] if len(targets) == 1 else "",
                 "note": "only if this request was legitimate (a false positive): "
                 "`openwaf exclusion add` with these values",
             }
-        ev["type"] = "event"
-        ev["suggested_exclusion"] = suggestion
-        return ev
+        return {**event, "type": "event", "suggested_exclusion": suggestion}
 
-    def audit_trail(self, n=50) -> list:
-        return audit.tail(self.s.audit_trail, n)
+    def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
+        """Recent changes (who, what, when, result), oldest first."""
+        return audit.tail(self.settings.audit_trail, max(1, min(entries, MAX_AUDIT_ENTRIES)))
 
-    def canary(self, url: str = "", host: str = "", timeout: float = 10.0) -> dict:
-        """Send a harmless SQL-injection-looking request through Traefik; protection works if it is blocked."""
-        url = url or self.s.test_url
-        host = host or self.s.test_host
+    def canary(self, url: str = "", host: str = "", timeout: float = CANARY_TIMEOUT) -> CanaryResult:
+        """Send a harmless SQL-injection-looking request through Traefik; ok if it is blocked (403). Raises OpError
+        when it is not blocked or the request fails."""
+        url = url or self.settings.test_url
+        host = host or self.settings.test_host
         if not url:
-            return {
-                "ok": False,
-                "error": "no target: pass --url (and --host) or set OPENWAF_TEST_URL / OPENWAF_TEST_HOST",
-            }
-        u = urllib.parse.urlsplit(url)
-        if u.scheme not in ("http", "https") or not u.hostname:
-            return {"ok": False, "error": "url must be http(s)://host[:port]"}
-        conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-        conn = conn_cls(u.hostname, u.port, timeout=timeout)
-        path = (u.path.rstrip("/") or "") + CANARY_QUERY
+            raise OpError("no target: pass --url (and --host) or set OPENWAF_TEST_URL / OPENWAF_TEST_HOST", status=400)
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise OpError("url must be http(s)://host[:port]", status=400)
+        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        connection = connection_class(parts.hostname, parts.port, timeout=timeout)
+        path = parts.path.rstrip("/") + CANARY_QUERY
         try:
-            conn.request("GET", path, headers={"Host": host or u.netloc, "User-Agent": "openwaf-canary"})
-            status = conn.getresponse().status
-        except OSError as e:
-            return {"ok": False, "error": f"request failed: {e}"}
+            connection.request("GET", path, headers={"Host": host or parts.netloc, "User-Agent": "openwaf-canary"})
+            status = connection.getresponse().status
+        except OSError as error:
+            raise OpError(f"canary request failed: {error}", status=502) from None
         finally:
-            conn.close()
-        return {
+            connection.close()
+        result: CanaryResult = {
             "ok": status == 403,
             "status": status,
             "url": url,
-            "host": host or u.netloc,
+            "host": host or parts.netloc,
             "message": "attack blocked - protection is on"
             if status == 403
             else f"attack NOT blocked (HTTP {status}): the site is in monitor/off mode, or the WAF is not in the path",
         }
+        if not result["ok"]:
+            raise OpError(result["message"], dict(result))
+        return result
 
     # ------------------------------------------------------------------ changes
-    def apply(self) -> dict:
-        result = {}
+    def apply(self) -> ApplyOutcome:
+        """Generate the rules from openwaf.yml and load them (previous rules restored on failure). Raises OpError."""
+        result: dict[str, Any]
         try:
             with self._locked():
-                res = self._apply_files(self._check(self.load()))
-            result = {"ok": res.ok, **res.as_dict()}
-            if not res.ok:
+                outcome = self._apply_files(self.generate(self.load()))
+            result = outcome.as_dict()
+            if not outcome.ok:
                 result["error"] = (
-                    f"engine rejected the new rules ({res.result}): {res.message} - previous rules restored"
+                    f"engine rejected the new rules ({outcome.result}): {outcome.message} - previous rules restored"
                 )
-        except (ConfigError, generator.GenerateError, OSError) as e:
-            result = {"ok": False, "error": str(e)}
+        except (ConfigError, generator.GenerateError, OSError) as error:
+            result = {"ok": False, "error": str(error)}
         self._audit("apply", {}, result)
         if not result["ok"]:
             raise OpError(result["error"], result)
-        return result
+        return result  # type: ignore[return-value]
 
-    def site_set(self, host, mode=None, paranoia=None, inbound_threshold=None, apply_now=True) -> dict:
-        def m(d):
-            h = config.check_host(host)
-            s = d["sites"].setdefault(h, {"mode": "inherit", "paranoia": 0, "inbound_threshold": 0, "aliases": []})
+    def site_set(
+        self,
+        host: str,
+        mode: str | None = None,
+        paranoia: int | None = None,
+        inbound_threshold: int | None = None,
+        apply_now: bool = True,
+    ) -> ChangeResult:
+        """Set a host's mode / paranoia / inbound threshold (creates the site entry)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            name = config.check_host(host)
+            site = data["sites"].setdefault(
+                name, {"mode": "inherit", "paranoia": 0, "inbound_threshold": 0, "aliases": []}
+            )
             if mode is not None:
-                s["mode"] = mode
+                site["mode"] = mode
             if paranoia is not None:
-                s["paranoia"] = int(paranoia)
+                site["paranoia"] = int(paranoia)
             if inbound_threshold is not None:
-                s["inbound_threshold"] = int(inbound_threshold)
-            return {"site": h, **s}
+                site["inbound_threshold"] = int(inbound_threshold)
+            return {"site": name, **site}
 
-        return self._change(
-            "site set",
-            {"host": host, "mode": mode, "paranoia": paranoia, "inbound_threshold": inbound_threshold},
-            m,
-            apply_now,
-        )
+        arguments = {"host": host, "mode": mode, "paranoia": paranoia, "inbound_threshold": inbound_threshold}
+        return self._change("site set", arguments, mutate, apply_now)
 
-    def site_remove(self, host, apply_now=True) -> dict:
-        host = norm_host(host)
+    def site_remove(self, host: str, apply_now: bool = True) -> ChangeResult:
+        """Remove a host's own settings (it then follows the global settings)."""
+        name = norm_host(host)
 
-        def m(d):
-            if host not in d["sites"]:
-                raise ValueError(f"site {host} has no settings")
-            del d["sites"][host]
-            return {"removed": host}
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            if name not in data["sites"]:
+                raise ValueError(f"site {name} has no settings")
+            del data["sites"][name]
+            return {"removed": name}
 
-        return self._change("site remove", {"host": host}, m, apply_now)
+        return self._change("site remove", {"host": name}, mutate, apply_now)
 
-    def set_mode(self, mode, apply_now=True) -> dict:
-        def m(d):
-            d["mode"] = mode
+    def set_mode(self, mode: str, apply_now: bool = True) -> ChangeResult:
+        """Set the global mode (block | monitor)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            data["mode"] = mode
             return {"mode": mode}
 
-        return self._change("mode set", {"mode": mode}, m, apply_now)
+        return self._change("mode set", {"mode": mode}, mutate, apply_now)
 
-    def ip(self, list_name, op, ip, apply_now=True) -> dict:
-        def m(d):
+    def ip(self, list_name: str, op: str, ip: str, apply_now: bool = True) -> ChangeResult:
+        """Add an IP / CIDR to or remove it from the global allow or block list."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
             if list_name not in ("allow", "block") or op not in ("add", "del"):
                 raise ValueError("list must be allow|block and op add|del")
-            n = config.check_ip(ip)
-            lst = d["ip_" + list_name]
+            normalised = config.check_ip(ip)
+            entries = data["ip_" + list_name]
             if op == "add":
-                if n in lst:
-                    raise ValueError(f"{n} is already in the {list_name} list")
-                lst.append(n)
+                if normalised in entries:
+                    raise ValueError(f"{normalised} is already in the {list_name} list")
+                entries.append(normalised)
             else:
-                if n not in lst:
-                    raise ValueError(f"{n} is not in the {list_name} list")
-                lst.remove(n)
-            return {"list": list_name, "op": op, "ip": n, "entries": len(lst)}
+                if normalised not in entries:
+                    raise ValueError(f"{normalised} is not in the {list_name} list")
+                entries.remove(normalised)
+            return {"list": list_name, "op": op, "ip": normalised, "entries": len(entries)}
 
-        return self._change(f"ip {list_name} {op}", {"ip": ip}, m, apply_now)
+        return self._change(f"ip {list_name} {op}", {"ip": ip}, mutate, apply_now)
 
-    def exclusion_add(self, rules, site="", path="", match="prefix", target="", comment="", apply_now=True) -> dict:
-        ex = {
-            "rules": rules,
-            "site": site or "",
-            "path": path or "",
-            "match": match or "prefix",
-            "target": target or "",
-            "comment": comment or "",
-        }
+    def exclusion_add(
+        self,
+        rules: str | list[str],
+        site: str = "",
+        path: str = "",
+        match: str = "prefix",
+        target: str = "",
+        comment: str = "",
+        apply_now: bool = True,
+    ) -> ChangeResult:
+        """Add a rule exclusion (false positive), as narrow as possible: site, path, target."""
+        exclusion = {"rules": rules, "site": site, "path": path, "match": match, "target": target, "comment": comment}
 
-        def m(d):
-            d["exclusions"].append(ex)
-            return {"exclusion": ex, "index": len(d["exclusions"]) - 1}
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            data["exclusions"].append(exclusion)
+            return {"exclusion": exclusion, "index": len(data["exclusions"]) - 1}
 
-        return self._change("exclusion add", ex, m, apply_now)
+        return self._change("exclusion add", exclusion, mutate, apply_now)
 
-    def exclusion_remove(self, index, apply_now=True) -> dict:
-        def m(d):
-            i = int(index)
-            if not 0 <= i < len(d["exclusions"]):
-                raise ValueError(f"no exclusion #{i} (there are {len(d['exclusions'])})")
-            return {"removed": d["exclusions"].pop(i)}
+    def exclusion_remove(self, index: int, apply_now: bool = True) -> ChangeResult:
+        """Remove exclusion number `index`."""
 
-        return self._change("exclusion remove", {"index": index}, m, apply_now)
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            position = int(index)
+            if not 0 <= position < len(data["exclusions"]):
+                raise ValueError(f"no exclusion #{position} (there are {len(data['exclusions'])})")
+            return {"removed": data["exclusions"].pop(position)}
 
-    def custom_rules_set(self, text, apply_now=True) -> dict:
-        def m(d):
-            d["custom_rules"] = text or ""
+        return self._change("exclusion remove", {"index": index}, mutate, apply_now)
+
+    def custom_rules_set(self, text: str, apply_now: bool = True) -> ChangeResult:
+        """Replace the custom ModSecurity rules (validated; checked by `httpd -t`, rolled back if rejected)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            data["custom_rules"] = text or ""
             return {"bytes": len(text or "")}
 
-        return self._change("custom-rules set", {"rules": text}, m, apply_now)
+        return self._change("custom-rules set", {"rules": text}, mutate, apply_now)
 
-    def lists_update(self, names=None, force=False) -> dict:
-        cfg = self.cfg_dict()
-        names = names or lists.needed(cfg) or ["geo"] + list(lists.ANON_SOURCES)
-        res = self.lists.update(names, cfg["countries"]["database"], force)
-        result = {"ok": all("error" not in r for r in res.values()), "lists": res}
-        if any(r.get("updated") for r in res.values()) and lists.needed(cfg):
+    def lists_update(self, names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
+        """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
+        OpError if any list failed or the re-apply failed (lists in use are kept)."""
+        cfg = self.load()
+        selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
+        downloaded = self.lists.update(selected, cfg.countries.database, force)
+        result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
+        if any(r.get("updated") for r in downloaded.values()) and lists.needed(cfg):
             try:
                 with self._locked():
-                    a = self._apply_files(self._check(self.load()))
-                result["apply"] = a.as_dict()
-                result["ok"] = result["ok"] and a.ok
-            except (ConfigError, generator.GenerateError) as e:
-                result["apply"] = {"ok": False, "error": str(e)}
+                    outcome = self._apply_files(self.generate(cfg))
+                result["apply"] = outcome.as_dict()
+                result["ok"] = result["ok"] and outcome.ok
+            except (ConfigError, generator.GenerateError, OSError) as error:
+                result["apply"] = {"ok": False, "error": str(error)}
                 result["ok"] = False
-        self._audit("lists update", {"names": names, "force": force}, result)
+        self._audit("lists update", {"names": selected, "force": force}, result)
+        if not result["ok"]:
+            failed = [name for name, r in downloaded.items() if "error" in r]
+            reason = f"lists failed: {', '.join(failed)}" if failed else "re-applying the rules failed"
+            raise OpError(reason, result, status=502 if failed else 409)
         return result

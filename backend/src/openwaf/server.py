@@ -1,84 +1,97 @@
 # SPDX-License-Identifier: Apache-2.0
 """`openwaf serve`: the backend container's long-running process.
 
-Always: collect the engine's audit log into SQLite every few seconds. Optional (off by default, so a CLI-only
-install opens no ports): the REST API (--api / OPENWAF_API=on) and the MCP server over streamable HTTP
-(--mcp-http / OPENWAF_MCP_HTTP=on, port OPENWAF_MCP_PORT, default 8081). Both need OPENWAF_API_TOKEN.
+Always: collect the engine's audit log into SQLite every `collect_interval` seconds. Optional (off by default, so a
+CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server over streamable HTTP
+(OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly (PID 1 in a container).
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
+import logging
 import signal
-import sys
 import threading
+from types import FrameType
+from typing import Any
 
 from .service import Service
-from .settings import Settings, api_token
+from .settings import Settings, configure_logging
+
+log = logging.getLogger(__name__)
+
+EXIT_USAGE = 2
+IDLE_WAIT = 3600.0
 
 
-def _collector_loop(settings: Settings, interval: float, stop: threading.Event):
-    svc = Service(settings, interface="serve")
+def _collector_loop(settings: Settings, stop: threading.Event) -> None:
+    service = Service(settings, interface="serve")
     while not stop.is_set():
         try:
-            svc.collect()
-        except Exception as e:  # noqa: BLE001 - keep running; report on stderr
-            print(f"collector: {e}", file=sys.stderr, flush=True)
-        stop.wait(interval)
+            service.collect()
+        except Exception:  # keep running: one bad round must not stop log collection
+            log.exception("collector round failed")
+        stop.wait(settings.collect_interval)
 
 
-def serve(settings: Settings, api=False, mcp_http=False, host="127.0.0.1", port=8080, interval=10.0) -> int:
-    stop = threading.Event()
-    t = threading.Thread(target=_collector_loop, args=(settings, interval, stop), daemon=True)
-    t.start()
+def _servers(settings: Settings, token: str) -> list[Any]:
+    import uvicorn
+
     servers = []
-    if api or mcp_http:
-        import uvicorn
+    if settings.api_enabled:
+        from .api import create_app
 
-        token = api_token()
+        api_app = create_app(token, settings)
+        servers.append(
+            uvicorn.Server(
+                uvicorn.Config(api_app, host=settings.listen_host, port=settings.listen_port, log_level="warning")
+            )
+        )
+        log.info("REST API on http://%s:%d/api", settings.listen_host, settings.listen_port)
+    if settings.mcp_http_enabled:
+        from .mcp_server import http_app
+
+        mcp_app = http_app(token, settings)
+        servers.append(
+            uvicorn.Server(uvicorn.Config(mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning"))
+        )
+        log.info("MCP (streamable HTTP) on http://%s:%d/mcp", settings.mcp_host, settings.mcp_port)
+    return servers
+
+
+def serve(settings: Settings) -> int:
+    """Run until SIGTERM / SIGINT. Returns the exit code (2 = an HTTP interface is enabled without a token)."""
+    configure_logging(settings.log_level)
+    servers: list[Any] = []
+    if settings.api_enabled or settings.mcp_http_enabled:
+        token = settings.api_token()
         if not token:
-            print(
-                "ERROR: the REST API / MCP over HTTP need OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)",
-                file=sys.stderr,
-            )
-            return 2
-        if api:
-            from .api import create_app
+            log.error("the REST API / MCP over HTTP need OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")
+            return EXIT_USAGE
+        servers = _servers(settings, token)
+    stop = threading.Event()
 
-            servers.append(
-                uvicorn.Server(uvicorn.Config(create_app(token, settings), host=host, port=port, log_level="warning"))
-            )
-            print(f"REST API on http://{host}:{port}/api", file=sys.stderr, flush=True)
-        if mcp_http:
-            from .mcp_server import http_app
-
-            mport = int(os.environ.get("OPENWAF_MCP_PORT", "8081"))
-            servers.append(
-                uvicorn.Server(uvicorn.Config(http_app(token, host), host=host, port=mport, log_level="warning"))
-            )
-            print(f"MCP (streamable HTTP) on http://{host}:{mport}/mcp", file=sys.stderr, flush=True)
-    print(f"collector: every {interval:g} s from {settings.audit_log}", file=sys.stderr, flush=True)
-
-    def on_signal(_signo, _frame):  # PID 1 in a container: SIGTERM must stop us promptly
+    def on_signal(_signo: int, _frame: FrameType | None) -> None:
         stop.set()
-        for s in servers:
-            s.should_exit = True
+        for server in servers:
+            server.should_exit = True
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    collector = threading.Thread(target=_collector_loop, args=(settings, stop), daemon=True)
+    collector.start()
+    log.info("collector: every %g s from %s", settings.collect_interval, settings.audit_log)
     try:
         if servers:
 
-            async def main():
-                await asyncio.gather(*(s.serve() for s in servers))
+            async def main() -> None:
+                await asyncio.gather(*(server.serve() for server in servers))
 
             asyncio.run(main())
         else:
-            while not stop.wait(3600):
+            while not stop.wait(IDLE_WAIT):
                 pass
-    except KeyboardInterrupt:
-        pass
     finally:
         stop.set()
+        collector.join(timeout=5)
     return 0

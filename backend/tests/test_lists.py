@@ -35,16 +35,17 @@ def tor_list(n=150):
 
 
 def test_parse_and_merge():
-    assert lists.Lists.parse("lines", "192.0.2.1 # x\n\nnope\n192.0.2.1\n2001:db8::/32") == [
+    assert lists.parse("lines", "192.0.2.1 # x\n\nnope\n192.0.2.1\n2001:db8::/32") == [
         "192.0.2.1",
         "2001:db8::/32",
     ]
     j = json.dumps({"prefixes": [{"ipv4Prefix": "198.51.100.64/27"}, {"ipv6Prefix": "2001:db8:4801:10::/64"}]})
-    assert lists.Lists.parse("google_json", j) == ["198.51.100.64/27", "2001:db8:4801:10::/64"]
-    assert lists.Lists.parse("first_csv_column", "203.0.113.32/27,GB,GB-EN,London,\n") == ["203.0.113.32/27"]
-    assert lists.Lists.merge(
-        ["192.0.2.0/25", "192.0.2.128/25", "192.0.2.5", "2001:db8::/33", "2001:db8:8000::/33"]
-    ) == ["192.0.2.0/24", "2001:db8::/32"]
+    assert lists.parse("google_json", j) == ["198.51.100.64/27", "2001:db8:4801:10::/64"]
+    assert lists.parse("first_csv_column", "203.0.113.32/27,GB,GB-EN,London,\n") == ["203.0.113.32/27"]
+    assert lists.merge(["192.0.2.0/25", "192.0.2.128/25", "192.0.2.5", "2001:db8::/33", "2001:db8:8000::/33"]) == [
+        "192.0.2.0/24",
+        "2001:db8::/32",
+    ]
 
 
 def test_update_anon_and_keep_old_on_failure(settings, net):
@@ -79,7 +80,6 @@ def test_geo_user_country_build_and_lookup(settings, net, monkeypatch):
     responses["user-country-ipv4"] = user_csv(4)
     responses["user-country-ipv6"] = user_csv(6)
     monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
-    monkeypatch.setattr(lists.Lists.build_geo, "__defaults__", (10,))
     lst = lists.Lists(settings.data_dir)
     r = lst.update(["geo"], geo_source="user")
     assert r["geo"]["updated"] and r["geo"]["version"] == "2026-12-09"
@@ -105,16 +105,16 @@ def test_geo_dbip(settings, net, monkeypatch):
     responses, _ = net
     responses["dbip-country-lite"] = gzip.compress(user_csv(4).encode() * 1)
     lst = lists.Lists(settings.data_dir)
-    monkeypatch.setattr(lists.Lists.build_geo, "__defaults__", (10,))
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
     r = lst.update(["geo"], geo_source="dbip")
     assert r["geo"]["updated"] and lst.geo_nets("RU")
 
 
 def test_needed():
-    cfg = {
-        "countries": {"mode": "off", "sites": {}},
-        "anon": {"tor": "block", "vpn": "off", "datacenter": "off", "allow_crawlers": True, "allow_relay": False},
-    }
+    from openwaf import config
+
+    cfg = config.loads("anon: {tor: block, allow_relay: false}")
     assert lists.needed(cfg) == ["tor", "crawlers"]
-    cfg["countries"] = {"mode": "block", "sites": {}}
-    assert lists.needed(cfg)[0] == "geo"
+    assert lists.needed(config.loads("countries: {mode: block, list: [XA]}")) == ["geo"]
+    assert lists.needed(config.loads("countries: {sites: {a.example.com: {setting: own, own_list: [XA]}}}")) == ["geo"]
+    assert lists.needed(config.Config()) == []

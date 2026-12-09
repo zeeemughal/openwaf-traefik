@@ -10,52 +10,68 @@ from __future__ import annotations
 import json
 import re
 import urllib.request
+from collections.abc import Callable
+from typing import Any, TypedDict
 
 HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)")
 ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
+PAGE_SIZE = 500
+MAX_PAGES = 50
+TIMEOUT = 5.0
+
+
+class Discovered(TypedDict, total=False):
+    host: str
+    router: str
+    entrypoints: list[str]
+    provider: str
+    status: str
+    mode: str  # filled in by the service
+
+
+Fetch = Callable[..., Any]
 
 
 def hosts_from_rule(rule: str) -> list[str]:
-    """`Host(`a.com`) || Host(`b.com`, `c.com`) && PathPrefix(`/x`)` -> [a.com, b.com, c.com] (HostRegexp/HostSNI ignored)."""
-    out = []
+    """`Host(`a.com`) || Host(`b.com`, `c.com`) && PathPrefix(`/x`)` -> [a.com, b.com, c.com] (HostRegexp/HostSNI
+    ignored)."""
+    out: list[str] = []
     for call in HOST_CALL_RE.findall(rule or ""):
-        for a, b in ARG_RE.findall(call):
-            h = (a or b).strip().lower()
-            if h and h not in out:
-                out.append(h)
+        for backtick, quoted in ARG_RE.findall(call):
+            host = (backtick or quoted).strip().lower()
+            if host and host not in out:
+                out.append(host)
     return out
 
 
-def http_get_json(url: str, timeout: float = 5.0, auth: str = ""):
+def http_get_json(url: str, timeout: float = TIMEOUT, auth: str = "") -> Any:
     headers = {"Accept": "application/json", "User-Agent": "openwaf-traefik"}
     if auth:
         headers["Authorization"] = auth
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - URL from the operator's settings
-        return json.loads(r.read().decode("utf-8"))
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # URL from the operator's settings
+        return json.loads(response.read().decode("utf-8"))
 
 
-def discover(api_url: str, auth: str = "", fetch=None) -> list[dict]:
-    """[{host, router, entrypoints, provider, status}] sorted by host. Raises on connection errors."""
+def discover(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[Discovered]:
+    """[{host, router, entrypoints, provider, status}] sorted by host. Raises OSError / ValueError on failures."""
     fetch = fetch or http_get_json
-    out = []
-    page = 1
-    while page <= 50:
-        routers = fetch(f"{api_url.rstrip('/')}/api/http/routers?per_page=500&page={page}", auth=auth)
+    out: list[Discovered] = []
+    for page in range(1, MAX_PAGES + 1):
+        routers = fetch(f"{api_url.rstrip('/')}/api/http/routers?per_page={PAGE_SIZE}&page={page}", auth=auth)
         if not isinstance(routers, list) or not routers:
             break
-        for r in routers:
-            for h in hosts_from_rule(r.get("rule", "")):
+        for router in routers:
+            for host in hosts_from_rule(router.get("rule", "")):
                 out.append(
                     {
-                        "host": h,
-                        "router": r.get("name", ""),
-                        "entrypoints": r.get("entryPoints") or [],
-                        "provider": r.get("provider", ""),
-                        "status": r.get("status", ""),
+                        "host": host,
+                        "router": router.get("name", ""),
+                        "entrypoints": router.get("entryPoints") or [],
+                        "provider": router.get("provider", ""),
+                        "status": router.get("status", ""),
                     }
                 )
-        if len(routers) < 500:
+        if len(routers) < PAGE_SIZE:
             break
-        page += 1
-    return sorted(out, key=lambda x: (x["host"], x["router"]))
+    return sorted(out, key=lambda found: (found["host"], found["router"]))

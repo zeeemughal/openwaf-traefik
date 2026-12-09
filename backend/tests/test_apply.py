@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +24,7 @@ def snapshot(d):
 def test_apply_success(settings, watcher):
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
     assert r.ok and r.result == "reloaded", r
-    assert open(os.path.join(settings.rules_dir, "openwaf-lists/ip_block.txt")).read() == "203.0.113.9\n"
+    assert Path(os.path.join(settings.rules_dir, "openwaf-lists/ip_block.txt")).read_text() == "203.0.113.9\n"
     assert oct(os.stat(os.path.join(settings.rules_dir, "openwaf-before.conf")).st_mode & 0o777) == "0o644"
     assert not [n for n in os.listdir(settings.rules_dir) if n.startswith(applymod.TMP_PREFIX)]
     again = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
@@ -61,7 +62,7 @@ def test_conf_files_never_deleted(settings, watcher):
     applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
     small = {k: v for k, v in GOOD.items() if k in CONF_FILES}
     applymod.apply_files(small, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
-    assert sorted(os.listdir(settings.rules_dir)) == sorted(list(CONF_FILES) + ["openwaf-lists"])
+    assert sorted(os.listdir(settings.rules_dir)) == sorted([*list(CONF_FILES), "openwaf-lists"])
     assert os.listdir(os.path.join(settings.rules_dir, "openwaf-lists")) == []
 
 

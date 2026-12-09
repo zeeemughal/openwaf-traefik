@@ -2,15 +2,10 @@
 import json
 import os
 
-from openwaf import collector
+from openwaf import collector, config, sites
 
-MODES = {"global": "block", "hosts": {"second.example.org": "monitor"}, "thresholds": {}, "inbound_threshold": 5}
-CFG = {
-    "mode": "block",
-    "inbound_threshold": 5,
-    "sites": {"second.example.org": {"mode": "monitor", "aliases": []}},
-    "logs": {"days": 30, "max_mb": 1024, "low_score": False},
-}
+CFG = config.loads("mode: block\nsites: {second.example.org: {mode: monitor}}")
+MODES = sites.site_modes(CFG)
 
 
 def write_log(path, entries, mode="w"):
@@ -25,7 +20,7 @@ def test_fixture_classification(events):
     for ev in events:
         if ev["expect_action"] in ("server", "counted") or ev["expect_category"] == "Rate limit":
             continue
-        act, cat, rid, msg, ids, score = collector.classify(ev["entry"], MODES)
+        act, cat, rid, _msg, ids, _score = collector.classify(ev["entry"], MODES)
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
         assert rid and ids
 
@@ -76,21 +71,21 @@ def test_low_score_events_only_when_enabled(settings, events):
     e["audit_data"]["messages"][0] = e["audit_data"]["messages"][0].replace(
         '[severity "CRITICAL"]', '[severity "NOTICE"]'
     )
-    db = collector.open_db(settings.db_file)
-    assert not collector.store(db, e, MODES, lambda ip: "", low_score=False)
-    assert collector.store(db, e, MODES, lambda ip: "", low_score=True)
+    with collector.db(settings.db_file) as conn:
+        assert not collector.store(conn, e, MODES, lambda ip: "", low_score=False)
+        assert collector.store(conn, e, MODES, lambda ip: "", low_score=True)
 
 
 def test_enforce_size(settings, events):
-    db = collector.open_db(settings.db_file)
-    for i in range(300):
-        e = json.loads(json.dumps(events[0]["entry"]))
-        e["transaction"]["transaction_id"] = f"t{i}"
-        e["request"]["body"] = "x" * 4000 + str(i)
-        collector.store(db, e, MODES, lambda ip: "")
-    db.commit()
-    assert collector.enforce_size(db, 64 * 1024) > 0
-    assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] < 300
+    with collector.db(settings.db_file) as conn:
+        for i in range(300):
+            e = json.loads(json.dumps(events[0]["entry"]))
+            e["transaction"]["transaction_id"] = f"t{i}"
+            e["request"]["body"] = "x" * 4000 + str(i)
+            collector.store(conn, e, MODES, lambda ip: "")
+        conn.commit()
+        assert collector.enforce_size(conn, 64 * 1024) > 0
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] < 300
 
 
 def test_large_log_is_parsed_in_linear_time(settings):

@@ -3,11 +3,9 @@
 
 from openwaf import config, sites
 
-CFG = config.to_dict(
-    config.loads(
-        "mode: block\nsites:\n  '*.wild.example.com': {mode: monitor, inbound_threshold: 20}\n"
-        "  exact.wild.example.com: {mode: 'off'}\n  app.example.com: {mode: block, aliases: ['*.app.example.com']}\n"
-    )
+CFG = config.loads(
+    "mode: block\nsites:\n  '*.wild.example.com': {mode: monitor, inbound_threshold: 20}\n"
+    "  exact.wild.example.com: {mode: 'off'}\n  app.example.com: {mode: block, aliases: ['*.app.example.com']}\n"
 )
 
 

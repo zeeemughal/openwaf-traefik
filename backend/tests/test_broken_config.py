@@ -46,7 +46,7 @@ def test_cli_status_reports_it(broken, capsys):
 
 
 def test_mcp(broken):
-    srv = mcp_server.build(lambda actor="": Service(broken, interface="mcp"))
+    srv = mcp_server.build(lambda: Service(broken, interface="mcp"))
 
     async def main():
         async with Client(srv) as c:

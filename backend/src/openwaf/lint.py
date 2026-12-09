@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tiny structural checker for generated ModSecurity config (ported from OpenWAF for aaPanel).
+"""Tiny structural checker for generated ModSecurity config.
 
 The real check is `httpd -t` in the engine (watcher); this catches generator bugs early: unbalanced quotes, rules
 without ids, duplicate ids, broken chains and side effects on chain starters.
 """
+
+from __future__ import annotations
 
 import re
 
@@ -12,7 +14,7 @@ CHAIN_RE = re.compile(r"[\",]chain[\",]")
 SIDE_EFFECT_RE = re.compile(r"\b(ctl|setvar|setenv|expirevar|initcol):")
 
 
-def _unescaped_quotes(line):
+def _unescaped_quotes(line: str) -> int:
     n, i = 0, 0
     while i < len(line):
         if line[i] == "\\":
@@ -24,9 +26,10 @@ def _unescaped_quotes(line):
     return n
 
 
-def lint(files):
+def lint(files: dict[str, str]) -> list[str]:
     """Return a list of problems across {name: text} (empty = OK). Only *.conf files are checked."""
-    problems, ids = [], {}
+    problems: list[str] = []
+    ids: dict[str, str] = {}
     for name, text in files.items():
         if not name.endswith(".conf"):
             continue

@@ -11,8 +11,8 @@ DECODE = "t:urlDecodeUni,t:normalizePath"
 
 def gen(text):
     return generator.generate(
-        config.to_dict(config.loads(text)),
-        {"geo_nets": lambda cc: ["192.0.2.0/24"], "list_text": lambda n: "192.0.2.1\n"},
+        config.loads(text),
+        generator.Context(geo_nets=lambda cc: ["192.0.2.0/24"], list_text=lambda n: "192.0.2.1\n"),
     )["openwaf-before.conf"]
 
 

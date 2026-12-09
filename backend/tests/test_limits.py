@@ -40,7 +40,7 @@ def test_country_limits():
         config.parse(
             {"countries": {"exempt_paths": [f"/p{i}" for i in range(ruleids.LIMITS["country_exempt_paths"] + 1)]}}
         )
-    with pytest.raises(ConfigError, match="countries.sites: at most"):
+    with pytest.raises(ConfigError, match=r"countries\.sites: at most"):
         config.parse(
             {
                 "countries": {

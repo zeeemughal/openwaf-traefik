@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
+
 import pytest
 
 from openwaf import config
@@ -30,7 +32,7 @@ def test_round_trip(tmp_path):
     p = str(tmp_path / "x.yml")
     config.save(c, p)
     assert config.load(p) == c
-    assert "'off'" in open(p).read()  # dumped so that YAML reads it back as a string
+    assert "'off'" in Path(p).read_text()  # dumped so that YAML reads it back as a string
 
 
 @pytest.mark.parametrize(

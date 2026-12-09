@@ -26,7 +26,7 @@ CHANGING = {
 
 
 def server(settings):
-    return mcp_server.build(lambda actor="": Service(settings, interface="mcp", actor=actor))
+    return mcp_server.build(lambda: Service(settings, interface="mcp"))
 
 
 def test_tool_listing_and_annotations(basic_config):
@@ -81,7 +81,7 @@ def http_server(basic_config):
 
     port = free_port()
     token = "t" * 32
-    app = mcp_server.http_app(token, "127.0.0.1", server(basic_config))
+    app = mcp_server.http_app(token, basic_config, server(basic_config))
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
@@ -95,7 +95,7 @@ def http_server(basic_config):
 
 
 def test_streamable_http_requires_token(http_server):
-    url, token = http_server
+    url, _token = http_server
     r = httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert r.status_code == 401
     r = httpx.post(url, json={}, headers={"Authorization": "Bearer wrong"})

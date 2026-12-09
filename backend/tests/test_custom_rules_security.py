@@ -17,7 +17,8 @@ SMUGGLE = [
     'SecRule ARGS "@rx x" "id:10001,phase:1,pass" \\  \nLoadModule evil_module /tmp/x.so\n',
     "include /etc/passwd\n",  # Apache directives are case-insensitive
     '<IfModule security2_module>\nSecRule ARGS "@rx x" "id:10001,phase:1,pass"\n</IfModule>\n',
-    'SecRule ARGS "@rx x" "id:10001,phase:1,pass,msg:\'x\'" \\\n    ErrorLog "|/bin/sh"\n',  # directive on a continuation
+    # a directive on a continuation line
+    'SecRule ARGS "@rx x" "id:10001,phase:1,pass,msg:\'x\'" \\\n    ErrorLog "|/bin/sh"\n',
     'SecRule ARGS "@rx x" "id:10001,phase:1,pass,logdata:\'|/bin/sh\'"\n',  # piped target anywhere
     'SecAction "id:10001,phase:1,pass,EXEC:/bin/sh"\n',
 ]

@@ -47,7 +47,7 @@ def test_custom_rules_rollback_exit_code(basic_config, watcher, capsys, tmp_path
 
 
 def test_logs_empty(basic_config, capsys):
-    code, out, err = run(capsys, "logs")
+    code, _out, err = run(capsys, "logs")
     assert code == 0 and "no events" in err
 
 
@@ -57,5 +57,5 @@ def test_no_apply_flag(basic_config, capsys):
 
 
 def test_test_without_target(basic_config, capsys):
-    code, out, _ = run(capsys, "test")
-    assert code == 1 and "FAIL" in out
+    code, _, err = run(capsys, "test")
+    assert code == 1 and "no target" in err
