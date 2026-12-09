@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from openwaf import apply as applymod
+from openwaf.generator import CONF_FILES
+
+GOOD = {"openwaf-config.conf": "# c\n", "openwaf-before.conf": 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny"\n',
+        "openwaf-after.conf": "# a\n", "openwaf-lists/ip_block.txt": "203.0.113.9\n"}
+
+
+def snapshot(d):
+    return applymod.managed_files(d)
+
+
+def test_apply_success(settings, watcher):
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    assert r.ok and r.result == "reloaded", r
+    assert open(os.path.join(settings.rules_dir, "openwaf-lists/ip_block.txt")).read() == "203.0.113.9\n"
+    assert oct(os.stat(os.path.join(settings.rules_dir, "openwaf-before.conf")).st_mode & 0o777) == "0o644"
+    assert not [n for n in os.listdir(settings.rules_dir) if n.startswith(applymod.TMP_PREFIX)]
+    again = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    assert again.ok and again.result == "unchanged"
+
+
+def test_invalid_rules_are_rolled_back_byte_identical(settings, watcher):
+    applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    before = snapshot(settings.rules_dir)
+    bad = dict(GOOD)
+    bad["openwaf-before.conf"] = 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny,nonsense_action"\n'
+    bad["openwaf-lists/new.txt"] = "192.0.2.1\n"
+    del bad["openwaf-lists/ip_block.txt"]
+    r = applymod.apply_files(bad, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    assert not r.ok and r.result == "invalid" and r.rolled_back and r.rollback_result == "reloaded"
+    assert "nonsense_action" in r.message
+    assert snapshot(settings.rules_dir) == before                   # previous files restored, new list removed
+
+
+def test_timeout_rolls_back(settings):
+    before = snapshot(settings.rules_dir)
+    r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
+    assert not r.ok and r.result == "timeout" and r.rolled_back and "did not confirm" in r.message
+    assert snapshot(settings.rules_dir) == before
+
+
+def test_conf_files_required(settings):
+    with pytest.raises(ValueError):
+        applymod.apply_files({"openwaf-config.conf": ""}, settings.rules_dir, settings.engine_rules_dir, settings.status_file)
+
+
+def test_conf_files_never_deleted(settings, watcher):
+    applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    small = {k: v for k, v in GOOD.items() if k in CONF_FILES}
+    applymod.apply_files(small, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
+    assert sorted(os.listdir(settings.rules_dir)) == sorted(list(CONF_FILES) + ["openwaf-lists"])
+    assert os.listdir(os.path.join(settings.rules_dir, "openwaf-lists")) == []
+
+
+@pytest.mark.skipif(not shutil.which("md5sum"), reason="needs GNU md5sum (Linux)")
+def test_checksum_matches_watcher_shell_pipeline(tmp_path):
+    d = tmp_path / "plugins"
+    (d / "openwaf-lists").mkdir(parents=True)
+    for name, text in GOOD.items():
+        (d / name).write_text(text)
+    (d / "openwaf-lists" / "same.txt").write_text("# c\n")       # identical content: sort falls back to the path
+    out = subprocess.run(["sh", "-c", 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32', "sh",
+                          str(d)], capture_output=True, text=True, env={"LC_ALL": "C", "PATH": os.environ["PATH"]})
+    assert out.stdout.strip() == applymod.watcher_checksum(str(d), str(d))

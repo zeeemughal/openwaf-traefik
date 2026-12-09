@@ -16,6 +16,7 @@ import os
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 
@@ -37,10 +38,13 @@ def _svc(actor="") -> Service:
 
 
 def _run(fn, *args, **kwargs) -> dict:
+    """Anticipated failures go back to the model as a tool error with the reason (not as a crash)."""
     try:
         return fn(*args, **kwargs)
     except OpError as e:
-        raise RuntimeError(f"{e} | details: {e.result}") from None
+        raise ToolError(f"{e} | details: {e.result}") from None
+    except (ValueError, OSError) as e:
+        raise ToolError(str(e)) from None
 
 
 def build(service_factory=_svc) -> MCPServer:
@@ -52,23 +56,23 @@ def build(service_factory=_svc) -> MCPServer:
     def status() -> dict[str, Any]:
         """Engine reload status, global mode, per-site modes, list and log statistics, and whether the rules in the
         engine match the config."""
-        return S().status()
+        return _run(S().status)
 
     @mcp.tool(annotations=READ)
     def validate(yaml_text: str = "") -> dict[str, Any]:
         """Validate the current openwaf.yml, or the given YAML text, and the rules generated from it (nothing is
         changed)."""
-        return S().validate(yaml_text or None)
+        return _run(S().validate, yaml_text or None)
 
     @mcp.tool(annotations=READ)
     def show_config() -> dict[str, Any]:
         """The effective configuration (openwaf.yml with all defaults)."""
-        return S().show_config()
+        return _run(S().show_config)
 
     @mcp.tool(annotations=READ_NET)
     def sites() -> dict[str, Any]:
         """Sites with settings, plus hosts discovered from the Traefik API and the mode each one is in."""
-        return S().sites()
+        return _run(S().sites)
 
     @mcp.tool(annotations=READ)
     def logs(site: str = "", ip: str = "", action: Literal["attacks", "blocked", "monitored", "logged", "all"] = "attacks",
@@ -82,7 +86,7 @@ def build(service_factory=_svc) -> MCPServer:
     def explain(key: str) -> dict[str, Any]:
         """Explain an event (ModSecurity unique id or event number from `logs`) - matched rules, matched data and a
         suggested exclusion - or an IP address (country, list membership, recent events)."""
-        return S().explain(key)
+        return _run(S().explain, key)
 
     @mcp.tool(annotations=READ)
     def audit_trail(n: int = 50) -> dict[str, Any]:
@@ -92,7 +96,7 @@ def build(service_factory=_svc) -> MCPServer:
     @mcp.tool(annotations=READ_NET)
     def test_protection(url: str = "", host: str = "") -> dict[str, Any]:
         """Canary: send a harmless fake SQL injection through Traefik; ok=true means it was blocked (HTTP 403)."""
-        return S().canary(url, host)
+        return _run(S().canary, url, host)
 
     # ---------------- changes ----------------
     @mcp.tool(annotations=CHANGE)
@@ -145,7 +149,7 @@ def build(service_factory=_svc) -> MCPServer:
     def lists_update(names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
         """Download country / Tor / VPN / datacenter / crawler / iCloud relay lists (default: the ones the config
         uses) and re-apply the rules if they changed."""
-        return S().lists_update(names, force)
+        return _run(S().lists_update, names, force)
 
     return mcp
 

@@ -171,7 +171,7 @@ class Lists:
             log("Downloading " + url)
             try:
                 data, _ = http_get(url)
-                if len(data) > 1000:
+                if data:
                     return ym, gzip.decompress(data).decode("utf-8")
             except Exception as e:  # noqa: BLE001 - try the previous month
                 log(f"  failed: {e}")

@@ -272,17 +272,16 @@ class Service:
         return result
 
     def site_set(self, host, mode=None, paranoia=None, inbound_threshold=None, apply_now=True) -> dict:
-        host = config.check_host(host)
-
         def m(d):
-            s = d["sites"].setdefault(host, {"mode": "inherit", "paranoia": 0, "inbound_threshold": 0, "aliases": []})
+            h = config.check_host(host)
+            s = d["sites"].setdefault(h, {"mode": "inherit", "paranoia": 0, "inbound_threshold": 0, "aliases": []})
             if mode is not None:
                 s["mode"] = mode
             if paranoia is not None:
                 s["paranoia"] = int(paranoia)
             if inbound_threshold is not None:
                 s["inbound_threshold"] = int(inbound_threshold)
-            return {"site": host, **s}
+            return {"site": h, **s}
         return self._change("site set", {"host": host, "mode": mode, "paranoia": paranoia,
                                          "inbound_threshold": inbound_threshold}, m, apply_now)
 
@@ -303,13 +302,11 @@ class Service:
         return self._change("mode set", {"mode": mode}, m, apply_now)
 
     def ip(self, list_name, op, ip, apply_now=True) -> dict:
-        if list_name not in ("allow", "block") or op not in ("add", "del"):
-            raise ValueError("list must be allow|block and op add|del")
-        n = config.check_ip(ip)
-        key = "ip_" + list_name
-
         def m(d):
-            lst = d[key]
+            if list_name not in ("allow", "block") or op not in ("add", "del"):
+                raise ValueError("list must be allow|block and op add|del")
+            n = config.check_ip(ip)
+            lst = d["ip_" + list_name]
             if op == "add":
                 if n in lst:
                     raise ValueError(f"{n} is already in the {list_name} list")
