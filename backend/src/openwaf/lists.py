@@ -15,6 +15,7 @@ Anonymous networks and exemptions:
 Every download goes through `http_get` (tests replace it). A failed or implausibly small download keeps the list in
 use. Ranges are merged (adjacent / overlapping networks collapsed) to keep Apache's memory and start-up time down.
 """
+
 from __future__ import annotations
 
 import csv
@@ -38,24 +39,55 @@ UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
 GEO_SOURCES = {
-    "dbip": {"name": "DB-IP Lite", "credit": "IP Geolocation by DB-IP", "link": "https://db-ip.com", "license": "CC BY 4.0",
-             "updates": "monthly"},
-    "user": {"name": "ip-location-db user-country", "credit": "ip-location-db (user-country)",
-             "link": "https://github.com/sapics/ip-location-db", "license": "public domain (PDDL)", "updates": "daily"},
+    "dbip": {
+        "name": "DB-IP Lite",
+        "credit": "IP Geolocation by DB-IP",
+        "link": "https://db-ip.com",
+        "license": "CC BY 4.0",
+        "updates": "monthly",
+    },
+    "user": {
+        "name": "ip-location-db user-country",
+        "credit": "ip-location-db (user-country)",
+        "link": "https://github.com/sapics/ip-location-db",
+        "license": "public domain (PDDL)",
+        "updates": "daily",
+    },
 }
 ANON_SOURCES = {
-    "tor": {"title": "Tor exit nodes", "urls": ["https://check.torproject.org/torbulkexitlist"], "parser": "lines",
-            "credit": "Tor Project"},
-    "vpn": {"title": "VPN networks", "urls": [X4B.format("vpn", "ipv4"), X4B.format("vpn", "ipv6")], "parser": "lines",
-            "credit": "X4BNet lists_vpn (MIT)"},
-    "datacenter": {"title": "Datacenter / hosting networks",
-                   "urls": [X4B.format("datacenter", "ipv4"), X4B.format("datacenter", "ipv6")], "parser": "lines",
-                   "credit": "X4BNet lists_vpn (MIT)"},
-    "crawlers": {"title": "Google and Bing crawlers", "parser": "google_json", "credit": "Google, Microsoft",
-                 "urls": ["https://developers.google.com/search/apis/ipranges/googlebot.json",
-                          "https://www.bing.com/toolbox/bingbot.json"]},
-    "relay": {"title": "Apple iCloud Private Relay", "urls": ["https://mask-api.icloud.com/egress-ip-ranges.csv"],
-              "parser": "first_csv_column", "credit": "Apple"},
+    "tor": {
+        "title": "Tor exit nodes",
+        "urls": ["https://check.torproject.org/torbulkexitlist"],
+        "parser": "lines",
+        "credit": "Tor Project",
+    },
+    "vpn": {
+        "title": "VPN networks",
+        "urls": [X4B.format("vpn", "ipv4"), X4B.format("vpn", "ipv6")],
+        "parser": "lines",
+        "credit": "X4BNet lists_vpn (MIT)",
+    },
+    "datacenter": {
+        "title": "Datacenter / hosting networks",
+        "urls": [X4B.format("datacenter", "ipv4"), X4B.format("datacenter", "ipv6")],
+        "parser": "lines",
+        "credit": "X4BNet lists_vpn (MIT)",
+    },
+    "crawlers": {
+        "title": "Google and Bing crawlers",
+        "parser": "google_json",
+        "credit": "Google, Microsoft",
+        "urls": [
+            "https://developers.google.com/search/apis/ipranges/googlebot.json",
+            "https://www.bing.com/toolbox/bingbot.json",
+        ],
+    },
+    "relay": {
+        "title": "Apple iCloud Private Relay",
+        "urls": ["https://mask-api.icloud.com/egress-ip-ranges.csv"],
+        "parser": "first_csv_column",
+        "credit": "Apple",
+    },
 }
 MIN_ENTRIES = {"tor": 100, "vpn": 1000, "datacenter": 5000, "crawlers": 10, "relay": 10000}
 MIN_GEO_RANGES = 100000
@@ -68,7 +100,7 @@ def log(msg):
 def http_get(url, method="GET", timeout=180):
     """Return (body bytes, headers dict). Replaced in tests."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:      # noqa: S310 - fixed https URLs above
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https URLs above
         return r.read(), dict(r.headers.items())
 
 
@@ -112,8 +144,8 @@ class Lists:
         raw = []
         if kind == "lines":
             raw = [line.split("#")[0].strip() for line in text.splitlines()]
-        elif kind == "google_json":                      # {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}
-            for p in (json.loads(text).get("prefixes") or []):
+        elif kind == "google_json":  # {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}
+            for p in json.loads(text).get("prefixes") or []:
                 raw.append(p.get("ipv4Prefix") or p.get("ipv6Prefix") or "")
         elif kind == "first_csv_column":
             raw = [row[0] for row in csv.reader(io.StringIO(text)) if row]
@@ -199,8 +231,10 @@ class Lists:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         os.makedirs(tmp_dir + "/cc")
         db = sqlite3.connect(tmp_dir + "/geo.db")
-        db.executescript("CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
-                         "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);")
+        db.executescript(
+            "CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
+            "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);"
+        )
         handles = {}
         rows4, rows6, n = [], [], 0
         for row in csv.reader(io.StringIO(text)):
@@ -221,7 +255,7 @@ class Lists:
                 rows6.append((f"{int(a):032x}", f"{int(b):032x}", cc))
             f = handles.get(cc)
             if f is None:
-                f = handles[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")     # noqa: SIM115 - closed below
+                f = handles[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")  # noqa: SIM115 - closed below
             for net in ipaddress.summarize_address_range(a, b):
                 f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
             n += 1
@@ -237,7 +271,7 @@ class Lists:
         db.close()
         for f in handles.values():
             f.close()
-        for cc in handles:                    # merge adjacent / overlapping ranges per country
+        for cc in handles:  # merge adjacent / overlapping ranges per country
             path = f"{tmp_dir}/cc/{cc}.txt"
             with open(path) as f:
                 nets = [ipaddress.ip_network(x.strip()) for x in f if x.strip()]
@@ -296,7 +330,12 @@ class Lists:
             try:
                 if name == "geo":
                     r = self.update_geo(geo_source, force)
-                    st["geo"] = {"source": r["source"], "version": r["version"], "updated": int(time.time()), "error": ""}
+                    st["geo"] = {
+                        "source": r["source"],
+                        "version": r["version"],
+                        "updated": int(time.time()),
+                        "error": "",
+                    }
                     out[name] = r
                 elif name in ANON_SOURCES:
                     n = self.update_anon(name)
@@ -325,8 +364,20 @@ class Lists:
         return out
 
 
-_PRIVATE = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-                                              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")]
+_PRIVATE = [
+    ipaddress.ip_network(n)
+    for n in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+]
 
 
 @lru_cache(maxsize=50000)
@@ -341,7 +392,9 @@ def _lookup_cached(db_path, _stamp, ip):
         db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
         try:
             if a.version == 4:
-                r = db.execute("SELECT stop, cc FROM v4 WHERE start<=? ORDER BY start DESC LIMIT 1", (int(a),)).fetchone()
+                r = db.execute(
+                    "SELECT stop, cc FROM v4 WHERE start<=? ORDER BY start DESC LIMIT 1", (int(a),)
+                ).fetchone()
                 return r[1] if r and int(a) <= r[0] else ""
             k = f"{int(a):032x}"
             r = db.execute("SELECT stop, cc FROM v6 WHERE start<=? ORDER BY start DESC LIMIT 1", (k,)).fetchone()
@@ -356,7 +409,9 @@ def needed(cfg):
     """Which lists the config uses (to update only those, e.g. on a schedule)."""
     out = []
     c = cfg.get("countries") or {}
-    if c.get("mode", "off") != "off" or any((s or {}).get("setting") in ("own", "changes") for s in (c.get("sites") or {}).values()):
+    if c.get("mode", "off") != "off" or any(
+        (s or {}).get("setting") in ("own", "changes") for s in (c.get("sites") or {}).values()
+    ):
         out.append("geo")
     a = cfg.get("anon") or {}
     cats = [x for x in ("tor", "vpn", "datacenter") if a.get(x, "off") != "off"]

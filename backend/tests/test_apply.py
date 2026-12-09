@@ -8,8 +8,12 @@ import pytest
 from openwaf import apply as applymod
 from openwaf.generator import CONF_FILES
 
-GOOD = {"openwaf-config.conf": "# c\n", "openwaf-before.conf": 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny"\n',
-        "openwaf-after.conf": "# a\n", "openwaf-lists/ip_block.txt": "203.0.113.9\n"}
+GOOD = {
+    "openwaf-config.conf": "# c\n",
+    "openwaf-before.conf": 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny"\n',
+    "openwaf-after.conf": "# a\n",
+    "openwaf-lists/ip_block.txt": "203.0.113.9\n",
+}
 
 
 def snapshot(d):
@@ -36,7 +40,7 @@ def test_invalid_rules_are_rolled_back_byte_identical(settings, watcher):
     r = applymod.apply_files(bad, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
     assert not r.ok and r.result == "invalid" and r.rolled_back and r.rollback_result == "reloaded"
     assert "nonsense_action" in r.message
-    assert snapshot(settings.rules_dir) == before                   # previous files restored, new list removed
+    assert snapshot(settings.rules_dir) == before  # previous files restored, new list removed
 
 
 def test_timeout_rolls_back(settings):
@@ -48,7 +52,9 @@ def test_timeout_rolls_back(settings):
 
 def test_conf_files_required(settings):
     with pytest.raises(ValueError):
-        applymod.apply_files({"openwaf-config.conf": ""}, settings.rules_dir, settings.engine_rules_dir, settings.status_file)
+        applymod.apply_files(
+            {"openwaf-config.conf": ""}, settings.rules_dir, settings.engine_rules_dir, settings.status_file
+        )
 
 
 def test_conf_files_never_deleted(settings, watcher):
@@ -65,15 +71,20 @@ def test_checksum_matches_watcher_shell_pipeline(tmp_path):
     (d / "openwaf-lists").mkdir(parents=True)
     for name, text in GOOD.items():
         (d / name).write_text(text)
-    (d / "openwaf-lists" / "same.txt").write_text("# c\n")       # identical content: sort falls back to the path
-    out = subprocess.run(["sh", "-c", 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32', "sh",
-                          str(d)], capture_output=True, text=True, env={"LC_ALL": "C", "PATH": os.environ["PATH"]})
+    (d / "openwaf-lists" / "same.txt").write_text("# c\n")  # identical content: sort falls back to the path
+    out = subprocess.run(
+        ["sh", "-c", 'find "$1" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -c1-32', "sh", str(d)],
+        capture_output=True,
+        text=True,
+        env={"LC_ALL": "C", "PATH": os.environ["PATH"]},
+    )
     assert out.stdout.strip() == applymod.watcher_checksum(str(d), str(d))
 
 
 # ---- review findings A5-A7 ----
 def write_status(settings, result, checksum):
     import json
+
     with open(settings.status_file, "w") as f:
         json.dump({"result": result, "time": 1, "checksum": checksum, "message": "AH00526: broken"}, f)
 
@@ -85,7 +96,7 @@ def test_unchanged_but_engine_rejected_it_is_not_ok(settings):
     write_status(settings, "invalid", checksum)
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
     assert not r.ok and r.result == "invalid" and "AH00526" in r.message
-    write_status(settings, "reloaded", "someotherchecksum")       # engine never confirmed these files
+    write_status(settings, "reloaded", "someotherchecksum")  # engine never confirmed these files
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
     assert not r.ok and r.result == "timeout"
     write_status(settings, "reloaded", checksum)
@@ -99,13 +110,16 @@ def test_rollback_restores_exactly_the_previous_set(settings):
         os.remove(os.path.join(settings.rules_dir, name))
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 0.3, 0.02)
     assert not r.ok and r.rolled_back
-    leftovers = [os.path.relpath(os.path.join(d, f), settings.rules_dir) for d, _s, fs in os.walk(settings.rules_dir) for f in fs]
+    leftovers = [
+        os.path.relpath(os.path.join(d, f), settings.rules_dir) for d, _s, fs in os.walk(settings.rules_dir) for f in fs
+    ]
     assert leftovers == []
 
 
 def test_write_failure_rolls_back(settings, watcher, monkeypatch):
     """A7: an OSError while writing (ENOSPC, EACCES) restores the previous files and reports an error."""
     import errno
+
     before = snapshot(settings.rules_dir)
     real, calls = applymod._write, []
 
@@ -114,6 +128,7 @@ def test_write_failure_rolls_back(settings, watcher, monkeypatch):
         if len(calls) == 2:
             raise OSError(errno.ENOSPC, "No space left on device")
         return real(rules_dir, rel, data)
+
     monkeypatch.setattr(applymod, "_write", failing)
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
     assert not r.ok and r.result == "error" and "No space left" in r.message and r.rolled_back

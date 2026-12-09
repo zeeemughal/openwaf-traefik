@@ -10,6 +10,7 @@ The rules directory is a bind mount: files are swapped one by one (temp file nex
 a rename across mounts). Lists first, then the three conf files, then stale lists are removed. The three conf files
 are never deleted (Apache fails on an empty Include wildcard).
 """
+
 from __future__ import annotations
 
 import fcntl
@@ -28,7 +29,7 @@ TMP_PREFIX = ".openwaf-tmp-"
 @dataclass
 class ApplyResult:
     ok: bool
-    result: str                  # unchanged | reloaded | invalid | error | timeout
+    result: str  # unchanged | reloaded | invalid | error | timeout
     message: str = ""
     checksum: str = ""
     changed: list = field(default_factory=list)
@@ -59,10 +60,10 @@ def watcher_checksum(rules_dir, engine_dir):
                     continue
                 with open(full, "rb") as f:
                     digest = hashlib.md5(f.read()).hexdigest()
-            except OSError:            # vanished meanwhile (a temp file being renamed), like `find ... 2>/dev/null`
+            except OSError:  # vanished meanwhile (a temp file being renamed), like `find ... 2>/dev/null`
                 continue
             lines.append(f"{digest}  {engine_dir.rstrip('/')}/{rel}\n")
-    lines.sort(key=lambda s: s.encode())          # sort in the C locale (the image sets no locale)
+    lines.sort(key=lambda s: s.encode())  # sort in the C locale (the image sets no locale)
     return hashlib.md5("".join(lines).encode()).hexdigest()
 
 
@@ -91,7 +92,7 @@ def _write(rules_dir, rel, data):
     tmp = os.path.join(d, TMP_PREFIX + os.path.basename(path))
     with open(tmp, "wb") as f:
         f.write(data)
-    os.chmod(tmp, 0o644)              # the engine (another user) must be able to read it
+    os.chmod(tmp, 0o644)  # the engine (another user) must be able to read it
     os.replace(tmp, path)
 
 
@@ -100,7 +101,7 @@ def write_files(rules_dir, new, old, exact=False):
     removed. With exact=True (rollback) every managed file not in `new` is removed, conf files included, so the
     previous set is restored exactly. Returns the list of changed paths."""
     changed = []
-    order = sorted(new, key=lambda r: (not r.startswith(LISTS_DIR + "/"), r))      # lists first, then confs
+    order = sorted(new, key=lambda r: (not r.startswith(LISTS_DIR + "/"), r))  # lists first, then confs
     for rel in order:
         if old.get(rel) != new[rel]:
             _write(rules_dir, rel, new[rel])
@@ -164,29 +165,58 @@ def apply_files(files, rules_dir, engine_dir, status_file, timeout=20.0, poll=0.
         if st and st.get("result") in ("reloaded", "started"):
             return ApplyResult(True, "unchanged", "rules already in place and loaded", checksum)
         result = st.get("result", "error") if st else "timeout"
-        message = st.get("message", "") if st else f"the engine has not confirmed loading the current rules within {timeout:g} s"
-        return ApplyResult(False, result, "the rule files are unchanged but the engine has not loaded them: " + message,
-                           checksum)
+        message = (
+            st.get("message", "")
+            if st
+            else f"the engine has not confirmed loading the current rules within {timeout:g} s"
+        )
+        return ApplyResult(
+            False, result, "the rule files are unchanged but the engine has not loaded them: " + message, checksum
+        )
     try:
         changed = write_files(rules_dir, new, old)
     except OSError as e:
         err = _restore(rules_dir, old)
-        return ApplyResult(False, "error", f"writing the rules failed: {e}" + (f"; restoring failed too: {err}" if err else ""),
-                           rolled_back=True, rollback_result="error" if err else "restored")
+        return ApplyResult(
+            False,
+            "error",
+            f"writing the rules failed: {e}" + (f"; restoring failed too: {err}" if err else ""),
+            rolled_back=True,
+            rollback_result="error" if err else "restored",
+        )
     checksum = watcher_checksum(rules_dir, engine_dir)
     st = wait_for(status_file, checksum, timeout, poll)
     if st and st.get("result") in ("reloaded", "started"):
         return ApplyResult(True, "reloaded", st.get("message", ""), checksum, changed)
     result = st.get("result") if st else "timeout"
-    message = st.get("message", "") if st else (
-        f"the engine did not confirm the new rules within {timeout:g} s (is the engine watcher running and is "
-        f"{status_file} shared with the backend?)")
+    message = (
+        st.get("message", "")
+        if st
+        else (
+            f"the engine did not confirm the new rules within {timeout:g} s (is the engine watcher running and is "
+            f"{status_file} shared with the backend?)"
+        )
+    )
     # roll back to exactly the previous files and wait for the engine to (re)load them
     err = _restore(rules_dir, old)
     if err:
-        return ApplyResult(False, result, message + f"; restoring the previous rules failed: {err}", checksum, changed,
-                           rolled_back=True, rollback_result="error")
+        return ApplyResult(
+            False,
+            result,
+            message + f"; restoring the previous rules failed: {err}",
+            checksum,
+            changed,
+            rolled_back=True,
+            rollback_result="error",
+        )
     back = watcher_checksum(rules_dir, engine_dir)
     st2 = wait_for(status_file, back, timeout, poll)
-    return ApplyResult(False, result, message, checksum, changed, rolled_back=True,
-                       rollback_result=(st2 or {}).get("result", "timeout"))
+    return ApplyResult(
+        False,
+        result,
+        message,
+        checksum,
+        changed,
+        rolled_back=True,
+        rollback_result=(st2 or {}).get("result", "timeout"),
+    )

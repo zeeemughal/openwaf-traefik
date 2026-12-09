@@ -19,7 +19,9 @@ def test_apply_and_status(basic_config, watcher):
     r = s.apply()
     assert r["ok"] and r["result"] == "reloaded"
     st = s.status()
-    assert st["rules_in_sync"] and st["engine"]["result"] == "reloaded" and st["sites"]["monitor.example.com"] == "monitor"
+    assert (
+        st["rules_in_sync"] and st["engine"]["result"] == "reloaded" and st["sites"]["monitor.example.com"] == "monitor"
+    )
     assert s.apply()["result"] == "unchanged"
     trail = audit.tail(basic_config.audit_trail)
     assert [t["command"] for t in trail] == ["apply", "apply"] and trail[0]["interface"] == "cli"
@@ -118,13 +120,22 @@ def test_logs_explain(basic_config, events):
 
 def test_sites_with_discovery(basic_config, monkeypatch):
     from openwaf import discovery
+
     basic_config.traefik_api = "http://traefik:8080"
-    monkeypatch.setattr(discovery, "http_get_json", lambda url, timeout=5.0, auth="": [
-        {"name": "m@docker", "rule": "Host(`monitor.example.com`)", "entryPoints": ["web"]},
-        {"name": "x@docker", "rule": "Host(`other.example.com`)", "entryPoints": ["web"]}])
+    monkeypatch.setattr(
+        discovery,
+        "http_get_json",
+        lambda url, timeout=5.0, auth="": [
+            {"name": "m@docker", "rule": "Host(`monitor.example.com`)", "entryPoints": ["web"]},
+            {"name": "x@docker", "rule": "Host(`other.example.com`)", "entryPoints": ["web"]},
+        ],
+    )
     r = svc(basic_config).sites()
     assert r["discovery"] == "ok"
-    assert {d["host"]: d["mode"] for d in r["discovered"]} == {"monitor.example.com": "monitor", "other.example.com": "block"}
+    assert {d["host"]: d["mode"] for d in r["discovered"]} == {
+        "monitor.example.com": "monitor",
+        "other.example.com": "block",
+    }
 
 
 def test_sites_discovery_error_is_reported(basic_config):
@@ -141,9 +152,12 @@ def test_canary_needs_target(basic_config):
 def test_write_failure_is_rolled_back_and_audited(basic_config, watcher, monkeypatch):
     """A7 at the service level: config restored, audit entry written, clear error."""
     import errno
+
     s = svc(basic_config)
     yml = open(basic_config.config_file).read()
-    monkeypatch.setattr(applymod, "_write", lambda *a: (_ for _ in ()).throw(OSError(errno.EACCES, "Permission denied")))
+    monkeypatch.setattr(
+        applymod, "_write", lambda *a: (_ for _ in ()).throw(OSError(errno.EACCES, "Permission denied"))
+    )
     with pytest.raises(OpError, match="Permission denied"):
         s.set_mode("monitor")
     assert open(basic_config.config_file).read() == yml
@@ -154,6 +168,7 @@ def test_write_failure_is_rolled_back_and_audited(basic_config, watcher, monkeyp
 def test_one_change_generates_the_rules_once(basic_config, watcher, monkeypatch):
     """Review finding A9: validate + lint + apply reuse one generated set."""
     from openwaf import generator
+
     calls = []
     real = generator.generate
     monkeypatch.setattr(generator, "generate", lambda *a, **k: calls.append(1) or real(*a, **k))

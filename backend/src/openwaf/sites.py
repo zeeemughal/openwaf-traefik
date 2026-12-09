@@ -5,6 +5,7 @@ A site is keyed by its host; `aliases` are more hosts of the same site. `*.examp
 the same as the generated ModSecurity regex. Hosts are normalised like the engine does (lower-case, no port, no
 trailing dot).
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -29,7 +30,7 @@ def matches(pattern: str, host: str) -> bool:
 
 def _lookup(table: dict[str, Any], host: str) -> Any:
     host = norm_host(host)
-    if host in table:                                 # an exact host wins over a wildcard
+    if host in table:  # an exact host wins over a wildcard
         return table[host]
     for pattern, value in table.items():
         if pattern.startswith("*.") and matches(pattern, host):
@@ -49,8 +50,12 @@ def site_modes(cfg: dict[str, Any]) -> dict[str, Any]:
                 hosts[d] = mode
             if int(sc.get("inbound_threshold") or 0) > 0:
                 thresholds[d] = int(sc["inbound_threshold"])
-    return {"global": cfg.get("mode", "block"), "hosts": hosts, "thresholds": thresholds,
-            "inbound_threshold": int(cfg.get("inbound_threshold") or DEFAULT_THRESHOLD)}
+    return {
+        "global": cfg.get("mode", "block"),
+        "hosts": hosts,
+        "thresholds": thresholds,
+        "inbound_threshold": int(cfg.get("inbound_threshold") or DEFAULT_THRESHOLD),
+    }
 
 
 def host_mode(modes: dict[str, Any], host: str) -> str:

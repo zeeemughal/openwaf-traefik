@@ -4,6 +4,7 @@
 Written by the service layer, so changes from the CLI, the MCP server and the REST API are all recorded -
 including failed changes and rollbacks. Tokens are never passed in arguments.
 """
+
 from __future__ import annotations
 
 import fcntl
@@ -25,8 +26,15 @@ def _clean(v):
 
 
 def record(path: str, interface: str, command: str, arguments: dict, result: dict, actor: str = "") -> dict:
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ts": int(time.time()), "interface": interface,
-             "actor": actor, "command": command, "arguments": _clean(arguments or {}), "result": _clean(result or {})}
+    entry = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "ts": int(time.time()),
+        "interface": interface,
+        "actor": actor,
+        "command": command,
+        "arguments": _clean(arguments or {}),
+        "result": _clean(result or {}),
+    }
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -42,7 +50,7 @@ def record(path: str, interface: str, command: str, arguments: dict, result: dic
 def tail(path: str, n: int = 50) -> list[dict]:
     try:
         with open(path, encoding="utf-8") as f:
-            lines = f.readlines()[-max(1, min(n, 1000)):]
+            lines = f.readlines()[-max(1, min(n, 1000)) :]
     except OSError:
         return []
     out = []

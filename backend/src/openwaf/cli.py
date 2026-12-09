@@ -3,6 +3,7 @@
 
 Exit codes: 0 ok, 1 operation failed (e.g. engine rejected the rules - previous rules restored), 2 usage error.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -27,8 +28,10 @@ def _print(obj, as_json):
 
 
 def _fmt_event(e):
-    return (f"{e['time']}  {e['action']:<9} {e['status']:>3}  {e['site'] or '-':<24} {e['ip']:<15} "
-            f"{e['method']} {e['uri'][:60]}  [{e['rule_id']}] {e['category']} {e['unique_id'] or ''}")
+    return (
+        f"{e['time']}  {e['action']:<9} {e['status']:>3}  {e['site'] or '-':<24} {e['ip']:<15} "
+        f"{e['method']} {e['uri'][:60]}  [{e['rule_id']}] {e['category']} {e['unique_id'] or ''}"
+    )
 
 
 def cmd_status(svc, a):
@@ -40,13 +43,17 @@ def cmd_status(svc, a):
     if st.get("config_error"):
         print("config:     INVALID\n" + st["config_error"])
         return 1
-    print(f"config:     {st['config_file']}  mode={st['mode']} paranoia={st['paranoia']} threshold={st['inbound_threshold']}")
+    print(
+        f"config:     {st['config_file']}  mode={st['mode']} paranoia={st['paranoia']} threshold={st['inbound_threshold']}"
+    )
     print(f"rules:      {'in sync with config' if st.get('rules_in_sync') else 'NOT in sync - run `openwaf apply`'}")
     for h, m in sorted(st["sites"].items()):
         print(f"site:       {h}: {m}")
     c = st["counts"]
-    print(f"lists:      allow={c['ip_allow']} block={c['ip_block']} exclusions={c['exclusions']} "
-          f"access_rules={c['access_rules']} url_allow={c['url_allow']} custom_rules={'yes' if c['custom_rules'] else 'no'}")
+    print(
+        f"lists:      allow={c['ip_allow']} block={c['ip_block']} exclusions={c['exclusions']} "
+        f"access_rules={c['access_rules']} url_allow={c['url_allow']} custom_rules={'yes' if c['custom_rules'] else 'no'}"
+    )
     col = st["collector"]
     print(f"logs:       {col['events']} events, {col.get('blocked_24h', 0)} blocked in 24 h")
     return 0
@@ -55,7 +62,7 @@ def cmd_status(svc, a):
 def cmd_validate(svc, a):
     text = None
     if a.file:
-        with (sys.stdin if a.file == "-" else open(a.file, encoding="utf-8")) as f:
+        with sys.stdin if a.file == "-" else open(a.file, encoding="utf-8") as f:
             text = f.read()
     r = svc.validate(text)
     if a.json:
@@ -129,8 +136,10 @@ def cmd_exclusion(svc, a):
         if a.json:
             return _print(exs, True)
         for i, e in enumerate(exs):
-            print(f"#{i}: rules={','.join(e['rules'])} site={e['site'] or '*'} path={e['path'] or '*'} "
-                  f"target={e['target'] or '*'} {e['comment']}")
+            print(
+                f"#{i}: rules={','.join(e['rules'])} site={e['site'] or '*'} path={e['path'] or '*'} "
+                f"target={e['target'] or '*'} {e['comment']}"
+            )
         return 0
     if a.ex_cmd == "add":
         r = svc.exclusion_add(a.rule, a.site, a.path, a.match, a.target, a.comment, apply_now=not a.no_apply)
@@ -143,7 +152,7 @@ def cmd_custom(svc, a):
     if a.cr_cmd == "show":
         print(svc.cfg_dict()["custom_rules"], end="")
         return 0
-    with (sys.stdin if a.file == "-" else open(a.file, encoding="utf-8")) as f:
+    with sys.stdin if a.file == "-" else open(a.file, encoding="utf-8") as f:
         text = f.read()
     r = svc.custom_rules_set(text, apply_now=not a.no_apply)
     return _change_out(r, a, f"custom rules set ({len(text)} bytes)")
@@ -164,8 +173,11 @@ def cmd_logs(svc, a):
     try:
         while True:
             time.sleep(2)
-            new = [e for e in svc.logs(site=a.site or "", ip=a.ip or "", action=a.action, rule_id=a.rule or "",
-                                       limit=200) if e["id"] > last]
+            new = [
+                e
+                for e in svc.logs(site=a.site or "", ip=a.ip or "", action=a.action, rule_id=a.rule or "", limit=200)
+                if e["id"] > last
+            ]
             for e in reversed(new):
                 print(json.dumps(e, default=str) if a.json else _fmt_event(e), flush=True)
                 last = max(last, e["id"])
@@ -226,18 +238,21 @@ def cmd_collect(svc, a):
 
 def cmd_config(svc, a):
     from . import config as cfgmod
+
     print(cfgmod.dumps(svc.load()), end="")
     return 0
 
 
 def cmd_mcp(svc, a):
     from .mcp_server import run
+
     run(transport=a.transport, host=a.host, port=a.port)
     return 0
 
 
 def cmd_serve(svc, a):
     from .server import serve
+
     return serve(svc.s, api=a.api, mcp_http=a.mcp_http, host=a.host, port=a.port, interval=a.interval)
 
 
@@ -329,11 +344,18 @@ def build_parser():
     sp.add_argument("--host", default=os.environ.get("OPENWAF_MCP_HOST", "127.0.0.1"))
     sp.add_argument("--port", type=int, default=int(os.environ.get("OPENWAF_MCP_PORT", "8081")))
     sp = add("serve", cmd_serve, "background service: log collector; REST API / MCP over HTTP only when enabled")
-    sp.add_argument("--api", action="store_true", default=os.environ.get("OPENWAF_API", "").lower() in ("1", "on", "true"),
-                    help="enable the REST API (or OPENWAF_API=on)")
-    sp.add_argument("--mcp-http", action="store_true",
-                    default=os.environ.get("OPENWAF_MCP_HTTP", "").lower() in ("1", "on", "true"),
-                    help="enable the MCP server over streamable HTTP at /mcp (or OPENWAF_MCP_HTTP=on)")
+    sp.add_argument(
+        "--api",
+        action="store_true",
+        default=os.environ.get("OPENWAF_API", "").lower() in ("1", "on", "true"),
+        help="enable the REST API (or OPENWAF_API=on)",
+    )
+    sp.add_argument(
+        "--mcp-http",
+        action="store_true",
+        default=os.environ.get("OPENWAF_MCP_HTTP", "").lower() in ("1", "on", "true"),
+        help="enable the MCP server over streamable HTTP at /mcp (or OPENWAF_MCP_HTTP=on)",
+    )
     sp.add_argument("--host", default=os.environ.get("OPENWAF_LISTEN_HOST", "127.0.0.1"))
     sp.add_argument("--port", type=int, default=int(os.environ.get("OPENWAF_LISTEN_PORT", "8080")))
     sp.add_argument("--interval", type=float, default=float(os.environ.get("OPENWAF_COLLECT_INTERVAL", "10")))

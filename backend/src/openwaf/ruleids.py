@@ -5,6 +5,7 @@ Every generated rule id comes from a named block. Blocks that grow with the conf
 rejected when an entry would not fit (nothing is dropped silently). tests/test_limits.py checks the blocks do not
 overlap.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Block:
-    base: int          # id = base + n * step for n = 1..size
+    base: int  # id = base + n * step for n = 1..size
     size: int
     step: int = 1
 
@@ -32,17 +33,17 @@ class Block:
 
 
 # fixed ids
-MONITOR_FLAG = 4100001          # tx.openwaf_monitor = global mode
-MONITOR_THRESHOLD = 4100002     # monitor -> raise the CRS thresholds
-GLOBAL_PARANOIA = 4100003       # openwaf-config.conf
-HOST_NORMALISER = 4100004       # TX:openwaf_host
+MONITOR_FLAG = 4100001  # tx.openwaf_monitor = global mode
+MONITOR_THRESHOLD = 4100002  # monitor -> raise the CRS thresholds
+GLOBAL_PARANOIA = 4100003  # openwaf-config.conf
+HOST_NORMALISER = 4100004  # TX:openwaf_host
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)
 COUNTRY_SITE_RESET = 4105100
 COUNTRY_SITE_SKIP = 4105590
 COUNTRY_GLOBAL = 4105900
-ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}   # fixed: log filters / exclusions keep working
+ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}  # fixed: log filters / exclusions keep working
 
 # growing blocks
 BLOCKS = {

@@ -3,6 +3,7 @@
 needs `Authorization: Bearer <OPENWAF_API_TOKEN>` (constant-time compare); the API refuses to start without a token.
 Same operations as the CLI and the MCP server; changes are written to the audit trail with interface "api".
 """
+
 from __future__ import annotations
 
 import hmac
@@ -86,8 +87,9 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ConfigError)
     async def config_error(_request, exc: ConfigError):
-        return JSONResponse(status_code=409, content={"ok": False, "error": "invalid config (openwaf.yml)",
-                                                      "errors": exc.errors})
+        return JSONResponse(
+            status_code=409, content={"ok": False, "error": "invalid config (openwaf.yml)", "errors": exc.errors}
+        )
 
     @app.exception_handler(GenerateError)
     async def generate_error(_request, exc: GenerateError):
@@ -119,8 +121,15 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         return s.sites()
 
     @app.get("/api/logs")
-    def logs(site: str = "", ip: str = "", action: str = "attacks", rule_id: str = "", hours: float = 24, limit: int = 50,
-             s: Service = Depends(svc)):
+    def logs(
+        site: str = "",
+        ip: str = "",
+        action: str = "attacks",
+        rule_id: str = "",
+        hours: float = 24,
+        limit: int = 50,
+        s: Service = Depends(svc),
+    ):
         since = int(time.time() - hours * 3600) if hours else 0
         return {"events": s.logs(site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=min(limit, 1000))}
 

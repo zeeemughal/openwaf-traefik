@@ -10,6 +10,7 @@ Labels (events.action):
   monitored  over the anomaly threshold or an OpenWAF rule matched, but let through (monitor mode)
   logged     rules matched below the threshold (stored only with logs.low_score)
 """
+
 from __future__ import annotations
 
 import fcntl
@@ -29,8 +30,16 @@ READ_CHUNK = 1024 * 1024
 COMMIT_EVERY = 500
 MAX_BODY = 64 * 1024
 SEVERITY_POINTS = {"CRITICAL": 5, "ERROR": 4, "WARNING": 3, "NOTICE": 2}
-SEVERITY_NUM = {"0": "EMERGENCY", "1": "ALERT", "2": "CRITICAL", "3": "ERROR", "4": "WARNING", "5": "NOTICE", "6": "INFO",
-                "7": "DEBUG"}
+SEVERITY_NUM = {
+    "0": "EMERGENCY",
+    "1": "ALERT",
+    "2": "CRITICAL",
+    "3": "ERROR",
+    "4": "WARNING",
+    "5": "NOTICE",
+    "6": "INFO",
+    "7": "DEBUG",
+}
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 LOG_ACTIONS = ("blocked", "monitored", "logged")
 
@@ -76,9 +85,11 @@ CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 """
 
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
-TARGET_RE = re.compile(r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
-                       r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
-                       r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)")
+TARGET_RE = re.compile(
+    r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
+    r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
+    r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)"
+)
 
 
 def open_db(path):
@@ -86,7 +97,7 @@ def open_db(path):
     fresh = not os.path.exists(path)
     db = sqlite3.connect(path, timeout=30)
     if fresh:
-        db.execute("PRAGMA auto_vacuum=INCREMENTAL")   # must be set before the first table exists
+        db.execute("PRAGMA auto_vacuum=INCREMENTAL")  # must be set before the first table exists
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
     return db
@@ -127,10 +138,18 @@ def parse_messages(messages):
         prefix = m[:first] if first > 0 else m
         sev = fields.get("severity", "")
         sev = SEVERITY_NUM.get(sev, sev)
-        out.append({"id": fields.get("id", ""), "msg": fields.get("msg", prefix[:200]), "data": fields.get("data", ""),
-                    "severity": sev, "tags": tags, "file": os.path.basename(fields.get("file", "")),
-                    "match": prefix[:500],
-                    "pl": next((t.split("/")[-1] for t in tags if t.startswith("paranoia-level/")), "")})
+        out.append(
+            {
+                "id": fields.get("id", ""),
+                "msg": fields.get("msg", prefix[:200]),
+                "data": fields.get("data", ""),
+                "severity": sev,
+                "tags": tags,
+                "file": os.path.basename(fields.get("file", "")),
+                "match": prefix[:500],
+                "pl": next((t.split("/")[-1] for t in tags if t.startswith("paranoia-level/")), ""),
+            }
+        )
     return out
 
 
@@ -207,6 +226,7 @@ def classify(entry, modes):
 
         def rank(m):
             return (SEVERITY_POINTS.get(m["severity"].upper(), 0), 1 if m["id"].startswith("41") else 0)
+
         top = max(pool, key=rank) if pool else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
     cat = categorize([top]) if top.get("tags") else ""
     if not cat or cat == "Other":
@@ -246,17 +266,35 @@ def store(db, entry, modes, geo_lookup, low_score=False):
         body = "\n".join(x if isinstance(x, str) else json.dumps(x) for x in body)
     if isinstance(body, str) and len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n... [truncated]"
-    detail = {"transaction": tr, "request": {"request_line": line, "headers": req.get("headers", {}), "body": body or ""},
-              "response": {"status": resp.get("status"), "headers": resp.get("headers", {})},
-              "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"}}
+    detail = {
+        "transaction": tr,
+        "request": {"request_line": line, "headers": req.get("headers", {}), "body": body or ""},
+        "response": {"status": resp.get("status"), "headers": resp.get("headers", {})},
+        "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"},
+    }
     try:
         cur = db.execute(
             "INSERT OR IGNORE INTO events(uid, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, "
             "rule_ids, score, ua, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (uid or None, parse_time(tr.get("time", "")), host, ip, geo_lookup(ip), method, uri[:2000],
-             int(resp.get("status") or 0), act, cat, rid, rmsg[:300], rids, score,
-             header(req.get("headers"), "user-agent")[:500],
-             zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), 6)))
+            (
+                uid or None,
+                parse_time(tr.get("time", "")),
+                host,
+                ip,
+                geo_lookup(ip),
+                method,
+                uri[:2000],
+                int(resp.get("status") or 0),
+                act,
+                cat,
+                rid,
+                rmsg[:300],
+                rids,
+                score,
+                header(req.get("headers"), "user-agent")[:500],
+                zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), 6),
+            ),
+        )
     except sqlite3.Error:
         return False
     return cur.rowcount > 0
@@ -309,7 +347,7 @@ class Collector:
             if s.st_size > offset:
                 n, offset = self._read(offset, sites.site_modes(cfg), bool(logs.get("low_score")))
             st.update({"inode": s.st_ino, "offset": offset})
-            try:   # rotate: once everything is read and the file is big, truncate it in place
+            try:  # rotate: once everything is read and the file is big, truncate it in place
                 s2 = os.stat(self.audit_log)
                 if s2.st_size >= ROTATE_BYTES and s2.st_size == offset:
                     os.truncate(self.audit_log, 0)
@@ -331,7 +369,7 @@ class Collector:
                 buf = b""
                 while chunk := f.read(READ_CHUNK):
                     lines = (buf + chunk).split(b"\n")
-                    buf = lines.pop()                   # incomplete last line: read again with the next chunk
+                    buf = lines.pop()  # incomplete last line: read again with the next chunk
                     for raw in lines:
                         line = raw.strip()
                         if not line:
@@ -344,7 +382,7 @@ class Collector:
                             n += 1
                             if n % COMMIT_EVERY == 0:
                                 db.commit()
-                offset = f.tell() - len(buf)       # an incomplete last line is read again next time
+                offset = f.tell() - len(buf)  # an incomplete last line is read again next time
             db.commit()
         finally:
             db.close()
@@ -371,8 +409,9 @@ class Collector:
         if os.path.exists(self.db_path):
             db = open_db(self.db_path)
             out["events"] = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-            out["blocked_24h"] = db.execute("SELECT COUNT(*) FROM events WHERE action='blocked' AND ts>=?",
-                                            (int(time.time()) - 86400,)).fetchone()[0]
+            out["blocked_24h"] = db.execute(
+                "SELECT COUNT(*) FROM events WHERE action='blocked' AND ts>=?", (int(time.time()) - 86400,)
+            ).fetchone()[0]
             db.close()
         return out
 
@@ -382,9 +421,24 @@ COLS = "id, ts, site, ip, country, method, uri, status, action, category, rule_i
 
 
 def _row(r):
-    return {"id": r[0], "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])), "ts": r[1], "site": r[2],
-            "ip": r[3], "country": r[4] or "", "method": r[5], "uri": r[6], "status": r[7], "action": r[8],
-            "category": r[9], "rule_id": r[10], "rule_msg": r[11], "score": r[12], "ua": r[13], "unique_id": r[14]}
+    return {
+        "id": r[0],
+        "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])),
+        "ts": r[1],
+        "site": r[2],
+        "ip": r[3],
+        "country": r[4] or "",
+        "method": r[5],
+        "uri": r[6],
+        "status": r[7],
+        "action": r[8],
+        "category": r[9],
+        "rule_id": r[10],
+        "rule_msg": r[11],
+        "score": r[12],
+        "ua": r[13],
+        "unique_id": r[14],
+    }
 
 
 def query(db_path, site="", ip="", action="attacks", rule_id="", since=0, limit=50):
@@ -406,8 +460,10 @@ def query(db_path, site="", ip="", action="attacks", rule_id="", since=0, limit=
         params.append("%," + rule_id.strip() + ",%")
     db = open_db(db_path)
     try:
-        rows = db.execute(f"SELECT {COLS} FROM events WHERE {' AND '.join(where)} ORDER BY ts DESC, id DESC LIMIT ?",
-                          params + [max(1, min(int(limit), 1000))]).fetchall()
+        rows = db.execute(
+            f"SELECT {COLS} FROM events WHERE {' AND '.join(where)} ORDER BY ts DESC, id DESC LIMIT ?",
+            params + [max(1, min(int(limit), 1000))],
+        ).fetchall()
     finally:
         db.close()
     return [_row(r) for r in rows]
@@ -430,6 +486,12 @@ def detail(db_path, unique_id="", event_id=None):
     except (zlib.error, ValueError, TypeError):
         d = {}
     ad = d.get("audit_data", {}) or {}
-    out.update({"rule_ids": r[15], "request": d.get("request", {}),
-                "messages": parse_messages(ad.get("messages", []) or []), "targets": suggest_targets(d)})
+    out.update(
+        {
+            "rule_ids": r[15],
+            "request": d.get("request", {}),
+            "messages": parse_messages(ad.get("messages", []) or []),
+            "targets": suggest_targets(d),
+        }
+    )
     return out

@@ -9,6 +9,7 @@ Transports:
   stdio            `openwaf mcp` (e.g. `docker exec -i openwaf-backend openwaf mcp`) - no network port
   streamable HTTP  `openwaf mcp --transport http` or `openwaf serve --mcp-http`: path /mcp, bearer token required
 """
+
 from __future__ import annotations
 
 import hmac
@@ -79,12 +80,23 @@ def build(service_factory=_svc) -> MCPServer:
         return _run(S().sites)
 
     @mcp.tool(annotations=READ)
-    def logs(site: str = "", ip: str = "", action: Literal["attacks", "blocked", "monitored", "logged", "all"] = "attacks",
-             rule_id: str = "", hours: float = 24, limit: int = 50) -> dict[str, Any]:
+    def logs(
+        site: str = "",
+        ip: str = "",
+        action: Literal["attacks", "blocked", "monitored", "logged", "all"] = "attacks",
+        rule_id: str = "",
+        hours: float = 24,
+        limit: int = 50,
+    ) -> dict[str, Any]:
         """Recent WAF events, newest first. Filter by host, client IP, action and rule id."""
         import time
+
         since = int(time.time() - hours * 3600) if hours else 0
-        return {"events": _run(S().logs, site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=min(limit, 500))}
+        return {
+            "events": _run(
+                S().logs, site=site, ip=ip, action=action, rule_id=rule_id, since=since, limit=min(limit, 500)
+            )
+        }
 
     @mcp.tool(annotations=READ)
     def explain(key: str) -> dict[str, Any]:
@@ -109,8 +121,12 @@ def build(service_factory=_svc) -> MCPServer:
         return _run(S().apply)
 
     @mcp.tool(annotations=CHANGE)
-    def site_set(host: str, mode: Literal["monitor", "block", "off", "inherit"] | None = None,
-                 paranoia: int | None = None, inbound_threshold: int | None = None) -> dict[str, Any]:
+    def site_set(
+        host: str,
+        mode: Literal["monitor", "block", "off", "inherit"] | None = None,
+        paranoia: int | None = None,
+        inbound_threshold: int | None = None,
+    ) -> dict[str, Any]:
         """Set a site's (host's) mode - monitor (log only), block, off (no WAF) or inherit - and optionally its
         paranoia level (1-4, 0 = inherit) and inbound anomaly threshold (0 = inherit). Applies immediately."""
         return _run(S().site_set, host, mode, paranoia, inbound_threshold)
@@ -132,8 +148,14 @@ def build(service_factory=_svc) -> MCPServer:
         return _run(S().ip, list_name, op, ip)
 
     @mcp.tool(annotations=CHANGE)
-    def exclusion_add(rules: str, site: str = "", path: str = "", match: Literal["prefix", "exact", "regex"] = "prefix",
-                      target: str = "", comment: str = "") -> dict[str, Any]:
+    def exclusion_add(
+        rules: str,
+        site: str = "",
+        path: str = "",
+        match: Literal["prefix", "exact", "regex"] = "prefix",
+        target: str = "",
+        comment: str = "",
+    ) -> dict[str, Any]:
         """Add a rule exclusion for a false positive. rules: ids, ranges or tag:..., comma separated. Narrow it down
         with site (host), path and target (e.g. ARGS:comment) whenever possible. Applies immediately."""
         return _run(S().exclusion_add, rules, site, path, match, target, comment)
@@ -172,8 +194,13 @@ class BearerAuth:
             auth = dict(scope.get("headers") or []).get(b"authorization", b"")
             ok = auth[:7].lower() == b"bearer " and hmac.compare_digest(auth[7:].strip(), self.token)
             if not ok:
-                await send({"type": "http.response.start", "status": 401,
-                            "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")]})
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")],
+                    }
+                )
                 await send({"type": "http.response.body", "body": b'{"detail":"unauthorized"}'})
                 return
         await self.app(scope, receive, send)

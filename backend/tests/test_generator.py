@@ -9,8 +9,13 @@ from openwaf.generator import GenerateError
 from openwaf.lint import lint
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-LISTS = {"tor": "192.0.2.1\n", "vpn": "192.0.2.0/24\n", "datacenter": "198.51.100.0/24\n", "crawlers": "198.51.100.64/27\n",
-         "relay": "203.0.113.32/27\n"}
+LISTS = {
+    "tor": "192.0.2.1\n",
+    "vpn": "192.0.2.0/24\n",
+    "datacenter": "198.51.100.0/24\n",
+    "crawlers": "198.51.100.64/27\n",
+    "relay": "203.0.113.32/27\n",
+}
 GEO = {"RU": ["198.51.100.0/24"], "GB": ["192.0.2.0/25", "2001:db8::/33"], "PK": ["203.0.113.0/25"]}
 CTX = {"geo_nets": lambda cc: GEO.get(cc, []), "list_text": LISTS.get}
 
@@ -34,7 +39,7 @@ def test_full_config_is_well_formed():
 def test_defaults_are_well_formed_and_minimal():
     files = gen()
     assert lint(files) == []
-    assert set(files) == set(generator.CONF_FILES)                     # no list files when no lists are used
+    assert set(files) == set(generator.CONF_FILES)  # no list files when no lists are used
     assert "4100110" not in files["openwaf-before.conf"]
     assert "setvar:tx.openwaf_monitor=0" in files["openwaf-before.conf"]
 
@@ -54,8 +59,15 @@ def test_sites_are_matched_by_host_header_never_server_name():
     assert 'SecRule TX:openwaf_host "@rx ^(?:app\\\\.example\\\\.com|www\\\\.app\\\\.example\\\\.com)$"' in before
 
 
-@pytest.mark.parametrize("host,ok", [("app.example.com", True), ("www.app.example.com", True),
-                                     ("evilapp.example.com", False), ("app.example.com.evil.test", False)])
+@pytest.mark.parametrize(
+    "host,ok",
+    [
+        ("app.example.com", True),
+        ("www.app.example.com", True),
+        ("evilapp.example.com", False),
+        ("app.example.com.evil.test", False),
+    ],
+)
 def test_site_regex_semantics(host, ok):
     rx = generator.site_rx(["app.example.com", "www.app.example.com"])
     assert bool(re.match(rx, host.lower())) is ok
@@ -67,7 +79,9 @@ def test_wildcard_site_regex():
 
 
 def test_monitor_mode_and_per_site_modes():
-    before = gen("mode: monitor\nsites: {a.example.com: {mode: block, paranoia: 3}, b.example.com: {mode: off}}")["openwaf-before.conf"]
+    before = gen("mode: monitor\nsites: {a.example.com: {mode: block, paranoia: 3}, b.example.com: {mode: off}}")[
+        "openwaf-before.conf"
+    ]
     assert "setvar:tx.openwaf_monitor=1" in before
     line = [x for x in before.splitlines() if "a\\\\.example" in x and "openwaf_monitor=0" in x][0]
     # both paranoia levels: CRS 901500 rejects detection < blocking
@@ -92,11 +106,16 @@ def test_monitor_does_not_soften_own_rules():
 def test_lists_are_files_in_the_lists_dir():
     files = gen("ip_allow: [198.51.100.0/24]\nip_block: [203.0.113.9, '2001:db8::/32']")
     assert files["openwaf-lists/ip_block.txt"] == "203.0.113.9\n2001:db8::/32\n"
-    assert "@ipMatchFromFile /etc/modsecurity.d/owasp-crs/plugins/openwaf-lists/ip_allow.txt" in files["openwaf-before.conf"]
+    assert (
+        "@ipMatchFromFile /etc/modsecurity.d/owasp-crs/plugins/openwaf-lists/ip_allow.txt"
+        in files["openwaf-before.conf"]
+    )
 
 
 def test_lists_path_follows_engine_dir():
-    files = generator.generate(config.to_dict(config.loads("ip_block: [203.0.113.9]")), {"lists_path": "/x/openwaf-lists"})
+    files = generator.generate(
+        config.to_dict(config.loads("ip_block: [203.0.113.9]")), {"lists_path": "/x/openwaf-lists"}
+    )
     assert "@ipMatchFromFile /x/openwaf-lists/ip_block.txt" in files["openwaf-before.conf"]
 
 
@@ -112,14 +131,16 @@ def test_exclusions():
 
 
 def test_countries_global_allow_adds_private_nets_and_site_rules():
-    files = gen("countries: {mode: allow, list: [GB, PK], sites: {shop.example.com: {setting: own, own_list: [RU]},"
-                " open.example.com: {setting: 'off'}}}")
+    files = gen(
+        "countries: {mode: allow, list: [GB, PK], sites: {shop.example.com: {setting: own, own_list: [RU]},"
+        " open.example.com: {setting: 'off'}}}"
+    )
     geo = files["openwaf-lists/geo.txt"].split()
     assert "192.0.2.0/25" in geo and "203.0.113.0/25" in geo and "192.168.0.0/16" in geo
     assert files["openwaf-lists/geo-1.txt"] == "198.51.100.0/24\n"
     before = files["openwaf-before.conf"]
     assert "!@ipMatchFromFile /etc/modsecurity.d/owasp-crs/plugins/openwaf-lists/geo.txt" in before
-    assert "setvar:tx.openwaf_geo=999" in before                    # site with country rules off skips them
+    assert "setvar:tx.openwaf_geo=999" in before  # site with country rules off skips them
     assert lint(files) == []
 
 
@@ -157,18 +178,19 @@ def test_url_allow_ctl_on_last_link():
 
 
 def test_custom_rules_go_last_in_before_file():
-    files = gen("custom_rules: 'SecRule REQUEST_HEADERS:X-T \"@streq a\" \"id:10001,phase:1,deny\"'")
+    files = gen('custom_rules: \'SecRule REQUEST_HEADERS:X-T "@streq a" "id:10001,phase:1,deny"\'')
     assert files["openwaf-before.conf"].rstrip().endswith('"id:10001,phase:1,deny"')
 
 
 def test_hostile_values_are_escaped():
     d = config.to_dict(config.loads("access_rules: [{name: Admin, ips: [192.0.2.1]}]"))
-    d["url_allow"] = [{"path": '/a"b\'c', "match": "prefix", "site": ""}]     # validation would reject; still escaped
+    d["url_allow"] = [{"path": "/a\"b'c", "match": "prefix", "site": ""}]  # validation would reject; still escaped
     assert lint(generator.generate(d, CTX)) == []
 
 
 def test_site_modes_map():
     from openwaf import sites
+
     m = sites.site_modes(full())
     assert m["global"] == "block" and m["hosts"]["second.example.com"] == "monitor"
     assert m["hosts"]["www.app.example.com"] == "block" and m["thresholds"]["*.wild.example.com"] == 10

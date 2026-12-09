@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """A broken openwaf.yml on disk must give a clear error on every interface, never a crash / 500."""
+
 import anyio
 import pytest
 from fastapi.testclient import TestClient
@@ -19,8 +20,19 @@ def broken(settings):
     return settings
 
 
-@pytest.mark.parametrize("args", [["logs"], ["sites"], ["config"], ["explain", "203.0.113.1"], ["collect"],
-                                  ["exclusion", "list"], ["apply"], ["ip", "block", "add", "203.0.113.1"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["logs"],
+        ["sites"],
+        ["config"],
+        ["explain", "203.0.113.1"],
+        ["collect"],
+        ["exclusion", "list"],
+        ["apply"],
+        ["ip", "block", "add", "203.0.113.1"],
+    ],
+)
 def test_cli(broken, capsys, args):
     assert cli.main(args) == 1
     err = capsys.readouterr().err
@@ -38,12 +50,15 @@ def test_mcp(broken):
 
     async def main():
         async with Client(srv) as c:
-            return [await c.call_tool(n, a) for n, a in (("logs", {}), ("sites", {}), ("show_config", {}),
-                                                        ("audit_trail", {}), ("apply", {}))]
+            return [
+                await c.call_tool(n, a)
+                for n, a in (("logs", {}), ("sites", {}), ("show_config", {}), ("audit_trail", {}), ("apply", {}))
+            ]
+
     res = anyio.run(main)
     for r in res[:3] + res[4:]:
         assert r.is_error and "mode" in r.content[0].text, r
-    assert not res[3].is_error                              # the audit trail does not need the config
+    assert not res[3].is_error  # the audit trail does not need the config
 
 
 def test_rest(broken):

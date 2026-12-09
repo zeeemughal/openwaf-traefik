@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime settings (where things are), from environment variables. The WAF policy itself is in openwaf.yml."""
+
 from __future__ import annotations
 
 import os
@@ -14,14 +15,14 @@ def _env(name, default=""):
 class Settings:
     config_file: str = "/data/openwaf.yml"
     data_dir: str = "/data"
-    rules_dir: str = "/rules"                                       # CRS plugin dir, as mounted in the backend
+    rules_dir: str = "/rules"  # CRS plugin dir, as mounted in the backend
     engine_rules_dir: str = "/etc/modsecurity.d/owasp-crs/plugins"  # the same dir, as mounted in the engine
-    status_file: str = "/status/reload.json"                        # written by engine/watcher.sh
-    audit_log: str = "/var/log/modsec/audit.log"                    # ModSecurity JSON audit log
-    traefik_api: str = ""                                           # e.g. http://traefik:8080 (optional)
-    traefik_api_auth: str = ""                                      # optional Authorization header value
-    test_url: str = ""                                              # canary target, e.g. http://traefik
-    test_host: str = ""                                             # Host header for the canary
+    status_file: str = "/status/reload.json"  # written by engine/watcher.sh
+    audit_log: str = "/var/log/modsec/audit.log"  # ModSecurity JSON audit log
+    traefik_api: str = ""  # e.g. http://traefik:8080 (optional)
+    traefik_api_auth: str = ""  # optional Authorization header value
+    test_url: str = ""  # canary target, e.g. http://traefik
+    test_host: str = ""  # Host header for the canary
     reload_timeout: float = 20.0
 
     @classmethod

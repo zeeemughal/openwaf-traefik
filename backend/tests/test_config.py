@@ -12,49 +12,56 @@ def test_defaults_are_safe():
 
 
 def test_yaml_off_and_detect_alias():
-    c = config.loads("mode: detect\nsites:\n  App.Example.com:\n    mode: off\nanon: {tor: off, vpn: block}\n"
-                     "countries: {mode: off}\n")
+    c = config.loads(
+        "mode: detect\nsites:\n  App.Example.com:\n    mode: off\nanon: {tor: off, vpn: block}\n"
+        "countries: {mode: off}\n"
+    )
     assert c.mode == "monitor"
-    assert c.sites["app.example.com"].mode == "off"          # YAML 1.1 reads `off` as false; host lower-cased
+    assert c.sites["app.example.com"].mode == "off"  # YAML 1.1 reads `off` as false; host lower-cased
     assert c.anon.tor == "off" and c.anon.vpn == "block"
 
 
 def test_round_trip(tmp_path):
-    c = config.loads("ip_block: ['203.0.113.9/32', {ip: 2001:db8::/32}]\nexclusions: [{rules: '942100, 941100-941999'}]\n")
+    c = config.loads(
+        "ip_block: ['203.0.113.9/32', {ip: 2001:db8::/32}]\nexclusions: [{rules: '942100, 941100-941999'}]\n"
+    )
     assert c.ip_block == ["203.0.113.9", "2001:db8::/32"]
     assert c.exclusions[0].rules == ["942100", "941100-941999"]
     p = str(tmp_path / "x.yml")
     config.save(c, p)
     assert config.load(p) == c
-    assert "'off'" in open(p).read()                         # dumped so that YAML reads it back as a string
+    assert "'off'" in open(p).read()  # dumped so that YAML reads it back as a string
 
 
-@pytest.mark.parametrize("text,needle", [
-    ("mode: blok", "mode"),
-    ("paranoia: 7", "paranoia"),
-    ("sites: {'bad host!': {}}", "invalid host"),
-    ("ip_allow: [999.1.1.1]", "invalid IP"),
-    ("unknown_key: 1", "unknown_key"),
-    ("url_allow: [{path: 'no-slash'}]", "must start with /"),
-    ("url_allow: [{path: '([', match: regex}]", "regular expression"),
-    ("exclusions: [{rules: [abc]}]", "invalid rule"),
-    ("exclusions: [{rules: [1], target: 'BAD:x'}]", "invalid target"),
-    ("countries: {mode: block}", "country list is empty"),
-    ("countries: {mode: block, list: [GBR]}", "country code"),
-    ("access_rules: [{name: x, ips: []}]", "at least one IP"),
-    ("sites: {a.example.com: {aliases: [b.example.com]}, b.example.com: {}}", "more than one site"),
-    ("custom_rules: 'Include /etc/passwd'", "not allowed"),
-    ("custom_rules: 'LoadModule x y'", "not allowed"),
-    ("custom_rules: 'SecRule ARGS \"@rx x\" \"id:942100,deny\"'", "reserved"),
-    ("custom_rules: 'SecRule ARGS \"@rx x\" \"id:5,pass,exec:/bin/sh\"'", "exec"),
-    ("custom_rules: 'SecRule ARGS \"@inspectFile /x.lua\" \"id:5,pass\"'", "inspectFile"),
-    ("custom_rules: 'SecAuditLog /tmp/x'", "not allowed"),
-    ("custom_rules: 'SecRule ARGS \"@pmf /etc/x\" \"id:5,pass\"'", "@pmf"),
-    ("custom_rules: 'SecRule REMOTE_ADDR \"@ipMatchF /etc/x\" \"id:5,pass\"'", "@ipMatchF"),
-    ("custom_rules: 'SecRule ARGS \"@pmFromFile x.data\" \"id:5,pass\"'", "FromFile"),
-    ("[1, 2]", "mapping"),
-    ("mode: [", "YAML syntax"),
-])
+@pytest.mark.parametrize(
+    "text,needle",
+    [
+        ("mode: blok", "mode"),
+        ("paranoia: 7", "paranoia"),
+        ("sites: {'bad host!': {}}", "invalid host"),
+        ("ip_allow: [999.1.1.1]", "invalid IP"),
+        ("unknown_key: 1", "unknown_key"),
+        ("url_allow: [{path: 'no-slash'}]", "must start with /"),
+        ("url_allow: [{path: '([', match: regex}]", "regular expression"),
+        ("exclusions: [{rules: [abc]}]", "invalid rule"),
+        ("exclusions: [{rules: [1], target: 'BAD:x'}]", "invalid target"),
+        ("countries: {mode: block}", "country list is empty"),
+        ("countries: {mode: block, list: [GBR]}", "country code"),
+        ("access_rules: [{name: x, ips: []}]", "at least one IP"),
+        ("sites: {a.example.com: {aliases: [b.example.com]}, b.example.com: {}}", "more than one site"),
+        ("custom_rules: 'Include /etc/passwd'", "not allowed"),
+        ("custom_rules: 'LoadModule x y'", "not allowed"),
+        ('custom_rules: \'SecRule ARGS "@rx x" "id:942100,deny"\'', "reserved"),
+        ('custom_rules: \'SecRule ARGS "@rx x" "id:5,pass,exec:/bin/sh"\'', "exec"),
+        ('custom_rules: \'SecRule ARGS "@inspectFile /x.lua" "id:5,pass"\'', "inspectFile"),
+        ("custom_rules: 'SecAuditLog /tmp/x'", "not allowed"),
+        ('custom_rules: \'SecRule ARGS "@pmf /etc/x" "id:5,pass"\'', "@pmf"),
+        ('custom_rules: \'SecRule REMOTE_ADDR "@ipMatchF /etc/x" "id:5,pass"\'', "@ipMatchF"),
+        ('custom_rules: \'SecRule ARGS "@pmFromFile x.data" "id:5,pass"\'', "FromFile"),
+        ("[1, 2]", "mapping"),
+        ("mode: [", "YAML syntax"),
+    ],
+)
 def test_invalid_configs_have_clear_errors(text, needle):
     with pytest.raises(ConfigError) as e:
         config.loads(text)

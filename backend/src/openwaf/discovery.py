@@ -4,6 +4,7 @@
 The backend never talks to Docker; Traefik's API (e.g. http://traefik:8080 with `--api.insecure` on an internal
 network, or behind basic auth) is enough.
 """
+
 from __future__ import annotations
 
 import json
@@ -30,7 +31,7 @@ def http_get_json(url: str, timeout: float = 5.0, auth: str = ""):
     if auth:
         headers["Authorization"] = auth
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:      # noqa: S310 - URL from the operator's settings
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - URL from the operator's settings
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -45,8 +46,15 @@ def discover(api_url: str, auth: str = "", fetch=None) -> list[dict]:
             break
         for r in routers:
             for h in hosts_from_rule(r.get("rule", "")):
-                out.append({"host": h, "router": r.get("name", ""), "entrypoints": r.get("entryPoints") or [],
-                            "provider": r.get("provider", ""), "status": r.get("status", "")})
+                out.append(
+                    {
+                        "host": h,
+                        "router": r.get("name", ""),
+                        "entrypoints": r.get("entryPoints") or [],
+                        "provider": r.get("provider", ""),
+                        "status": r.get("status", ""),
+                    }
+                )
         if len(routers) < 500:
             break
         page += 1

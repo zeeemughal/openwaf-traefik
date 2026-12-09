@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small pure helpers (ported from OpenWAF for aaPanel)."""
+
 import ipaddress
 import re
 

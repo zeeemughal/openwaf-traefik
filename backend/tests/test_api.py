@@ -47,9 +47,14 @@ def test_changes(client, basic_config, watcher):
     assert client.delete("/api/ip/block/203.0.113.0/24", headers=H).status_code == 200
     assert client.post("/api/ip/block", headers=H, json={"ip": "x"}).status_code == 409
     assert client.post("/api/ip/other", headers=H, json={"ip": "203.0.113.1"}).status_code == 422
-    assert client.post("/api/exclusions", headers=H, json={"rules": "913100", "site": "shop.example.com"}).status_code == 200
+    assert (
+        client.post("/api/exclusions", headers=H, json={"rules": "913100", "site": "shop.example.com"}).status_code
+        == 200
+    )
     assert client.delete("/api/exclusions/0", headers=H).status_code == 200
-    r = client.put("/api/custom-rules", headers=H, json={"rules": 'SecRule ARGS "@rx x" "id:10003,phase:2,deny,nonsense_action"'})
+    r = client.put(
+        "/api/custom-rules", headers=H, json={"rules": 'SecRule ARGS "@rx x" "id:10003,phase:2,deny,nonsense_action"'}
+    )
     assert r.status_code == 409 and r.json()["apply"]["rolled_back"]
     assert client.put("/api/mode", headers=H, json={"mode": "monitor"}).json()["ok"]
     assert client.delete("/api/sites/shop.example.com", headers=H).status_code == 200

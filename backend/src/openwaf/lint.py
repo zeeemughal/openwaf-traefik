@@ -4,6 +4,7 @@
 The real check is `httpd -t` in the engine (watcher); this catches generator bugs early: unbalanced quotes, rules
 without ids, duplicate ids, broken chains and side effects on chain starters.
 """
+
 import re
 
 ID_RE = re.compile(r"\bid:(\d+)")

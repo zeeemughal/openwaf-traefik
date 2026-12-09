@@ -7,6 +7,7 @@ generator ported from OpenWAF for aaPanel keeps working on dicts.
 Everything that ends up in ModSecurity configuration is validated here (hosts, paths, regexes, IPs, rule ids,
 targets, custom rules); the generator additionally escapes values.
 """
+
 from __future__ import annotations
 
 import builtins
@@ -22,9 +23,11 @@ from .util import norm_host, norm_ip
 
 HOST_RE = re.compile(r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 PATH_SAFE_RE = re.compile(r"^/[A-Za-z0-9_\-\./~%+=:@!,;()*]{0,500}$")
-TARGET_RE = re.compile(r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
-                       r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_FILENAME|"
-                       r"REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?$")
+TARGET_RE = re.compile(
+    r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
+    r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_FILENAME|"
+    r"REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?$"
+)
 RULE_RE = re.compile(r"^(\d{1,9}(-\d{1,9})?)$")
 TAG_RE = re.compile(r"^tag:[A-Za-z0-9_\-/\.]{1,100}$")
 COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
@@ -34,10 +37,20 @@ CUSTOM_MAX = 256 * 1024
 # directives allowed in custom rules (everything else - Include, LoadModule, Apache directives, engine/log
 # settings - is rejected: custom rules can be set over the REST API and the MCP server)
 CUSTOM_DIRECTIVES = {
-    "SecRule", "SecAction", "SecMarker", "SecRuleRemoveById", "SecRuleRemoveByTag", "SecRuleRemoveByMsg",
-    "SecRuleUpdateTargetById", "SecRuleUpdateTargetByTag", "SecRuleUpdateTargetByMsg", "SecRuleUpdateActionById",
+    "SecRule",
+    "SecAction",
+    "SecMarker",
+    "SecRuleRemoveById",
+    "SecRuleRemoveByTag",
+    "SecRuleRemoveByMsg",
+    "SecRuleUpdateTargetById",
+    "SecRuleUpdateTargetByTag",
+    "SecRuleUpdateTargetByMsg",
+    "SecRuleUpdateActionById",
 }
-CUSTOM_FORBIDDEN_RE = re.compile(r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b", re.I)
+CUSTOM_FORBIDDEN_RE = re.compile(
+    r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b", re.I
+)
 
 
 def _yaml_bool_to_word(v: Any) -> Any:
@@ -144,7 +157,7 @@ def check_custom_rules(body: str) -> str:
     if m:
         raise ValueError(f"custom rules: {m.group(0).strip()!r} is not allowed")
     if PIPE_RE.search(body):
-        raise ValueError("custom rules: piped targets (\"|command\") are not allowed")
+        raise ValueError('custom rules: piped targets ("|command") are not allowed')
     for no, line in enumerate(body.split("\n"), 1):
         s = line.strip()
         if not s or s.startswith("#"):
@@ -153,23 +166,29 @@ def check_custom_rules(body: str) -> str:
             raise ValueError(f"custom rules line {no}: Apache sections (<...>) are not allowed")
         w = BARE_WORD_RE.match(s)
         if w and w.group(1) not in CUSTOM_DIRECTIVES:
-            raise ValueError(f"custom rules line {no}: {w.group(1)!r} is not allowed "
-                             f"(allowed directives: {', '.join(sorted(CUSTOM_DIRECTIVES))})")
+            raise ValueError(
+                f"custom rules line {no}: {w.group(1)!r} is not allowed "
+                f"(allowed directives: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
+            )
     for no, line in logical_lines(body):
         s = line.strip()
         if not s or s.startswith("#"):
             continue
         word = s.split(None, 1)[0]
         if word not in CUSTOM_DIRECTIVES:
-            raise ValueError(f"custom rules line {no}: directive {word!r} is not allowed "
-                             f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})")
+            raise ValueError(
+                f"custom rules line {no}: directive {word!r} is not allowed "
+                f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
+            )
         for m in re.finditer(r"\bid\s*:\s*'?(\d+)", s):
             i = int(m.group(1))
             for lo, hi in RESERVED_ID_RANGES:
                 if lo <= i <= hi:
-                    raise ValueError(f"custom rules line {no}: rule id {i} is reserved (4100000-4199999 OpenWAF, "
-                                     "900000-999999 CRS, 200000-200099 engine, 9000000-9999999 CRS plugins); "
-                                     "use 1-99999 or 1000000-3999999")
+                    raise ValueError(
+                        f"custom rules line {no}: rule id {i} is reserved (4100000-4199999 OpenWAF, "
+                        "900000-999999 CRS, 200000-200099 engine, 9000000-9999999 CRS plugins); "
+                        "use 1-99999 or 1000000-3999999"
+                    )
     return body
 
 
@@ -185,7 +204,7 @@ def _ip_list(v: Any) -> list[str]:
         raise ValueError("expected a list of IP addresses / CIDRs")
     out: list[str] = []
     for x in v:
-        if isinstance(x, dict):          # also accept {ip: ..., note: ...}
+        if isinstance(x, dict):  # also accept {ip: ..., note: ...}
             x = x.get("ip", "")
         n = check_ip(x)
         if n not in out:
