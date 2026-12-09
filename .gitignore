@@ -1,3 +1,7 @@
 tests/e2e/run/
 *.bak
 .DS_Store
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
