@@ -146,6 +146,11 @@ ch "A2: Host with port + trailing dot: SQLi blocked"      403 app.localhost.:800
 ch "A2: trailing-dot Host on an access-rule site: /admin/ denied" 403 app.localhost. "$U/admin/"
 ch "access rule: /admin/ denied"                          403 app.localhost "$U/admin/"
 ch "access rule: other paths allowed"                     200 app.localhost "$U/public/"
+ch "A3: percent-encoded path /%61dmin/ denied"            403 app.localhost --path-as-is "$U/%61dmin/"
+ch "A3: double slash //admin/ denied"                     403 app.localhost --path-as-is "$U//admin/"
+ch "A3: dot segments /x/../admin/ denied"                 403 app.localhost --path-as-is "$U/x/../admin/"
+ch "A3: /admin/../admin/ denied"                          403 app.localhost --path-as-is "$U/admin/../admin/"
+ch "A3: upper case /ADMIN/ denied"                        403 app.localhost "$U/ADMIN/"
 $DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
 ow apply >/dev/null; ok "back to the e2e config" $?
 api() { $DC exec -T backend python -c "import sys,urllib.request as u

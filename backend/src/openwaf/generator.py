@@ -68,9 +68,20 @@ def host_cond(sites, site):
     return (HOST_VAR, "@rx " + esc(site_rx(domains_for(sites, site))), "t:none,t:lowercase")
 
 
-def path_cond(path, match):
+# the path as the application sees it: Traefik / Go decode and clean it (`/%61dmin/`, `//admin/` and
+# `/admin/../admin/` all arrive as `/admin/`)
+PATH_T = "t:none,t:urlDecodeUni,t:normalizePath"
+
+
+def path_cond(path, match, fold_case=False):
+    """Condition on the decoded, normalised path. fold_case (for rules that deny) also matches case-insensitively:
+    the configured value is lower-cased, a regex gets (?i). Rules that relax protection keep the exact case."""
     op = {"exact": "@streq", "regex": "@rx"}.get(match, "@beginsWith")
-    return ("REQUEST_FILENAME", f"{op} {esc(path)}", "t:none")
+    tf = PATH_T
+    if fold_case:
+        tf += ",t:lowercase"
+        path = "(?i)" + path if match == "regex" else path.lower()
+    return ("REQUEST_FILENAME", f"{op} {esc(path)}", tf)
 
 
 def chain(rid, conds, first_actions, last_actions=""):
@@ -101,7 +112,7 @@ def access_rules(cfg, sites, lists_path, files):
     for n, r in enumerate(rules[:199], start=1):
         conds = []
         if r.get("path"):
-            conds.append(path_cond(r["path"], r.get("match")))
+            conds.append(path_cond(r["path"], r.get("match"), fold_case=True))
         if r.get("site"):
             conds.append(host_cond(sites, r["site"]))
         fname = f"access-{n}.txt"
@@ -136,9 +147,10 @@ def anon_rules(cfg, sites, lists_path, ctx, files):
         out.append(f'SecRule {HOST_VAR} "@rx {esc(site_rx(exempt))}" "id:{rid},phase:1,t:none,t:lowercase,pass,nolog,'
                    'skipAfter:OPENWAF_ANON_END"')
     if a.get("paths"):
-        rx = "^(?:" + "|".join(rx_escape(p) for p in a["paths"]) + ")"
+        rx = "^(?:" + "|".join(rx_escape(p.lower()) for p in a["paths"]) + ")"
         rid += 1
-        out.append(f'SecRule REQUEST_FILENAME "!@rx {esc(rx)}" "id:{rid},phase:1,t:none,pass,nolog,skipAfter:OPENWAF_ANON_END"')
+        out.append(f'SecRule REQUEST_FILENAME "!@rx {esc(rx)}" "id:{rid},phase:1,{PATH_T},t:lowercase,pass,nolog,'
+                   'skipAfter:OPENWAF_ANON_END"')
     for key, flag in (("crawlers", "allow_crawlers"), ("relay", "allow_relay")):
         text = get(key) if a.get(flag, True) else None
         if text:
@@ -192,7 +204,7 @@ def country_rules(cfg, sites, lists_path, ctx, files, deny):
         return []
     p = ["SecMarker OPENWAF_COUNTRY_BEGIN"]
     for i, path in enumerate(c.get("exempt_paths") or [], start=1):
-        p.append(f'SecRule REQUEST_FILENAME "@beginsWith {esc(path)}" "id:{4105000 + i},phase:1,t:none,pass,nolog,'
+        p.append(f'SecRule REQUEST_FILENAME "@beginsWith {esc(path)}" "id:{4105000 + i},phase:1,{PATH_T},pass,nolog,'
                  'skipAfter:OPENWAF_COUNTRY_END"')
     if site_group:
         p.append('SecAction "id:4105100,phase:1,t:none,pass,nolog,setvar:tx.openwaf_geo=0"')
@@ -262,7 +274,7 @@ def generate(cfg: dict, ctx: dict | None = None) -> dict:
     if cfg.get("block_direct_ip", True):
         p += ["SecMarker OPENWAF_DIRECTIP_BEGIN",
               'SecRule REMOTE_ADDR "@ipMatch 127.0.0.1,::1" "id:4100120,phase:1,t:none,pass,nolog,skipAfter:OPENWAF_DIRECTIP_END"',
-              'SecRule REQUEST_FILENAME "@beginsWith /.well-known/" "id:4100121,phase:1,t:none,pass,nolog,'
+              f'SecRule REQUEST_FILENAME "@beginsWith /.well-known/" "id:4100121,phase:1,{PATH_T},pass,nolog,'
               'skipAfter:OPENWAF_DIRECTIP_END"',
               f'SecRule &REQUEST_HEADERS:Host "@eq 0" "id:4100122,phase:1,t:none,'
               f'{deny_actions(deny, "Direct IP access: no Host header", "direct-ip")}"',
