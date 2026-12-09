@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Rule id allocation inside OpenWAF's reserved range 4100000-4199999 (the same range as OpenWAF for aaPanel).
+
+Every generated rule id comes from a named block. Blocks that grow with the config have a size; the config is
+rejected when an entry would not fit (nothing is dropped silently). tests/test_limits.py checks the blocks do not
+overlap.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Block:
+    base: int          # id = base + n * step for n = 1..size
+    size: int
+    step: int = 1
+
+    @property
+    def first(self) -> int:
+        return self.base + self.step
+
+    @property
+    def last(self) -> int:
+        return self.base + self.size * self.step
+
+    def id(self, n: int) -> int:
+        """Id of the n-th entry (1-based)."""
+        if not 1 <= n <= self.size:
+            raise ValueError(f"rule id block full ({self.size} entries)")
+        return self.base + n * self.step
+
+
+# fixed ids
+MONITOR_FLAG = 4100001          # tx.openwaf_monitor = global mode
+MONITOR_THRESHOLD = 4100002     # monitor -> raise the CRS thresholds
+GLOBAL_PARANOIA = 4100003       # openwaf-config.conf
+HOST_NORMALISER = 4100004       # TX:openwaf_host
+IP_ALLOW = 4100100
+IP_BLOCK = 4100110
+DIRECT_IP = (4100120, 4100121, 4100122, 4100123)
+COUNTRY_SITE_RESET = 4105100
+COUNTRY_SITE_SKIP = 4105590
+COUNTRY_GLOBAL = 4105900
+ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}   # fixed: log filters / exclusions keep working
+
+# growing blocks
+BLOCKS = {
+    "sites_off": Block(4101000, 499),
+    "site_settings": Block(4101500, 499),
+    "url_allow": Block(4102000, 999),
+    "exclusions": Block(4103000, 999),
+    "country_exempt_paths": Block(4105000, 99),
+    "country_sites": Block(4105100, 489),
+    "country_groups": Block(4105600, 299),
+    "access_rules": Block(4106000, 199, step=5),
+    "anon_skips": Block(4107000, 49),
+}
+
+# config limits derived from the blocks
+LIMITS = {
+    "sites": min(BLOCKS["sites_off"].size, BLOCKS["site_settings"].size),
+    "url_allow": BLOCKS["url_allow"].size,
+    "exclusions": BLOCKS["exclusions"].size,
+    "access_rules": BLOCKS["access_rules"].size,
+    "country_exempt_paths": BLOCKS["country_exempt_paths"].size,
+    "country_sites": BLOCKS["country_sites"].size,
+}

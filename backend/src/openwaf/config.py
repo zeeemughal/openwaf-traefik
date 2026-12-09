@@ -17,6 +17,7 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .ruleids import LIMITS
 from .util import norm_host, norm_ip
 
 HOST_RE = re.compile(r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
@@ -172,6 +173,11 @@ def check_custom_rules(body: str) -> str:
     return body
 
 
+def _limit(name: str, items, limit: int) -> None:
+    if len(items) > limit:
+        raise ValueError(f"{name}: at most {limit} entries (rule id block size), got {len(items)}")
+
+
 def _ip_list(v: Any) -> list[str]:
     if v is None:
         return []
@@ -317,6 +323,7 @@ class Countries(Strict):
     @field_validator("exempt_paths")
     @classmethod
     def _paths(cls, v):
+        _limit("exempt_paths", v, LIMITS["country_exempt_paths"])
         for p in v:
             check_path(p, "prefix")
         return v
@@ -324,6 +331,7 @@ class Countries(Strict):
     @field_validator("sites")
     @classmethod
     def _sites(cls, v):
+        _limit("countries.sites", v, LIMITS["country_sites"])
         return {check_host(k): s for k, s in v.items()}
 
 
@@ -389,6 +397,8 @@ class Config(Strict):
 
     @model_validator(mode="after")
     def _cross(self):
+        for key in ("access_rules", "url_allow", "exclusions", "sites"):
+            _limit(key, getattr(self, key), LIMITS[key])
         hosts = set()
         for name, s in self.sites.items():
             for h in [name] + s.aliases:
