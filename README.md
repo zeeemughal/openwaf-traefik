@@ -40,12 +40,15 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> OpenWAF engine (offi
 - Blocks SQLi / XSS / path traversal in URLs, form bodies and JSON; real client IP via `X-Real-Ip`.
 
 ## Try it (development)
-Requirements: Docker with Compose, curl, python3.
+Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests.
 ```
-tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs the checks, stops it
+make setup && make test    # backend + plugin unit tests
+tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
 KEEP=1 tests/e2e/test.sh   # keep it running: http://app.localhost:8000/
+SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend)
 ```
-Plugin unit tests: `cd plugin && go test ./...`.
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security reports: [SECURITY.md](SECURITY.md) ·
+changes: [CHANGELOG.md](CHANGELOG.md) · design: [docs/DESIGN.md](docs/DESIGN.md).
 
 `deploy/` contains an early example of running the engine next to an existing Traefik. The e2e compose file
 (`tests/e2e/docker-compose.yml`) shows the backend next to the engine.
@@ -159,10 +162,12 @@ Only with `OPENWAF_API=on`. `Authorization: Bearer <token>` on every call except
 
 ### Development
 ```
-cd backend && pip install -e '.[dev]' && ruff check src tests && pytest
+make setup && make lint && make test       # or: cd backend && pip install -e '.[dev]' && pytest
 ```
 
 ## Security
+Please report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+
 The plugin was written after finding that the existing ModSecurity forwarder plugins skip inspection for any request
 with an `Upgrade: websocket` header (reported:
 [madebymode#25](https://github.com/madebymode/traefik-modsecurity-plugin/issues/25),

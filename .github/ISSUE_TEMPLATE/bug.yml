@@ -1,0 +1,41 @@
+name: Bug report
+description: Something does not work as described (not for security vulnerabilities - see SECURITY.md)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security vulnerabilities: please report them privately** (Security → Advisories →
+        Report a vulnerability), not here. Remove secrets, real IP addresses and host names from what you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Requests (curl), config snippets (openwaf.yml, Traefik dynamic config), commands.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `openwaf status --json`
+      description: "From the backend container: docker exec openwaf-backend openwaf status --json (if you use the backend)."
+      render: json
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: OpenWAF commit or version (`openwaf --version`), Traefik version, engine image digest, platform (Compose, Swarm, Dokploy, ...).
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Traefik log lines with "openwaf", engine reload.json, `openwaf logs` / `openwaf explain` output.
+      render: text
