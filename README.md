@@ -90,25 +90,39 @@ countries: {mode: block, list: [XX], database: user}          # needs `openwaf l
 anon: {tor: block, vpn: monitor, datacenter: "off", allow_crawlers: true, allow_relay: true}
 ```
 `openwaf validate` checks it (strict, with clear errors); `openwaf config` prints it with all defaults.
+Every option and environment variable: [docs/configuration.md](docs/configuration.md); a commented example:
+[deploy/openwaf.example.yml](deploy/openwaf.example.yml).
 
 ### CLI
-Run inside the backend container, e.g. `docker exec openwaf-backend openwaf status`:
+Run inside the backend container, e.g. `docker exec openwaf-backend openwaf status`. `--json` gives
+machine-readable output; every change is applied at once (`--no-apply` only saves `openwaf.yml`).
 ```
-openwaf status | validate [FILE] | apply | config | sites
-openwaf site set <host> --mode monitor|block|off|inherit [--paranoia N] [--threshold N]
-openwaf mode set monitor|block
+openwaf status                       # engine reload status, config summary, rules in sync, log counts
+openwaf validate [FILE|-]            # check openwaf.yml (or another file) and the generated rules
+openwaf apply                        # generate the rules and load them into the engine
+openwaf config                       # the effective config with all defaults
+openwaf sites                        # configured sites + hosts discovered from Traefik and their mode
+openwaf site set <host> [--mode monitor|block|off|inherit] [--paranoia 0-4] [--threshold N]
+openwaf site remove <host>           # the host follows the global settings again
+openwaf mode set monitor|block       # global mode
 openwaf ip allow|block add|del <ip/cidr>
-openwaf exclusion list | add --rule 942100[,...] [--site H] [--path P] [--target ARGS:x] | del <n>
-openwaf custom-rules show | set FILE|-
-openwaf logs [--tail] [--site H] [--ip IP] [--action blocked|monitored|all] [--rule ID]
+openwaf exclusion list
+openwaf exclusion add --rule 942100[,...] [--site H] [--path P] [--match prefix|exact|regex] [--target ARGS:x] [--comment C]
+openwaf exclusion del <n>
+openwaf custom-rules show
+openwaf custom-rules set FILE|-
+openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|logged|all] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>
-openwaf lists update [geo tor vpn datacenter crawlers relay] | lists status
-openwaf test [--url http://traefik --host shop.example.com]     # canary: a fake attack must be blocked
-openwaf audit                                                    # who changed what, when
+openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
+openwaf lists status                 # state, sources and credits of the downloaded lists
+openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
+openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)
+openwaf collect                      # read new audit log entries into the database now
+openwaf mcp [--transport stdio|http] # MCP server (stdio by default)
+openwaf serve [--api] [--mcp-http]   # the container's process: log collector (+ optional REST API / MCP over HTTP)
 ```
-Changes are applied immediately (`--no-apply` only saves). If the engine rejects the new rules (`httpd -t`), the
-previous rules **and** `openwaf.yml` are restored and the Apache message is shown (exit code 1). `--json` gives
-machine-readable output.
+`logs --action attacks` (the default) shows blocked and monitored requests. If the engine rejects new rules
+(`httpd -t`), the previous rules **and** `openwaf.yml` are restored and the Apache message is shown (exit code 1).
 
 ### MCP server (AI assistants)
 Tools mirror the CLI. Read-only tools are marked `readOnlyHint`; changing tools are marked `destructiveHint`, so clients

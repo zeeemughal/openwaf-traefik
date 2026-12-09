@@ -59,3 +59,65 @@ def test_no_apply_flag(basic_config, capsys):
 def test_test_without_target(basic_config, capsys):
     code, _, err = run(capsys, "test")
     assert code == 1 and "no target" in err
+
+
+def test_renderers():
+    from openwaf import cli
+
+    status = {
+        "engine": {"result": "reloaded", "message": "config test ok"},
+        "config_file": "/data/openwaf.yml",
+        "mode": "block",
+        "paranoia": 1,
+        "inbound_threshold": 5,
+        "rules_in_sync": False,
+        "sites": {"app.example.com": "monitor"},
+        "counts": {
+            "ip_allow": 1,
+            "ip_block": 2,
+            "exclusions": 0,
+            "access_rules": 0,
+            "url_allow": 0,
+            "custom_rules": True,
+        },
+        "collector": {"events": 3, "blocked_24h": 1},
+    }
+    text = cli.render_status(status)
+    assert "NOT in sync" in text and "app.example.com: monitor" in text and "custom_rules=yes" in text
+    assert "INVALID" in cli.render_status({"engine": {}, "config_error": "mode: bad"})
+    sites = {
+        "global_mode": "block",
+        "discovery": "ok",
+        "configured": {"a.example.com": {"mode": "off", "paranoia": 2}},
+        "discovered": [{"host": "a.example.com", "mode": "off", "router": "a@docker", "entrypoints": ["web"]}],
+    }
+    text = cli.render_sites(sites)
+    assert "a.example.com" in text and "paranoia=2" in text and "router=a@docker" in text
+    event = {
+        "time": "t",
+        "action": "blocked",
+        "status": 403,
+        "site": "a.example.com",
+        "ip": "203.0.113.7",
+        "method": "GET",
+        "uri": "/x",
+        "rule_id": "942100",
+        "category": "SQL injection",
+        "unique_id": "u1",
+        "request": {"request_line": "GET /x HTTP/1.1"},
+        "messages": [{"id": "942100", "severity": "CRITICAL", "msg": "SQLi", "data": "Matched ARGS:id"}],
+        "suggested_exclusion": {"rules": ["942100"], "site": "a.example.com", "path": "/x", "target": "ARGS:id"},
+    }
+    text = cli.render_explain(event)
+    assert "--rule 942100 --site a.example.com --path /x --target ARGS:id" in text and "Matched ARGS:id" in text
+
+
+def test_lists_status_and_json_paths(basic_config, capsys):
+    code, out, _ = run(capsys, "lists", "status")
+    assert code == 0 and "ip-location-db" in out and "not downloaded" in out
+    code, out, _ = run(capsys, "--json", "sites")
+    assert code == 0 and json.loads(out)["global_mode"] == "block"
+    code, out, _ = run(capsys, "--json", "config")
+    assert json.loads(out)["mode"] == "block"
+    code, out, _ = run(capsys, "config")
+    assert out.startswith("# OpenWAF")

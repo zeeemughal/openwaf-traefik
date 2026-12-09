@@ -18,7 +18,7 @@ def _env(name: str, default: str = "") -> str:
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    """OPENWAF_X=on|true|1|yes -> True; unset -> default."""
+    """on|true|1|yes -> True; unset -> default."""
     value = os.environ.get(name)
     return default if value is None else value.strip().lower() in TRUE_WORDS
 

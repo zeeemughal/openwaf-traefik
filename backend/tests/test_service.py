@@ -192,3 +192,32 @@ def test_one_change_generates_the_rules_once(basic_config, watcher, monkeypatch)
     calls.clear()
     s.apply()
     assert len(calls) == 1
+
+
+def test_lists_update_reapplies_when_lists_changed(basic_config, watcher, monkeypatch):
+    from openwaf import lists
+
+    with open(basic_config.config_file, "a") as f:
+        f.write("anon: {tor: block, allow_crawlers: false, allow_relay: false}\n")
+    monkeypatch.setattr(
+        lists,
+        "http_get",
+        lambda url, method="GET", timeout=0: ("\n".join(f"192.0.2.{i}" for i in range(1, 200)).encode(), {}),
+    )
+    result = svc(basic_config).lists_update()
+    assert result["ok"] and result["lists"]["tor"]["updated"] and result["apply"]["result"] == "reloaded"
+    rules = applymod.managed_files(basic_config.rules_dir)
+    assert "openwaf-lists/tor.txt" in rules
+    assert audit.tail(basic_config.audit_trail)[-1]["command"] == "lists update"
+
+
+def test_lists_update_failure_raises(basic_config, monkeypatch):
+    from openwaf import lists
+
+    def down(url, method="GET", timeout=0):
+        raise OSError("network down")
+
+    monkeypatch.setattr(lists, "http_get", down)
+    with pytest.raises(OpError, match="lists failed: tor") as error:
+        svc(basic_config).lists_update(["tor"])
+    assert error.value.status == 502
