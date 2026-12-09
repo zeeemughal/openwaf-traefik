@@ -71,6 +71,7 @@ expect "sites keep working after rollback"   200 $A "$U/"
 expect "attacks still blocked after rollback" 403 $A "$U/$SQLI_QS"
 
 echo "== backend: every feature at once (kitchen sink) through the real httpd -t"
+# shellcheck disable=SC2016  # $l is expanded by the shell in the container
 dc exec -T backend sh -c 'mkdir -p /data/lists/geo/cc && echo 192.0.2.0/25 > /data/lists/geo/cc/XA.txt &&
   echo 192.0.2.128/25 > /data/lists/geo/cc/XB.txt && for l in tor vpn datacenter crawlers relay; do echo 198.51.100.0/24 > /data/lists/$l.txt; done'
 backend_config kitchen-sink.yml
