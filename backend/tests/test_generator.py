@@ -51,10 +51,10 @@ def test_sites_are_matched_by_host_header_never_server_name():
     files = generator.generate(full(), CTX)
     before = files["openwaf-before.conf"]
     assert "SERVER_NAME" not in before
-    assert 'SecRule REQUEST_HEADERS:Host "@rx ^(?:app\\\\.example\\\\.com|www\\\\.app\\\\.example\\\\.com)(?::[0-9]+)?$"' in before
+    assert 'SecRule TX:openwaf_host "@rx ^(?:app\\\\.example\\\\.com|www\\\\.app\\\\.example\\\\.com)$"' in before
 
 
-@pytest.mark.parametrize("host,ok", [("app.example.com", True), ("APP.example.com:8443", True), ("www.app.example.com", True),
+@pytest.mark.parametrize("host,ok", [("app.example.com", True), ("www.app.example.com", True),
                                      ("evilapp.example.com", False), ("app.example.com.evil.test", False)])
 def test_site_regex_semantics(host, ok):
     rx = generator.site_rx(["app.example.com", "www.app.example.com"])

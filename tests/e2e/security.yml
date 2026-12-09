@@ -1,0 +1,8 @@
+# e2e security regressions: global monitor, one block site, an "only these IPs" access rule (nobody is allowed:
+# 192.0.2.0/24 is a documentation range) - bypasses would show up as 200
+mode: monitor
+sites:
+  app.localhost: {mode: block}
+  monitor.localhost: {mode: monitor}
+access_rules:
+  - {name: Admin office only, site: app.localhost, path: /admin/, action: only, ips: [192.0.2.0/24]}

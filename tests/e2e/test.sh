@@ -137,6 +137,17 @@ c "per-site paranoia 3: attack blocked with deny_status 406" 406 "$SQLI"
 $DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
 ow apply >/dev/null; ok "back to the e2e config" $?
 ow test >/dev/null; ok "canary: openwaf test (attack through Traefik blocked)" $?
+echo "== security regressions (review findings)"
+$DC exec -T backend sh -c 'cat > /data/openwaf.yml' < security.yml
+ow apply >/dev/null; ok "security config applied (global monitor, app.localhost block, /admin/ only from 192.0.2.0/24)" $?
+ch "A2: trailing-dot Host is routed by Traefik"           200 app.localhost. "$U/"
+ch "A2: trailing-dot Host on a block site: SQLi blocked"  403 app.localhost. "$SQLI"
+ch "A2: Host with port + trailing dot: SQLi blocked"      403 app.localhost.:8000 "$SQLI"
+ch "A2: trailing-dot Host on an access-rule site: /admin/ denied" 403 app.localhost. "$U/admin/"
+ch "access rule: /admin/ denied"                          403 app.localhost "$U/admin/"
+ch "access rule: other paths allowed"                     200 app.localhost "$U/public/"
+$DC exec -T backend sh -c 'cat > /data/openwaf.yml' < openwaf.yml
+ow apply >/dev/null; ok "back to the e2e config" $?
 api() { $DC exec -T backend python -c "import sys,urllib.request as u
 r=u.Request('http://127.0.0.1:8080'+sys.argv[1], headers={'Authorization': 'Bearer '+sys.argv[2]} if sys.argv[2] else {})
 try: print(u.urlopen(r).status)

@@ -30,8 +30,8 @@ def rx_escape(s):
 
 
 def norm_host(raw):
-    """Lower-case a Host value and strip a port: 'App.Example.com:443' -> 'app.example.com'."""
+    """Lower-case a Host value, strip a port and trailing dots: 'App.Example.com.:443' -> 'app.example.com'."""
     h = (raw or "").strip().lower()
     if h.startswith("["):
         return h.split("]")[0] + "]"
-    return h.split(":")[0]
+    return h.split(":")[0].rstrip(".")
