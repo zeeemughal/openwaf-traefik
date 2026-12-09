@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # OpenWAF for Traefik - backend (CLI, log collector, optional REST API / MCP over HTTP). No web UI in this image.
-FROM python:3.12-slim
+# base image pinned by digest (updated by dependabot)
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /src
+# dependencies from the hashed lock file (make lock), then the package itself without resolving again
+COPY requirements.lock ./
+RUN pip install --require-hashes -r requirements.lock
 COPY pyproject.toml ./
 COPY src ./src
-RUN pip install . && rm -rf /src
+RUN pip install --no-deps . && rm -rf /src
 
 # Same uid/gid as the engine's Apache user (httpd, 999) in the official owasp/modsecurity-crs image: ModSecurity
 # creates the audit log 0640, and the rule files we write must be readable by the engine.
