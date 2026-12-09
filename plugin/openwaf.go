@@ -29,26 +29,37 @@ type Config struct {
 	StaticExtensions []string `json:"staticExtensions,omitempty"`
 }
 
-// DefaultStaticExtensions is used when skipStaticFiles is on and staticExtensions is empty.
-var DefaultStaticExtensions = []string{".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
+// Defaults shared by CreateConfig and New (New also uses them when a value is missing or out of range).
+const (
+	defaultTimeoutMillis = 2000
+	defaultMaxBodyBytes  = 10 << 20 // larger request bodies get 413
+	defaultErrorStatus   = http.StatusBadGateway
+	maxWAFAnswerBytes    = 64 << 10 // body of a WAF answer that is passed on / drained
+	keepAlive            = 30 * time.Second
+	idleConnTimeout      = 90 * time.Second
+	maxIdleConns         = 200
+)
+
+// defaultStaticExtensions is used when skipStaticFiles is on and staticExtensions is empty.
+var defaultStaticExtensions = []string{".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
 	".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".webm", ".mp3", ".ogg", ".wav"}
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
-	return &Config{TimeoutMillis: 2000, MaxBodyBytes: 10 << 20, ErrorStatus: http.StatusBadGateway}
+	return &Config{TimeoutMillis: defaultTimeoutMillis, MaxBodyBytes: defaultMaxBodyBytes, ErrorStatus: defaultErrorStatus}
 }
 
 // OpenWAF is the middleware.
 type OpenWAF struct {
-	next   http.Handler
-	name   string
-	waf    string
-	max    int64
-	open   bool
-	status int
-	client *http.Client
-	logger *log.Logger
-	static map[string]bool // nil = inspect everything
+	next    http.Handler
+	name    string
+	waf     string
+	maxBody int64
+	open    bool
+	status  int
+	client  *http.Client
+	logger  *log.Logger
+	static  map[string]bool // nil = inspect everything
 }
 
 // hop-by-hop headers (RFC 9110 7.6.1) and headers that only make sense between client and proxy: never sent to the WAF
@@ -62,25 +73,25 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	}
 	timeout := time.Duration(config.TimeoutMillis) * time.Millisecond
 	if timeout <= 0 {
-		timeout = 2 * time.Second
+		timeout = defaultTimeoutMillis * time.Millisecond
 	}
-	max := config.MaxBodyBytes
-	if max <= 0 {
-		max = 10 << 20
+	maxBody := config.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = defaultMaxBodyBytes
 	}
 	status := config.ErrorStatus
 	if status < 400 || status > 599 {
-		status = http.StatusBadGateway
+		status = defaultErrorStatus
 	}
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: keepAlive}
 	transport := &http.Transport{
 		// a closure, not the method value dialer.DialContext: Traefik's Yaegi interpreter cannot convert method values
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, addr)
 		},
-		MaxIdleConns:          200,
-		MaxIdleConnsPerHost:   200,
-		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          maxIdleConns,
+		MaxIdleConnsPerHost:   maxIdleConns,
+		IdleConnTimeout:       idleConnTimeout,
 		ResponseHeaderTimeout: timeout,
 		DisableCompression:    true,
 	}
@@ -95,7 +106,7 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	if config.SkipStaticFiles {
 		exts := config.StaticExtensions
 		if len(exts) == 0 {
-			exts = DefaultStaticExtensions
+			exts = defaultStaticExtensions
 		}
 		static = make(map[string]bool, len(exts))
 		for _, e := range exts {
@@ -109,29 +120,32 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 			static[e] = true
 		}
 	}
-	return &OpenWAF{next: next, name: name, waf: strings.TrimRight(config.WafURL, "/"), max: max, open: config.FailOpen,
+	return &OpenWAF{next: next, name: name, waf: strings.TrimRight(config.WafURL, "/"), maxBody: maxBody, open: config.FailOpen,
 		status: status, client: client, logger: log.New(os.Stdout, "openwaf: ", log.LstdFlags), static: static}, nil
 }
 
+// ServeHTTP asks the WAF about every request (method, URI, Host, headers without hop-by-hop headers, body) and
+// passes it to the next handler only when the WAF allows it. A WAF answer >= 400 is returned to the client; an
+// unreachable WAF gives errorStatus, or passes the request when failOpen is set.
 func (a *OpenWAF) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	if a.static != nil && a.isStatic(req) {
 		a.next.ServeHTTP(rw, req)
 		return
 	}
 	// 1. read the body once (bounded), so it can go to the WAF and then to the app
-	if req.ContentLength > a.max {
+	if req.ContentLength > a.maxBody {
 		http.Error(rw, "Request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var body []byte
 	if req.Body != nil && req.Body != http.NoBody {
-		b, err := io.ReadAll(io.LimitReader(req.Body, a.max+1))
-		req.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(req.Body, a.maxBody+1))
+		_ = req.Body.Close()
 		if err != nil {
 			http.Error(rw, "Bad request body", http.StatusBadRequest)
 			return
 		}
-		if int64(len(b)) > a.max {
+		if int64(len(b)) > a.maxBody {
 			http.Error(rw, "Request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -163,7 +177,7 @@ func (a *OpenWAF) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		a.unreachable(rw, req, restore, err)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// 3. 4xx/5xx from the WAF = blocked: answer with the WAF's status and (short) body
 	if resp.StatusCode >= 400 {
@@ -174,10 +188,10 @@ func (a *OpenWAF) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			rw.Header().Set("Retry-After", ra)
 		}
 		rw.WriteHeader(resp.StatusCode)
-		io.Copy(rw, io.LimitReader(resp.Body, 64<<10))
+		_, _ = io.Copy(rw, io.LimitReader(resp.Body, maxWAFAnswerBytes))
 		return
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // keep the connection reusable
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxWAFAnswerBytes)) // keep the connection reusable
 
 	// 4. allowed: pass the original request (body restored; WebSocket upgrade continues normally)
 	restore()
