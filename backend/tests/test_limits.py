@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Review finding A4: nothing may be dropped silently because a rule-id block is full - too many entries is a
 validation error. The id blocks must not overlap."""
+import itertools
+
 import pytest
 
 from openwaf import config, ruleids
@@ -42,6 +44,6 @@ def test_country_limits():
 
 def test_id_blocks_do_not_overlap_and_stay_in_the_reserved_range():
     spans = sorted((b.first, b.last, name) for name, b in ruleids.BLOCKS.items())
-    for (_f1, l1, n1), (f2, _l2, n2) in zip(spans, spans[1:]):
+    for (_f1, l1, n1), (f2, _l2, n2) in itertools.pairwise(spans):
         assert l1 < f2, f"{n1} overlaps {n2}"
     assert spans[0][0] >= 4100000 and spans[-1][1] <= 4199999

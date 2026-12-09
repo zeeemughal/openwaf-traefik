@@ -168,6 +168,7 @@ def test_hostile_values_are_escaped():
 
 
 def test_site_modes_map():
-    m = generator.site_modes(full())
+    from openwaf import sites
+    m = sites.site_modes(full())
     assert m["global"] == "block" and m["hosts"]["second.example.com"] == "monitor"
     assert m["hosts"]["www.app.example.com"] == "block" and m["thresholds"]["*.wild.example.com"] == 10

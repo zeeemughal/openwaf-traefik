@@ -471,8 +471,3 @@ def save(cfg: Config, path: str) -> None:
         f.write(dumps(cfg))
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
-
-
-def site_hosts(cfg: dict) -> dict:
-    """{site: {"domains": [host, *aliases]}} - the shape the generator ported from aaPanel expects."""
-    return {name: {"domains": [name] + list(s.get("aliases") or [])} for name, s in (cfg.get("sites") or {}).items()}

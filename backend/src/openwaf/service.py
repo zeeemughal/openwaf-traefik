@@ -13,7 +13,7 @@ import urllib.parse
 from contextlib import contextmanager
 
 from . import apply as applymod
-from . import audit, collector, config, discovery, generator, lists
+from . import audit, collector, config, discovery, generator, lists, sites
 from .config import Config, ConfigError
 from .lint import lint
 from .settings import Settings
@@ -175,9 +175,9 @@ class Service:
                 out["discovery"] = "ok"
             except Exception as e:  # noqa: BLE001 - discovery is optional
                 out["discovery"] = f"error: {e}"
-        modes = generator.site_modes(cfg)
+        modes = sites.site_modes(cfg)
         for d in out["discovered"]:
-            d["mode"] = collector.host_mode(modes, d["host"])
+            d["mode"] = sites.host_mode(modes, d["host"])
         return out
 
     def collect(self) -> int:

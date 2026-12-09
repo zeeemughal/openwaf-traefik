@@ -21,6 +21,7 @@ import time
 import zlib
 from datetime import datetime
 
+from . import sites
 from .util import norm_host
 
 ROTATE_BYTES = 20 * 1024 * 1024
@@ -163,11 +164,6 @@ def header(headers, name):
     return ""
 
 
-def host_mode(modes, host):
-    m = (modes.get("hosts") or {}).get(host)
-    return m if m in ("block", "monitor", "off") else modes.get("global", "block")
-
-
 def classify(entry, modes):
     """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score)."""
     ad = entry.get("audit_data", {}) or {}
@@ -185,7 +181,7 @@ def classify(entry, modes):
         if 911000 <= i < 949000:
             score += SEVERITY_POINTS.get(m["severity"].upper(), 0)
     host = norm_host(header((entry.get("request") or {}).get("headers"), "host"))
-    thr = int((modes.get("thresholds") or {}).get(host) or modes.get("inbound_threshold") or 5)
+    thr = sites.host_threshold(modes, host)
     if intercepted:
         act = "blocked"
     elif score >= thr or own_hit:
@@ -300,8 +296,6 @@ class Collector:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def _run(self, cfg):
-        from .generator import site_modes
-
         st = self._state()
         logs = cfg.get("logs") or {}
         n = 0
@@ -311,7 +305,7 @@ class Collector:
             if st.get("inode") != s.st_ino or s.st_size < offset:
                 offset = 0
             if s.st_size > offset:
-                n, offset = self._read(offset, site_modes(cfg), bool(logs.get("low_score")))
+                n, offset = self._read(offset, sites.site_modes(cfg), bool(logs.get("low_score")))
             st.update({"inode": s.st_ino, "offset": offset})
             try:   # rotate: once everything is read and the file is big, truncate it in place
                 s2 = os.stat(self.audit_log)
