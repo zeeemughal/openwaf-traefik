@@ -6,30 +6,53 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// fake WAF: 403 when URI or body contains "attack"; records what it received
+// fake WAF: 403 when URI or body contains "attack"; records what it received (mutex: safe under -race, the
+// handler runs on the server's goroutine)
 type fakeWAF struct {
 	srv      *httptest.Server
+	mu       sync.Mutex
 	calls    int
 	lastHdr  http.Header
 	lastHost string
 	lastBody string
 }
 
+func (f *fakeWAF) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeWAF) hdr() http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastHdr
+}
+
+func (f *fakeWAF) seen() (host, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastHost, f.lastBody
+}
+
 func newFakeWAF(delay time.Duration) *fakeWAF {
 	f := &fakeWAF{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.calls++
 		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.calls++
 		f.lastHdr, f.lastHost, f.lastBody = r.Header.Clone(), r.Host, string(b)
+		f.mu.Unlock()
 		time.Sleep(delay)
 		if strings.Contains(r.URL.RequestURI(), "attack") || strings.Contains(string(b), "attack") {
 			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(403)
-			io.WriteString(w, "blocked by waf")
+			_, _ = io.WriteString(w, "blocked by waf")
 			return
 		}
 		w.WriteHeader(200)
@@ -76,8 +99,8 @@ func TestAllowedRequestReachesAppWithBody(t *testing.T) {
 	if rec.Code != 200 || !a.called || a.body != "name=John" {
 		t.Fatalf("code=%d called=%v body=%q", rec.Code, a.called, a.body)
 	}
-	if f.lastBody != "name=John" || f.lastHost != "site.test" {
-		t.Fatalf("waf got body=%q host=%q", f.lastBody, f.lastHost)
+	if host, body := f.seen(); body != "name=John" || host != "site.test" {
+		t.Fatalf("waf got body=%q host=%q", body, host)
 	}
 }
 
@@ -123,12 +146,12 @@ func TestUpgradeHeaderDoesNotBypass(t *testing.T) {
 	r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	var gotUpgrade string
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gotUpgrade = r.Header.Get("Upgrade"); w.WriteHeader(101) })
-	calls := f.calls
+	calls := f.count()
 	rec := do(mw(t, cfg, next), r)
-	if rec.Code != 101 || gotUpgrade != "websocket" || f.calls != calls+1 {
-		t.Fatalf("handshake: code=%d upgrade=%q wafCalls=%d", rec.Code, gotUpgrade, f.calls-calls)
+	if rec.Code != 101 || gotUpgrade != "websocket" || f.count() != calls+1 {
+		t.Fatalf("handshake: code=%d upgrade=%q wafCalls=%d", rec.Code, gotUpgrade, f.count()-calls)
 	}
-	if f.lastHdr.Get("Sec-Websocket-Key") == "" {
+	if f.hdr().Get("Sec-Websocket-Key") == "" {
 		t.Fatal("Sec-WebSocket-Key should reach the WAF")
 	}
 }
@@ -145,11 +168,11 @@ func TestHopByHopHeadersNotSentToWAF(t *testing.T) {
 	}
 	do(mw(t, cfg, &app{}), r)
 	for _, h := range []string{"Expect", "Connection", "X-Private", "Upgrade", "Te", "Keep-Alive", "Proxy-Authorization"} {
-		if f.lastHdr.Get(h) != "" {
+		if f.hdr().Get(h) != "" {
 			t.Fatalf("%s reached the WAF", h)
 		}
 	}
-	if f.lastHdr.Get("X-Keep") != "yes" {
+	if f.hdr().Get("X-Keep") != "yes" {
 		t.Fatal("normal header lost")
 	}
 }
@@ -162,13 +185,13 @@ func TestRealIPSetWhenMissing(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://site.test/", nil)
 	r.RemoteAddr = "203.0.113.9:5555"
 	do(mw(t, cfg, &app{}), r)
-	if f.lastHdr.Get("X-Real-Ip") != "203.0.113.9" {
-		t.Fatalf("X-Real-Ip=%q", f.lastHdr.Get("X-Real-Ip"))
+	if f.hdr().Get("X-Real-Ip") != "203.0.113.9" {
+		t.Fatalf("X-Real-Ip=%q", f.hdr().Get("X-Real-Ip"))
 	}
 	r.Header.Set("X-Real-Ip", "198.51.100.1") // set by Traefik: kept
 	do(mw(t, cfg, &app{}), r)
-	if f.lastHdr.Get("X-Real-Ip") != "198.51.100.1" {
-		t.Fatalf("X-Real-Ip=%q", f.lastHdr.Get("X-Real-Ip"))
+	if f.hdr().Get("X-Real-Ip") != "198.51.100.1" {
+		t.Fatalf("X-Real-Ip=%q", f.hdr().Get("X-Real-Ip"))
 	}
 }
 
@@ -183,8 +206,8 @@ func TestBodyLimit(t *testing.T) {
 	r2 := httptest.NewRequest("POST", "http://site.test/", io.NopCloser(strings.NewReader("01234567890"))) // unknown length
 	r2.ContentLength = -1
 	rec2 := do(mw(t, cfg, a), r2)
-	if rec.Code != 413 || rec2.Code != 413 || a.called || f.calls != 0 {
-		t.Fatalf("codes %d/%d called=%v wafCalls=%d", rec.Code, rec2.Code, a.called, f.calls)
+	if rec.Code != 413 || rec2.Code != 413 || a.called || f.count() != 0 {
+		t.Fatalf("codes %d/%d called=%v wafCalls=%d", rec.Code, rec2.Code, a.called, f.count())
 	}
 }
 
@@ -235,8 +258,8 @@ func TestSkipStaticFilesIsOptIn(t *testing.T) {
 	cfg.WafURL = f.srv.URL
 	// default: everything is inspected
 	do(mw(t, cfg, &app{}), httptest.NewRequest("GET", "http://site.test/css/site.css", nil))
-	if f.calls != 1 {
-		t.Fatalf("default must inspect static files, wafCalls=%d", f.calls)
+	if f.count() != 1 {
+		t.Fatalf("default must inspect static files, wafCalls=%d", f.count())
 	}
 	cfg.SkipStaticFiles = true
 	h := mw(t, cfg, &app{})
@@ -244,8 +267,8 @@ func TestSkipStaticFilesIsOptIn(t *testing.T) {
 		do(h, httptest.NewRequest("GET", "http://site.test"+u, nil))
 	}
 	do(h, httptest.NewRequest("HEAD", "http://site.test/app.js", nil))
-	if f.calls != 1 {
-		t.Fatalf("static requests must skip the WAF, wafCalls=%d", f.calls)
+	if f.count() != 1 {
+		t.Fatalf("static requests must skip the WAF, wafCalls=%d", f.count())
 	}
 	// always inspected: query string, body, other methods, non-static, extension only in a directory name
 	inspected := []*http.Request{
@@ -258,17 +281,17 @@ func TestSkipStaticFilesIsOptIn(t *testing.T) {
 	for _, r := range inspected {
 		do(h, r)
 	}
-	if f.calls != 1+len(inspected) {
-		t.Fatalf("these must be inspected, wafCalls=%d", f.calls-1)
+	if f.count() != 1+len(inspected) {
+		t.Fatalf("these must be inspected, wafCalls=%d", f.count()-1)
 	}
 	// custom list replaces the default
 	cfg.StaticExtensions = []string{"txt", ".PDF"}
 	h = mw(t, cfg, &app{})
-	n := f.calls
+	n := f.count()
 	do(h, httptest.NewRequest("GET", "http://site.test/a.pdf", nil))
 	do(h, httptest.NewRequest("GET", "http://site.test/robots.txt", nil))
 	do(h, httptest.NewRequest("GET", "http://site.test/a.css", nil))
-	if f.calls != n+1 {
-		t.Fatalf("custom list: wafCalls=%d (want 1: the .css)", f.calls-n)
+	if f.count() != n+1 {
+		t.Fatalf("custom list: wafCalls=%d (want 1: the .css)", f.count()-n)
 	}
 }

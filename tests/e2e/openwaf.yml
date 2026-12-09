@@ -1,0 +1,5 @@
+# e2e test config for the backend (copied into the backend's /data volume by test.sh)
+mode: block
+sites:
+  app.localhost: {mode: block}
+  monitor.localhost: {mode: monitor}

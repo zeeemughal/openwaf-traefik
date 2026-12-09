@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Optional, read-only site discovery from the Traefik API (`/api/http/routers`): hosts from `Host(...)` rules.
+
+The backend never talks to Docker; Traefik's API (e.g. http://traefik:8080 with `--api.insecure` on an internal
+network, or behind basic auth) is enough.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.request
+from collections.abc import Callable
+from typing import Any, TypedDict
+
+HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)")
+ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
+PAGE_SIZE = 500
+MAX_PAGES = 50
+TIMEOUT = 5.0
+
+
+class Discovered(TypedDict, total=False):
+    host: str
+    router: str
+    entrypoints: list[str]
+    provider: str
+    status: str
+    mode: str  # filled in by the service
+
+
+Fetch = Callable[..., Any]
+
+
+def hosts_from_rule(rule: str) -> list[str]:
+    """`Host(`a.com`) || Host(`b.com`, `c.com`) && PathPrefix(`/x`)` -> [a.com, b.com, c.com] (HostRegexp/HostSNI
+    ignored)."""
+    out: list[str] = []
+    for call in HOST_CALL_RE.findall(rule or ""):
+        for backtick, quoted in ARG_RE.findall(call):
+            host = (backtick or quoted).strip().lower()
+            if host and host not in out:
+                out.append(host)
+    return out
+
+
+def http_get_json(url: str, timeout: float = TIMEOUT, auth: str = "") -> Any:
+    headers = {"Accept": "application/json", "User-Agent": "openwaf-traefik"}
+    if auth:
+        headers["Authorization"] = auth
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # URL from the operator's settings
+        return json.loads(response.read().decode("utf-8"))
+
+
+def discover(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[Discovered]:
+    """[{host, router, entrypoints, provider, status}] sorted by host. Raises OSError / ValueError on failures."""
+    fetch = fetch or http_get_json
+    out: list[Discovered] = []
+    for page in range(1, MAX_PAGES + 1):
+        routers = fetch(f"{api_url.rstrip('/')}/api/http/routers?per_page={PAGE_SIZE}&page={page}", auth=auth)
+        if not isinstance(routers, list) or not routers:
+            break
+        for router in routers:
+            for host in hosts_from_rule(router.get("rule", "")):
+                out.append(
+                    {
+                        "host": host,
+                        "router": router.get("name", ""),
+                        "entrypoints": router.get("entryPoints") or [],
+                        "provider": router.get("provider", ""),
+                        "status": router.get("status", ""),
+                    }
+                )
+        if len(routers) < PAGE_SIZE:
+            break
+    return sorted(out, key=lambda found: (found["host"], found["router"]))

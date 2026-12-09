@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: Apache-2.0
+"""REST API (FastAPI). Off unless enabled (`openwaf serve --api` / OPENWAF_API=on). Every endpoint except /healthz
+needs `Authorization: Bearer <OPENWAF_API_TOKEN>` (constant-time compare); the API refuses to start without a token.
+Same operations as the CLI and the MCP server; changes are written to the audit trail with interface "api".
+
+Errors: OpError -> its status (409 rejected / failed, 404 not found, 400 bad input, 502 upstream), invalid
+openwaf.yml -> 409 with `errors`, invalid request body / parameters -> 422.
+"""
+
+from __future__ import annotations
+
+import hmac
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from . import __version__
+from .choices import (
+    DEFAULT_AUDIT_ENTRIES,
+    DEFAULT_LOG_HOURS,
+    DEFAULT_LOG_LIMIT,
+    MAX_AUDIT_ENTRIES,
+    MAX_LOG_LIMIT,
+    GlobalMode,
+    IpList,
+    ListName,
+    LogAction,
+    MatchType,
+    SiteMode,
+)
+from .config import ConfigError
+from .generator import GenerateError
+from .service import OpError, Service
+from .settings import Settings
+
+MIN_TOKEN_LENGTH = 16
+
+
+class StrictBody(BaseModel):
+    """Request bodies reject unknown fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SiteBody(StrictBody):
+    mode: SiteMode | None = None
+    paranoia: int | None = None
+    inbound_threshold: int | None = None
+
+
+class ModeBody(StrictBody):
+    mode: GlobalMode
+
+
+class IpBody(StrictBody):
+    ip: str
+
+
+class ExclusionBody(StrictBody):
+    rules: list[str] | str
+    site: str = ""
+    path: str = ""
+    match: MatchType = "prefix"
+    target: str = ""
+    comment: str = ""
+
+
+class CustomRulesBody(StrictBody):
+    rules: str
+
+
+class ValidateBody(StrictBody):
+    yaml: str | None = None
+
+
+class ListsBody(StrictBody):
+    names: list[ListName] | None = None
+    force: bool = False
+
+
+class TestBody(StrictBody):
+    url: str = ""
+    host: str = ""
+
+
+def create_app(token: str, settings: Settings | None = None) -> FastAPI:
+    if not token or len(token) < MIN_TOKEN_LENGTH:
+        raise ValueError(f"the REST API needs a token of at least {MIN_TOKEN_LENGTH} characters (OPENWAF_API_TOKEN)")
+    expected = token.encode()
+    app = FastAPI(title="OpenWAF for Traefik API", version=__version__, docs_url=None, redoc_url=None)
+
+    def auth(request: Request) -> str:
+        value = request.headers.get("authorization", "")
+        if not (value[:7].lower() == "bearer " and hmac.compare_digest(value[7:].strip().encode(), expected)):
+            raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
+        return request.client.host if request.client else ""
+
+    def service(actor: str = Depends(auth)) -> Service:
+        return Service(settings, interface="api", actor=actor)
+
+    @app.exception_handler(OpError)
+    async def op_error(_request: Request, error: OpError) -> JSONResponse:
+        return JSONResponse(status_code=error.status, content=error.result)
+
+    @app.exception_handler(ConfigError)
+    async def config_error(_request: Request, error: ConfigError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409, content={"ok": False, "error": "invalid config (openwaf.yml)", "errors": error.errors}
+        )
+
+    @app.exception_handler(GenerateError)
+    async def generate_error(_request: Request, error: GenerateError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"ok": False, "error": str(error)})
+
+    @app.exception_handler(ValueError)
+    async def value_error(_request: Request, error: ValueError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(error)})
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, bool]:
+        return {"ok": True}
+
+    # read-only
+    @app.get("/api/status")
+    def status(svc: Service = Depends(service)) -> Any:
+        return svc.status()
+
+    @app.post("/api/validate")
+    def validate(body: ValidateBody | None = None, svc: Service = Depends(service)) -> Any:
+        return svc.validate(body.yaml if body else None)
+
+    @app.get("/api/config")
+    def show_config(svc: Service = Depends(service)) -> Any:
+        return svc.show_config()
+
+    @app.get("/api/sites")
+    def sites(svc: Service = Depends(service)) -> Any:
+        return svc.sites()
+
+    @app.get("/api/logs")
+    def logs(
+        site: str = "",
+        ip: str = "",
+        action: LogAction = "attacks",
+        rule_id: str = "",
+        hours: float = Query(DEFAULT_LOG_HOURS, ge=0),
+        limit: int = Query(DEFAULT_LOG_LIMIT, ge=1, le=MAX_LOG_LIMIT),
+        svc: Service = Depends(service),
+    ) -> Any:
+        return {"events": svc.logs(site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit)}
+
+    @app.get("/api/explain/{key}")
+    def explain(key: str, svc: Service = Depends(service)) -> Any:
+        return svc.explain(key)
+
+    @app.get("/api/audit")
+    def audit_trail(
+        n: int = Query(DEFAULT_AUDIT_ENTRIES, ge=1, le=MAX_AUDIT_ENTRIES), svc: Service = Depends(service)
+    ) -> Any:
+        return {"entries": svc.audit_trail(n)}
+
+    @app.post("/api/test")
+    def test(body: TestBody | None = None, svc: Service = Depends(service)) -> Any:
+        body = body or TestBody()
+        return svc.canary(body.url, body.host)
+
+    # changes
+    @app.post("/api/apply")
+    def apply(svc: Service = Depends(service)) -> Any:
+        return svc.apply()
+
+    @app.put("/api/sites/{host}")
+    def site_set(host: str, body: SiteBody, svc: Service = Depends(service)) -> Any:
+        return svc.site_set(host, body.mode, body.paranoia, body.inbound_threshold)
+
+    @app.delete("/api/sites/{host}")
+    def site_remove(host: str, svc: Service = Depends(service)) -> Any:
+        return svc.site_remove(host)
+
+    @app.put("/api/mode")
+    def mode_set(body: ModeBody, svc: Service = Depends(service)) -> Any:
+        return svc.set_mode(body.mode)
+
+    @app.post("/api/ip/{list_name}")
+    def ip_add(list_name: IpList, body: IpBody, svc: Service = Depends(service)) -> Any:
+        return svc.ip(list_name, "add", body.ip)
+
+    @app.delete("/api/ip/{list_name}/{ip:path}")
+    def ip_del(list_name: IpList, ip: str, svc: Service = Depends(service)) -> Any:
+        return svc.ip(list_name, "del", ip)
+
+    @app.post("/api/exclusions")
+    def exclusion_add(body: ExclusionBody, svc: Service = Depends(service)) -> Any:
+        return svc.exclusion_add(body.rules, body.site, body.path, body.match, body.target, body.comment)
+
+    @app.delete("/api/exclusions/{index}")
+    def exclusion_remove(index: int, svc: Service = Depends(service)) -> Any:
+        return svc.exclusion_remove(index)
+
+    @app.put("/api/custom-rules")
+    def custom_rules(body: CustomRulesBody, svc: Service = Depends(service)) -> Any:
+        return svc.custom_rules_set(body.rules)
+
+    @app.post("/api/lists/update")
+    def lists_update(body: ListsBody | None = None, svc: Service = Depends(service)) -> Any:
+        body = body or ListsBody()
+        return svc.lists_update(list(body.names) if body.names else None, body.force)
+
+    return app

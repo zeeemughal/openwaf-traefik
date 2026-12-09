@@ -37,7 +37,7 @@ Loaded as a **local plugin** (`--experimental.localplugins.openwaf.modulename=..
 Yaegi gotcha: method values (`dialer.DialContext`) cannot be used – wrap in a closure.
 
 WAF container setup changes found necessary (not plugin code):
-- dummy backend must answer 200 for **every** path (nginx `return 200`, dummy.conf) – whoami's /echo returned 400 = false block;
+- dummy backend must answer 200 for **every** path (nginx `return 200`, `engine/allow-nginx.conf`, called dummy.conf at the time) – whoami's /echo returned 400 = false block;
 - `MODSEC_RESP_BODY_ACCESS=Off` – the WAF only sees the dummy's answer, response rules caused false 403s on uploads.
 
 test.sh: **17/17** (attacks blocked in URL/form/JSON, normal traffic, 5 MB upload with Expect = 200, 12 MB = 413,

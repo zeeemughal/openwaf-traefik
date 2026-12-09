@@ -1,0 +1,59 @@
+# OpenWAF for Traefik - example configuration (/data/openwaf.yml in the backend container).
+# Every option is described in docs/configuration.md. Check it with `openwaf validate`, load it with `openwaf apply`.
+# Documentation addresses only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) - replace them with yours.
+
+mode: block               # block | monitor (log only). In monitor mode OpenWAF's own rules below still enforce.
+paranoia: 1               # OWASP CRS paranoia level 1-4 (higher = stricter, more false positives)
+inbound_threshold: 5      # CRS anomaly score that blocks a request
+deny_status: 403          # HTTP status for blocked requests
+block_direct_ip: true     # deny requests without a Host header or with an IP address as Host
+
+sites:                    # keyed by host (the Host header); unlisted hosts use the global settings
+  shop.example.com:
+    mode: block
+    paranoia: 2
+    aliases: [www.shop.example.com]
+  new.example.com:
+    mode: monitor         # watch a new site first, switch to block later
+  "*.preview.example.com":
+    inbound_threshold: 10
+  legacy.example.com:
+    mode: "off"           # no WAF for this host (quote "off": YAML would read it as false - accepted either way)
+
+ip_allow: [198.51.100.7]  # bypass the WAF completely (your monitoring, office)
+ip_block: [203.0.113.0/24]
+
+access_rules:             # per site / path IP rules: "only" these IPs, or "block" these IPs
+  - name: Admin from office
+    site: shop.example.com
+    path: /admin/
+    action: only
+    ips: [192.0.2.0/24]
+
+url_allow:                # paths that skip the WAF (health checks, webhooks with signed payloads)
+  - {path: /healthz, match: exact}
+
+exclusions:               # false positives: always as narrow as possible
+  - {rules: [942100], site: shop.example.com, path: /search, target: "ARGS:q", comment: product search}
+
+countries:                # needs `openwaf lists update` (country database)
+  mode: "off"             # off | block | allow
+  list: []
+  exempt_paths: [/.well-known/]
+  database: user          # user (ip-location-db, daily) | dbip (DB-IP Lite, monthly)
+
+anon:                     # anonymous networks; needs `openwaf lists update`
+  tor: "off"              # off | monitor | block
+  vpn: "off"
+  datacenter: "off"
+  allow_crawlers: true    # Google / Bing crawlers are never blocked as datacenter traffic
+  allow_relay: true       # Apple iCloud Private Relay is never blocked as VPN traffic
+
+logs:
+  days: 30
+  max_mb: 1024
+  low_score: false
+
+custom_rules: |
+  # plain ModSecurity rules only (SecRule, SecAction, SecMarker, SecRuleRemove*, SecRuleUpdate*); ids 1-99999
+  SecRule REQUEST_HEADERS:User-Agent "@contains badbot" "id:10001,phase:1,deny,status:403,log,msg:'bad bot'"

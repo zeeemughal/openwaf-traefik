@@ -24,28 +24,163 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> OpenWAF engine (offi
 - **Engine** (`engine/`): configuration for the official `owasp/modsecurity-crs:apache` image (ModSecurity 2.9 +
   OWASP CRS 4), pinned to tested versions. OpenWAF rules are loaded as a CRS plugin; a small watcher tests and
   reloads the configuration gracefully when rules change, and keeps the old rules if the new ones are invalid.
-- **Backend** (planned): one core with a CLI, a config file, an **MCP server for AI assistants**, a REST API and,
-  later, a web UI – logs, per-site modes, IP / country / VPN lists, rate limits, exclusions.
+- **Backend** (`backend/`, optional): one core with a CLI, a config file (`openwaf.yml`), an **MCP server for AI
+  assistants** and a REST API – per-site modes by host, IP / country / Tor / VPN / datacenter lists, access rules,
+  exclusions, custom rules, logs in SQLite. A web UI comes later as a separate optional container.
+
+### Layers – run only what you need
+1. **Plugin + engine** work on their own. Rule files in the engine's CRS plugin directory (`openwaf-config.conf`,
+   `openwaf-before.conf`, `openwaf-after.conf`) can be written by hand; the watcher tests and reloads them.
+2. **Backend container** (no web UI): generates those files from `openwaf.yml`, collects logs, CLI. The REST API and
+   the network MCP server are **off unless enabled** – a CLI-only install opens no ports.
+3. **Web UI** (later): a separate optional container that calls the REST API.
 
 ## Measured (local prototype, see docs/research-step1-2.md)
 - Plugin + extra hop: ~0 ms. ModSecurity/CRS work: ~1.6 ms per request.
 - Blocks SQLi / XSS / path traversal in URLs, form bodies and JSON; real client IP via `X-Real-Ip`.
 
 ## Try it (development)
-Requirements: Docker with Compose, curl, python3.
+Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests.
 ```
-tests/e2e/test.sh          # starts Traefik + plugin + engine + test app, runs 27 checks, stops it
+make setup && make test    # backend + plugin unit tests
+tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
 KEEP=1 tests/e2e/test.sh   # keep it running: http://app.localhost:8000/
+SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend)
 ```
-Plugin unit tests: `cd plugin && go test ./...`.
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security reports: [SECURITY.md](SECURITY.md) ·
+changes: [CHANGELOG.md](CHANGELOG.md) · design: [docs/DESIGN.md](docs/DESIGN.md).
 
-`deploy/` contains an early example of running the engine next to an existing Traefik.
+`deploy/` contains an early example of running the engine next to an existing Traefik. The e2e compose file
+(`tests/e2e/docker-compose.yml`) shows the backend next to the engine.
+
+## Backend
+The backend container shares three things with the engine – and needs nothing else (no docker.sock):
+
+| Backend path | Engine path | |
+|---|---|---|
+| `/rules` | `/etc/modsecurity.d/owasp-crs/plugins` | generated rules + `openwaf-lists/` (read-write) |
+| `/status` | `/var/openwaf/status` | `reload.json` from the watcher (read-only) |
+| `/var/log/modsec` | `/var/log/modsec` | ModSecurity JSON audit log |
+| `/data` | – | `openwaf.yml`, `events.db`, downloaded lists, `audit-trail.jsonl` |
+
+It runs as uid/gid 999 (the engine's Apache user). `openwaf serve` (the default command) only collects logs. Optional:
+
+| Env | Effect |
+|---|---|
+| `OPENWAF_API=on` | REST API on `OPENWAF_LISTEN_HOST:OPENWAF_LISTEN_PORT` (default `127.0.0.1:8080`) |
+| `OPENWAF_MCP_HTTP=on` | MCP over streamable HTTP at `/mcp` on port `OPENWAF_MCP_PORT` (default 8081) |
+| `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | bearer token, required for both |
+| `OPENWAF_TRAEFIK_API` | e.g. `http://traefik:8080` – read-only site discovery from `/api/http/routers` |
+| `OPENWAF_TEST_URL`, `OPENWAF_TEST_HOST` | target for the canary `openwaf test` |
+
+### Config (`/data/openwaf.yml`)
+```yaml
+mode: block                 # block | monitor (log only); OpenWAF's own rules (IP lists etc.) always enforce
+paranoia: 1
+inbound_threshold: 5
+sites:                      # keyed by host (the Host header)
+  shop.example.com: {mode: block, paranoia: 2, aliases: [www.shop.example.com]}
+  new.example.com:  {mode: monitor}
+  legacy.example.com: {mode: "off"}
+ip_block: [203.0.113.0/24]
+ip_allow: [198.51.100.7]
+access_rules:
+  - {name: Admin from office, site: shop.example.com, path: /admin/, action: only, ips: [192.0.2.0/24]}
+url_allow: [{path: /healthz, match: exact}]
+exclusions:
+  - {rules: [942100], site: shop.example.com, path: /search, target: "ARGS:q"}
+countries: {mode: block, list: [XX], database: user}          # needs `openwaf lists update`
+anon: {tor: block, vpn: monitor, datacenter: "off", allow_crawlers: true, allow_relay: true}
+```
+`openwaf validate` checks it (strict, with clear errors); `openwaf config` prints it with all defaults.
+Every option and environment variable: [docs/configuration.md](docs/configuration.md); a commented example:
+[deploy/openwaf.example.yml](deploy/openwaf.example.yml).
+
+### CLI
+Run inside the backend container, e.g. `docker exec openwaf-backend openwaf status`. `--json` gives
+machine-readable output; every change is applied at once (`--no-apply` only saves `openwaf.yml`).
+```
+openwaf status                       # engine reload status, config summary, rules in sync, log counts
+openwaf validate [FILE|-]            # check openwaf.yml (or another file) and the generated rules
+openwaf apply                        # generate the rules and load them into the engine
+openwaf config                       # the effective config with all defaults
+openwaf sites                        # configured sites + hosts discovered from Traefik and their mode
+openwaf site set <host> [--mode monitor|block|off|inherit] [--paranoia 0-4] [--threshold N]
+openwaf site remove <host>           # the host follows the global settings again
+openwaf mode set monitor|block       # global mode
+openwaf ip allow|block add|del <ip/cidr>
+openwaf exclusion list
+openwaf exclusion add --rule 942100[,...] [--site H] [--path P] [--match prefix|exact|regex] [--target ARGS:x] [--comment C]
+openwaf exclusion del <n>
+openwaf custom-rules show
+openwaf custom-rules set FILE|-
+openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|logged|all] [--hours N] [--limit N]
+openwaf explain <unique-id|event number|ip>
+openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
+openwaf lists status                 # state, sources and credits of the downloaded lists
+openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
+openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)
+openwaf collect                      # read new audit log entries into the database now
+openwaf mcp [--transport stdio|http] # MCP server (stdio by default)
+openwaf serve [--api] [--mcp-http]   # the container's process: log collector (+ optional REST API / MCP over HTTP)
+```
+`logs --action attacks` (the default) shows blocked and monitored requests. If the engine rejects new rules
+(`httpd -t`), the previous rules **and** `openwaf.yml` are restored and the Apache message is shown (exit code 1).
+
+### MCP server (AI assistants)
+Tools mirror the CLI. Read-only tools are marked `readOnlyHint`; changing tools are marked `destructiveHint`, so clients
+ask before calling them. Every change is written to the audit trail. Over stdio (no port), e.g. Claude Desktop /
+Claude Code / Cursor (`mcpServers` in `claude_desktop_config.json`, `.mcp.json` or `.cursor/mcp.json`):
+```json
+{
+  "mcpServers": {
+    "openwaf": {
+      "command": "docker",
+      "args": ["exec", "-i", "openwaf-backend", "openwaf", "mcp"]
+    }
+  }
+}
+```
+Over the network (only if enabled with `OPENWAF_MCP_HTTP=on`; keep it on an internal network or behind TLS):
+```json
+{
+  "mcpServers": {
+    "openwaf": {
+      "type": "http",
+      "url": "http://openwaf-backend:8081/mcp",
+      "headers": { "Authorization": "Bearer <OPENWAF_API_TOKEN>" }
+    }
+  }
+}
+```
+
+### REST API
+Only with `OPENWAF_API=on`. `Authorization: Bearer <token>` on every call except `GET /healthz`:
+`GET /api/status|config|sites|logs|audit|explain/{key}`, `POST /api/validate|apply|test|lists/update`,
+`PUT|DELETE /api/sites/{host}`, `PUT /api/mode`, `POST /api/ip/{allow|block}`, `DELETE /api/ip/{allow|block}/{ip}`,
+`POST /api/exclusions`, `DELETE /api/exclusions/{n}`, `PUT /api/custom-rules`.
+
+### Development
+```
+make setup && make lint && make test       # or: cd backend && pip install -e '.[dev]' && pytest
+```
 
 ## Security
+Please report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+
 The plugin was written after finding that the existing ModSecurity forwarder plugins skip inspection for any request
 with an `Upgrade: websocket` header (reported:
 [madebymode#25](https://github.com/madebymode/traefik-modsecurity-plugin/issues/25),
 [acouvreur#30](https://github.com/acouvreur/traefik-modsecurity-plugin/issues/30)). The e2e tests include this case.
+
+## Data sources & credits
+Lists are downloaded by each installation (`openwaf lists update`), never bundled:
+- Country database (default): [ip-location-db](https://github.com/sapics/ip-location-db) `user-country`, public domain (PDDL).
+- Country database (optional): [IP Geolocation by DB-IP](https://db-ip.com), IP to Country Lite, CC BY 4.0.
+- Tor exit nodes: [Tor Project](https://check.torproject.org/torbulkexitlist).
+- VPN and datacenter ranges: [X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT).
+- Crawler allowances: Google and Bing published crawler IP ranges; Apple iCloud Private Relay egress ranges.
+- Rules: [OWASP Core Rule Set](https://coreruleset.org) in the official `owasp/modsecurity-crs` image.
 
 ## License
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Not affiliated with Traefik Labs or OWASP.

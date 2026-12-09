@@ -10,6 +10,14 @@ It runs, unmodified and downloaded by the user at runtime (not included in this 
   Traefik (https://traefik.io), MIT License.
   nginx (https://nginx.org), BSD-2-Clause.
 
+Parts of backend/ (config model ideas, the rule generator, the audit log collector, the country / Tor / VPN list
+handling, the per-site country rules and the ModSecurity linter) are derived from OpenWAF for aaPanel
+(https://github.com/zeeemughal/openwaf-aapanel), Apache License 2.0, by the same author.
+
+Lists downloaded by each installation at runtime (not included in this repository): ip-location-db user-country
+(public domain, PDDL), DB-IP IP to Country Lite (CC BY 4.0, "IP Geolocation by DB-IP"), Tor Project exit list,
+X4BNet lists_vpn (MIT), Google / Bing crawler ranges, Apple iCloud Private Relay egress ranges.
+
 engine/waf-vhosts.conf is derived from the httpd-vhosts.conf shipped in the owasp/modsecurity-crs image
 (Apache License 2.0); the only change is that proxy connections to the backend are reused.
 

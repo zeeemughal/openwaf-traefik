@@ -1,9 +1,12 @@
 name: CI
 on:
   push:
+    branches: [main]       # branches are tested through their pull request (no double runs)
   pull_request:
   schedule:
     - cron: "17 5 * * *"   # daily: catch upstream changes early
+permissions:
+  contents: read
 jobs:
   plugin-unit:
     runs-on: ubuntu-latest
@@ -11,17 +14,45 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: plugin/go.mod   # one Go version: the one in go.mod
       - name: gofmt
         run: test -z "$(gofmt -l plugin)" || (gofmt -l plugin; exit 1)
-      - name: vet + tests
+      - name: vet + tests (race detector)
         working-directory: plugin
-        run: go vet ./... && go test -count=1 -v ./...
+        run: go vet ./... && go test -race -count=1 -v ./...
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+      - name: install (locked, hashed)
+        run: pip install --require-hashes -r requirements-dev.lock && pip install --no-deps -e .
+      - name: ruff check
+        run: ruff check src tests
+      - name: ruff format --check
+        run: ruff format --check src tests
+      - name: mypy
+        run: mypy
+      - name: pytest (coverage >= 85%)
+        run: pytest -v --cov=openwaf --cov-report=term
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck -x engine/watcher.sh tests/e2e/*.sh
   e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: End-to-end (Traefik + plugin + official OWASP CRS image)
+      - name: End-to-end (Traefik + plugin + official OWASP CRS image + backend)
         run: tests/e2e/test.sh
       - name: Logs on failure
         if: failure()

@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
+
+import pytest
+
+from openwaf import config
+from openwaf.config import ConfigError
+
+
+def test_defaults_are_safe():
+    c = config.Config()
+    assert c.mode == "block" and c.paranoia == 1 and c.inbound_threshold == 5 and c.block_direct_ip
+    assert c.countries.mode == "off" and c.anon.tor == "off"
+
+
+def test_yaml_off_and_detect_alias():
+    c = config.loads(
+        "mode: detect\nsites:\n  App.Example.com:\n    mode: off\nanon: {tor: off, vpn: block}\n"
+        "countries: {mode: off}\n"
+    )
+    assert c.mode == "monitor"
+    assert c.sites["app.example.com"].mode == "off"  # YAML 1.1 reads `off` as false; host lower-cased
+    assert c.anon.tor == "off" and c.anon.vpn == "block"
+
+
+def test_round_trip(tmp_path):
+    c = config.loads(
+        "ip_block: ['203.0.113.9/32', {ip: 2001:db8::/32}]\nexclusions: [{rules: '942100, 941100-941999'}]\n"
+    )
+    assert c.ip_block == ["203.0.113.9", "2001:db8::/32"]
+    assert c.exclusions[0].rules == ["942100", "941100-941999"]
+    p = str(tmp_path / "x.yml")
+    config.save(c, p)
+    assert config.load(p) == c
+    assert "'off'" in Path(p).read_text()  # dumped so that YAML reads it back as a string
+
+
+@pytest.mark.parametrize(
+    "text,needle",
+    [
+        ("mode: blok", "mode"),
+        ("paranoia: 7", "paranoia"),
+        ("sites: {'bad host!': {}}", "invalid host"),
+        ("ip_allow: [999.1.1.1]", "invalid IP"),
+        ("unknown_key: 1", "unknown_key"),
+        ("url_allow: [{path: 'no-slash'}]", "must start with /"),
+        ("url_allow: [{path: '([', match: regex}]", "regular expression"),
+        ("exclusions: [{rules: [abc]}]", "invalid rule"),
+        ("exclusions: [{rules: [1], target: 'BAD:x'}]", "invalid target"),
+        ("countries: {mode: block}", "country list is empty"),
+        ("countries: {mode: block, list: [GBR]}", "country code"),
+        ("access_rules: [{name: x, ips: []}]", "at least one IP"),
+        ("sites: {a.example.com: {aliases: [b.example.com]}, b.example.com: {}}", "more than one site"),
+        ("custom_rules: 'Include /etc/passwd'", "not allowed"),
+        ("custom_rules: 'LoadModule x y'", "not allowed"),
+        ('custom_rules: \'SecRule ARGS "@rx x" "id:942100,deny"\'', "reserved"),
+        ('custom_rules: \'SecRule ARGS "@rx x" "id:5,pass,exec:/bin/sh"\'', "exec"),
+        ('custom_rules: \'SecRule ARGS "@inspectFile /x.lua" "id:5,pass"\'', "inspectFile"),
+        ("custom_rules: 'SecAuditLog /tmp/x'", "not allowed"),
+        ('custom_rules: \'SecRule ARGS "@pmf /etc/x" "id:5,pass"\'', "@pmf"),
+        ('custom_rules: \'SecRule REMOTE_ADDR "@ipMatchF /etc/x" "id:5,pass"\'', "@ipMatchF"),
+        ('custom_rules: \'SecRule ARGS "@pmFromFile x.data" "id:5,pass"\'', "FromFile"),
+        ("[1, 2]", "mapping"),
+        ("mode: [", "YAML syntax"),
+    ],
+)
+def test_invalid_configs_have_clear_errors(text, needle):
+    with pytest.raises(ConfigError) as e:
+        config.loads(text)
+    assert needle in str(e.value)
+
+
+def test_error_paths_name_the_field():
+    with pytest.raises(ConfigError) as e:
+        config.loads("sites:\n  app.example.com: {mode: nope}\n")
+    assert str(e.value).startswith("sites.app.example.com.mode:")
+
+
+def test_custom_rules_continuation_lines_allowed():
+    c = config.loads('custom_rules: |\n  SecRule ARGS "@rx x" \\\n      "id:10001,phase:2,deny"\n')
+    assert "id:10001" in c.custom_rules
+
+
+def test_missing_file_means_defaults(tmp_path):
+    assert config.load(str(tmp_path / "nope.yml")) == config.Config()

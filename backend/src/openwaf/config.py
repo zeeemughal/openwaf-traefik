@@ -1,0 +1,509 @@
+# SPDX-License-Identifier: Apache-2.0
+"""OpenWAF configuration: one YAML file (openwaf.yml), strict validation with clear errors.
+
+`load()` / `loads()` / `parse()` return a validated `Config` (pydantic); the generator, the collector and the service
+work on that model. Everything that ends up in ModSecurity configuration is validated here (hosts, paths, regexes,
+IPs, rule ids, targets, custom rules); the generator additionally escapes values. Every option is documented in
+docs/configuration.md.
+"""
+
+from __future__ import annotations
+
+import builtins
+import os
+import re
+from collections.abc import Iterator, Sized
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from .choices import ACCESS_ACTIONS, CATEGORY_MODES, COUNTRY_MODES, GEO_DATABASES, GLOBAL_MODES, MATCH_TYPES, SITE_MODES
+from .ruleids import LIMITS
+from .util import norm_host, norm_ip
+
+HOST_RE = re.compile(r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+PATH_SAFE_RE = re.compile(r"^/[A-Za-z0-9_\-\./~%+=:@!,;()*]{0,500}$")
+TARGET_RE = re.compile(
+    r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
+    r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_FILENAME|"
+    r"REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?$"
+)
+RULE_RE = re.compile(r"^(\d{1,9}(-\d{1,9})?)$")
+TAG_RE = re.compile(r"^tag:[A-Za-z0-9_\-/\.]{1,100}$")
+COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9 _\-\.()/]{1,60}$")
+RESERVED_ID_RANGES = ((4100000, 4199999), (900000, 999999), (200000, 200099), (9000000, 9999999))
+CUSTOM_MAX = 256 * 1024
+# directives allowed in custom rules (everything else - Include, LoadModule, Apache directives, engine/log
+# settings - is rejected: custom rules can be set over the REST API and the MCP server)
+CUSTOM_DIRECTIVES = {
+    "SecRule",
+    "SecAction",
+    "SecMarker",
+    "SecRuleRemoveById",
+    "SecRuleRemoveByTag",
+    "SecRuleRemoveByMsg",
+    "SecRuleUpdateTargetById",
+    "SecRuleUpdateTargetByTag",
+    "SecRuleUpdateTargetByMsg",
+    "SecRuleUpdateActionById",
+}
+CUSTOM_FORBIDDEN_RE = re.compile(
+    r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b", re.I
+)
+
+
+def _yaml_bool_to_word(value: Any) -> Any:
+    """YAML 1.1 reads `off` / `on` as booleans: accept them as the words the user typed."""
+    if value is False:
+        return "off"
+    if value is True:
+        return "on"
+    return value
+
+
+def _mode(value: Any) -> Any:
+    """Normalise a mode word; `detect` (the ModSecurity term) is accepted as `monitor`."""
+    value = _yaml_bool_to_word(value)
+    if isinstance(value, str):
+        value = value.strip().lower()
+        if value == "detect":
+            return "monitor"
+    return value
+
+
+Mode = Annotated[Literal[GLOBAL_MODES], BeforeValidator(_mode)]  # type: ignore[valid-type]
+SiteMode = Annotated[Literal[SITE_MODES], BeforeValidator(_mode)]  # type: ignore[valid-type]
+Match = Literal[MATCH_TYPES]  # type: ignore[valid-type]
+Category = Annotated[Literal[CATEGORY_MODES], BeforeValidator(_mode)]  # type: ignore[valid-type]
+
+
+class Strict(BaseModel):
+    """Base for every config section: unknown keys are errors (typos never pass silently), assignments are
+    validated too."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+
+def check_host(value: str) -> str:
+    """Normalised host (lower-case, no port, no trailing dot); `*.example.com` allowed. Raises ValueError."""
+    host = norm_host(value)
+    if not HOST_RE.match(host) or len(host) > 253:
+        raise ValueError(f"invalid host {value!r} (expected e.g. app.example.com or *.example.com)")
+    return host
+
+
+def check_path(path: str, match: str) -> None:
+    """A URL path (prefix / exact) or a valid regular expression. Raises ValueError."""
+    if match == "regex":
+        if not path or len(path) > 300 or re.search(r"[\"\r\n]", path):
+            raise ValueError("invalid regular expression")
+        try:
+            re.compile(path)
+        except re.error as e:
+            raise ValueError(f"invalid regular expression: {e}") from e
+    elif not PATH_SAFE_RE.match(path or ""):
+        raise ValueError(f"invalid path {path!r}: must start with / and contain only URL-safe characters")
+
+
+def check_ip(value: str) -> str:
+    """Normalised IP / CIDR in the form @ipMatchFromFile accepts. Raises ValueError."""
+    normalised = norm_ip(str(value))
+    if not normalised:
+        raise ValueError(f"invalid IP address or CIDR {value!r}")
+    return normalised
+
+
+def check_rule_ref(value: str) -> str:
+    """A rule id (942100), an id range (942100-942999) or a tag (tag:attack-sqli). Raises ValueError."""
+    value = str(value).strip()
+    if not (RULE_RE.match(value) or TAG_RE.match(value)):
+        raise ValueError(
+            f"invalid rule {value!r} (expected an id like 942100, a range 942100-942999 or tag:attack-sqli)"
+        )
+    if "-" in value and not value.startswith("tag:"):
+        low, high = (int(x) for x in value.split("-"))
+        if low > high:
+            raise ValueError(f"invalid rule range {value!r}")
+    return value
+
+
+def logical_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Split like Apache's cfg_getline: a line continues only when it ends with a single backslash immediately before
+    the newline (`[^\\]\\\n`). Trailing whitespace or an escaped backslash end the line.
+
+    Yields (first line number, logical line)."""
+    buf, start = "", 0
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for no, line in enumerate(lines, 1):
+        line = line.removesuffix("\r")
+        if not buf:
+            start = no
+        if line.endswith("\\") and not line.endswith("\\\\"):
+            buf += line[:-1] + " "
+            continue
+        buf += line
+        yield start, buf
+        buf = ""
+    if buf:
+        yield start, buf
+
+
+BARE_WORD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)(?=\s|$)")
+PIPE_RE = re.compile(r"[\"']\s*\|")
+
+
+def check_custom_rules(body: str) -> str:
+    """Raise ValueError if custom rules contain anything other than plain, allowed ModSecurity rule directives.
+
+    Two independent checks: (1) every logical line, split exactly like Apache does, must start with an allowed
+    directive (case-sensitive); (2) defence in depth: no physical line may start with a section (`<...>`) or with
+    a bare word that is not an allowed directive (continuation lines start with a quote, an action or a variable
+    list). Piped targets (`"|cmd"`) and `exec:` are rejected anywhere.
+    """
+    if len(body) > CUSTOM_MAX:
+        raise ValueError("custom rules are too large (max 256 KB)")
+    forbidden = CUSTOM_FORBIDDEN_RE.search(body)
+    if forbidden:
+        raise ValueError(f"custom rules: {forbidden.group(0).strip()!r} is not allowed")
+    if PIPE_RE.search(body):
+        raise ValueError('custom rules: piped targets ("|command") are not allowed')
+    for no, line in enumerate(body.split("\n"), 1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        if text.startswith("<"):
+            raise ValueError(f"custom rules line {no}: Apache sections (<...>) are not allowed")
+        bare = BARE_WORD_RE.match(text)
+        if bare and bare.group(1) not in CUSTOM_DIRECTIVES:
+            raise ValueError(
+                f"custom rules line {no}: {bare.group(1)!r} is not allowed "
+                f"(allowed directives: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
+            )
+    for no, line in logical_lines(body):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        word = text.split(None, 1)[0]
+        if word not in CUSTOM_DIRECTIVES:
+            raise ValueError(
+                f"custom rules line {no}: directive {word!r} is not allowed "
+                f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
+            )
+        for found in re.finditer(r"\bid\s*:\s*'?(\d+)", text):
+            rule_id = int(found.group(1))
+            for low, high in RESERVED_ID_RANGES:
+                if low <= rule_id <= high:
+                    raise ValueError(
+                        f"custom rules line {no}: rule id {rule_id} is reserved (4100000-4199999 OpenWAF, "
+                        "900000-999999 CRS, 200000-200099 engine, 9000000-9999999 CRS plugins); "
+                        "use 1-99999 or 1000000-3999999"
+                    )
+    return body
+
+
+def _limit(name: str, items: Sized, limit: int) -> None:
+    if len(items) > limit:
+        raise ValueError(f"{name}: at most {limit} entries (rule id block size), got {len(items)}")
+
+
+def _ip_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("expected a list of IP addresses / CIDRs")
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict):  # also accept {ip: ..., note: ...}
+            item = item.get("ip", "")
+        normalised = check_ip(item)
+        if normalised not in out:
+            out.append(normalised)
+    return out
+
+
+IPList = Annotated[list[str], BeforeValidator(_ip_list)]
+
+
+class SiteConfig(Strict):
+    mode: SiteMode = "inherit"
+    paranoia: int = Field(0, ge=0, le=4, description="0 = inherit")
+    inbound_threshold: int = Field(0, ge=0, le=10000, description="0 = inherit")
+    aliases: list[str] = Field(default_factory=list, description="more hosts of the same site")
+
+    @field_validator("aliases")
+    @classmethod
+    def _aliases(cls, value: Any) -> Any:
+        return [check_host(x) for x in value]
+
+
+class AccessRule(Strict):
+    name: str = "Access rule"
+    enabled: bool = True
+    site: str = ""
+    path: str = ""
+    match: Match = "prefix"
+    action: Literal[ACCESS_ACTIONS] = "block"  # type: ignore[valid-type]
+    ips: IPList = Field(default_factory=list)
+    status: int = Field(403, ge=400, le=599)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: Any) -> Any:
+        if not NAME_RE.match(value):
+            raise ValueError("name: 1-60 letters, digits, spaces and _-.()/")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> Any:
+        if self.site:
+            self.__dict__["site"] = check_host(self.site)
+        if self.path:
+            check_path(self.path, self.match)
+        if not self.ips:
+            raise ValueError("an access rule needs at least one IP / CIDR")
+        return self
+
+
+class UrlAllow(Strict):
+    path: str
+    match: Match = "prefix"
+    site: str = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> Any:
+        check_path(self.path, self.match)
+        if self.site:
+            self.__dict__["site"] = check_host(self.site)
+        return self
+
+
+class Exclusion(Strict):
+    rules: list[str]
+    target: str = ""
+    site: str = ""
+    path: str = ""
+    match: Match = "prefix"
+    comment: str = ""
+
+    @field_validator("rules", mode="before")
+    @classmethod
+    def _rules(cls, value: Any) -> Any:
+        if isinstance(value, (str, int)):
+            value = [x for x in re.split(r"[\s,]+", str(value)) if x]
+        if not value:
+            raise ValueError("at least one rule id, range or tag:... is required")
+        return [check_rule_ref(x) for x in value]
+
+    @field_validator("target")
+    @classmethod
+    def _target(cls, value: Any) -> Any:
+        if value and not TARGET_RE.match(value):
+            raise ValueError(f"invalid target {value!r} (examples: ARGS:comment, REQUEST_COOKIES:session, ARGS_NAMES)")
+        return value
+
+    @field_validator("comment")
+    @classmethod
+    def _comment(cls, value: Any) -> Any:
+        if re.search(r"[\r\n]", value) or len(value) > 200:
+            raise ValueError("comment: one line, max 200 characters")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> Any:
+        if self.site:
+            self.__dict__["site"] = check_host(self.site)
+        if self.path:
+            check_path(self.path, self.match)
+        return self
+
+
+def _codes(value: Any) -> list[str]:
+    out: list[str] = []
+    for item in value or []:
+        code = str(item).strip().upper()
+        if not COUNTRY_RE.match(code):
+            raise ValueError(f"invalid country code {code!r} (two letters, e.g. GB)")
+        if code not in out:
+            out.append(code)
+    return out
+
+
+Codes = Annotated[list[str], BeforeValidator(_codes)]
+CountryMode = Annotated[Literal[COUNTRY_MODES], BeforeValidator(_yaml_bool_to_word)]  # type: ignore[valid-type]
+
+
+class CountrySite(Strict):
+    setting: Literal["default", "changes", "own", "off"] = "default"
+    add: Codes = Field(default_factory=list)
+    remove: Codes = Field(default_factory=list)
+    base_mode: Literal["block", "allow"] = "block"
+    own_mode: Literal["block", "allow"] = "block"
+    own_list: Codes = Field(default_factory=list)
+
+
+class Countries(Strict):
+    mode: CountryMode = "off"
+    list: Codes = Field(default_factory=builtins.list)
+    exempt_paths: builtins.list[str] = Field(default_factory=lambda: ["/.well-known/"])
+    database: Literal[GEO_DATABASES] = "user"  # type: ignore[valid-type]
+    sites: dict[str, CountrySite] = Field(default_factory=dict)
+
+    @field_validator("exempt_paths")
+    @classmethod
+    def _paths(cls, value: Any) -> Any:
+        _limit("exempt_paths", value, LIMITS["country_exempt_paths"])
+        for p in value:
+            check_path(p, "prefix")
+        return value
+
+    @field_validator("sites")
+    @classmethod
+    def _sites(cls, value: Any) -> Any:
+        _limit("countries.sites", value, LIMITS["country_sites"])
+        return {check_host(k): s for k, s in value.items()}
+
+
+class Anon(Strict):
+    tor: Category = "off"
+    vpn: Category = "off"
+    datacenter: Category = "off"
+    allow_crawlers: bool = True
+    allow_relay: bool = True
+    paths: list[str] = Field(default_factory=list, description="only these path prefixes (empty = all)")
+    exempt_sites: list[str] = Field(default_factory=list)
+    status: int = Field(403, ge=400, le=599)
+
+    @field_validator("paths")
+    @classmethod
+    def _paths(cls, value: Any) -> Any:
+        for p in value:
+            check_path(p, "prefix")
+        return value
+
+    @field_validator("exempt_sites")
+    @classmethod
+    def _sites(cls, value: Any) -> Any:
+        return [check_host(x) for x in value]
+
+
+class Logs(Strict):
+    days: int = Field(30, ge=1, le=3650)
+    max_mb: int = Field(1024, ge=10, le=1024 * 1024)
+    low_score: bool = False
+
+
+class Config(Strict):
+    mode: Mode = "block"
+    paranoia: int = Field(1, ge=1, le=4)
+    inbound_threshold: int = Field(5, ge=1, le=10000)
+    deny_status: int = Field(403, ge=400, le=599)
+    block_direct_ip: bool = True
+    ip_allow: IPList = Field(default_factory=list)
+    ip_block: IPList = Field(default_factory=list)
+    access_rules: list[AccessRule] = Field(default_factory=list)
+    url_allow: list[UrlAllow] = Field(default_factory=list)
+    countries: Countries = Field(default_factory=Countries)
+    anon: Anon = Field(default_factory=Anon)
+    exclusions: list[Exclusion] = Field(default_factory=list)
+    custom_rules: str = ""
+    sites: dict[str, SiteConfig] = Field(default_factory=dict)
+    logs: Logs = Field(default_factory=Logs)
+
+    @field_validator("sites", mode="before")
+    @classmethod
+    def _sites(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("sites: expected a mapping host -> settings")
+        return {check_host(k): (s if s is not None else {}) for k, s in value.items()}
+
+    @field_validator("custom_rules", mode="before")
+    @classmethod
+    def _custom(cls, value: Any) -> Any:
+        return check_custom_rules(value or "")
+
+    @model_validator(mode="after")
+    def _cross(self) -> Config:
+        for key in ("access_rules", "url_allow", "exclusions", "sites"):
+            _limit(key, getattr(self, key), LIMITS[key])
+        hosts: set[str] = set()
+        for name, site in self.sites.items():
+            for host in [name, *site.aliases]:
+                if host in hosts:
+                    raise ValueError(f"host {host} belongs to more than one site")
+                hosts.add(host)
+        if self.countries.mode != "off" and not self.countries.list:
+            raise ValueError("countries: mode is block/allow but the country list is empty")
+        return self
+
+
+class ConfigError(Exception):
+    """Invalid configuration; str() is a readable multi-line message."""
+
+    def __init__(self, errors: list[str]):
+        self.errors = errors
+        super().__init__("\n".join(errors))
+
+
+def _format(error: ValidationError) -> list[str]:
+    out = []
+    for err in error.errors():
+        loc = ".".join(str(x) for x in err["loc"] if not str(x).startswith("function-"))
+        msg = err["msg"].removeprefix("Value error, ")
+        out.append(f"{loc}: {msg}" if loc else msg)
+    return out
+
+
+def parse(data: Any) -> Config:
+    """Validate parsed YAML / JSON data. Raises ConfigError with one readable line per problem."""
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError(["the config file must contain a mapping (key: value)"])
+    try:
+        return Config.model_validate(data)
+    except ValidationError as error:
+        raise ConfigError(_format(error)) from None
+
+
+def loads(text: str) -> Config:
+    """Parse and validate YAML text. Raises ConfigError."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise ConfigError([f"YAML syntax error: {error}"]) from None
+    return parse(data)
+
+
+def load(path: str) -> Config:
+    """Load and validate; a missing file means all defaults."""
+    if not os.path.exists(path):
+        return Config()
+    with open(path, encoding="utf-8") as f:
+        return loads(f.read())
+
+
+def to_dict(cfg: Config) -> dict[str, Any]:
+    """Plain JSON-compatible dict (for display, the API and saving)."""
+    return cfg.model_dump(mode="json")
+
+
+def dumps(cfg: Config) -> str:
+    """YAML text of the config with all defaults filled in."""
+    head = "# OpenWAF for Traefik configuration. Docs: https://github.com/zeeemughal/openwaf-traefik\n"
+    return head + yaml.safe_dump(to_dict(cfg), sort_keys=False, allow_unicode=True, default_flow_style=False)
+
+
+def save(cfg: Config, path: str) -> None:
+    """Write atomically (temp file + rename) with mode 0600."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(dumps(cfg))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)

@@ -1,0 +1,563 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Audit log collector and log queries.
+
+Reads the engine's ModSecurity JSON audit log (one JSON object per line) incrementally and stores one row per
+transaction in SQLite. Rotation-safe (inode / size change -> start from 0), truncates the log in place once it is
+fully read and big, keeps the database under a size cap and deletes events older than `logs.days`.
+
+Labels (events.action):
+  blocked    stopped by the engine (intercepted)
+  monitored  over the anomaly threshold or an OpenWAF rule matched, but let through (monitor mode)
+  logged     rules matched below the threshold (stored only with logs.low_score)
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import re
+import sqlite3
+import time
+import zlib
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from datetime import datetime
+from typing import Any, TypedDict
+
+from . import sites
+from .choices import MAX_LOG_LIMIT, STORED_ACTIONS
+from .config import Config
+from .util import norm_host
+
+log = logging.getLogger(__name__)
+
+ROTATE_BYTES = 20 * 1024 * 1024  # truncate the audit log in place once fully read and this big
+READ_CHUNK = 1024 * 1024
+COMMIT_EVERY = 500  # rows per transaction while collecting
+MAX_BODY = 64 * 1024  # request body kept per event
+MAX_URI, MAX_MSG, MAX_UA = 2000, 300, 500
+SIZE_CHECK_EVERY = 600  # seconds between database size checks
+CLEANUP_EVERY = 3600  # seconds between deleting events older than logs.days
+SIZE_TARGET = 0.9  # shrink to 90% of logs.max_mb
+SQLITE_TIMEOUT = 30
+ZLIB_LEVEL = 6
+SEVERITY_POINTS = {"CRITICAL": 5, "ERROR": 4, "WARNING": 3, "NOTICE": 2}
+SEVERITY_NUM = {
+    "0": "EMERGENCY", "1": "ALERT", "2": "CRITICAL", "3": "ERROR",
+    "4": "WARNING", "5": "NOTICE", "6": "INFO", "7": "DEBUG",
+}  # fmt: skip
+SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
+
+CATEGORY_TAGS = [
+    ("openwaf/ip-block", "IP block list"),
+    ("openwaf/country", "Country block"),
+    ("openwaf/direct-ip", "Direct IP access"),
+    ("openwaf/anon-tor", "Tor"),
+    ("openwaf/anon-vpn", "VPN"),
+    ("openwaf/anon-datacenter", "Datacenter"),
+    ("openwaf/access", "Access rule"),
+    ("attack-sqli", "SQL injection"),
+    ("attack-xss", "XSS"),
+    ("attack-rce", "Remote code execution"),
+    ("attack-lfi", "Local file inclusion"),
+    ("attack-rfi", "Remote file inclusion"),
+    ("attack-injection-php", "PHP injection"),
+    ("language-php", "PHP injection"),
+    ("attack-injection-java", "Java attack"),
+    ("language-java", "Java attack"),
+    ("attack-fixation", "Session fixation"),
+    ("attack-ssrf", "SSRF"),
+    ("attack-injection-generic", "Generic injection"),
+    ("attack-generic", "Generic injection"),
+    ("attack-multipart-header", "Protocol attack"),
+    ("attack-protocol", "Protocol attack"),
+    ("attack-reputation-scanner", "Scanner"),
+    ("attack-disclosure", "Data leakage"),
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT UNIQUE,
+  ts INTEGER,
+  site TEXT, ip TEXT, country TEXT, method TEXT, uri TEXT, status INTEGER,
+  action TEXT, category TEXT, rule_id TEXT, rule_msg TEXT, rule_ids TEXT,
+  score INTEGER, ua TEXT, detail BLOB);
+CREATE INDEX IF NOT EXISTS ev_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS ev_ip ON events(ip, ts);
+CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
+CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
+"""
+
+MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
+TARGET_RE = re.compile(
+    r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
+    r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
+    r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)"
+)
+
+
+class Message(TypedDict):
+    id: str
+    msg: str
+    data: str
+    severity: str
+    tags: list[str]
+    file: str
+    match: str
+    pl: str
+
+
+class Event(TypedDict):
+    id: int
+    time: str
+    ts: int
+    site: str
+    ip: str
+    country: str
+    method: str
+    uri: str
+    status: int
+    action: str
+    category: str
+    rule_id: str
+    rule_msg: str
+    score: int
+    ua: str
+    unique_id: str
+
+
+class EventDetail(Event, total=False):
+    rule_ids: str
+    request: dict[str, Any]
+    messages: list[Message]
+    targets: list[str]
+
+
+def open_db(path: str) -> sqlite3.Connection:
+    """Open (and create) the events database. Close it (contextlib.closing / db())."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fresh = not os.path.exists(path)
+    conn = sqlite3.connect(path, timeout=SQLITE_TIMEOUT)
+    if fresh:
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")  # must be set before the first table exists
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+@contextmanager
+def db(path: str) -> Iterator[sqlite3.Connection]:
+    with closing(open_db(path)) as conn:
+        yield conn
+
+
+def enforce_size(conn: sqlite3.Connection, max_bytes: int) -> int:
+    """Delete the oldest events until the database fits in max_bytes (SIZE_TARGET). Returns rows deleted."""
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+    used = (pages - free) * page_size
+    if max_bytes <= 0 or used <= max_bytes:
+        return 0
+    rows = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    if not rows:
+        return 0
+    keep = int(rows * (max_bytes * SIZE_TARGET) / used)
+    drop = max(rows - keep, 1)
+    conn.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY ts, id LIMIT ?)", (drop,))
+    conn.commit()
+    conn.execute("PRAGMA incremental_vacuum").fetchall()
+    log.info("log database over %d bytes: deleted the %d oldest events", max_bytes, drop)
+    return int(drop)
+
+
+def parse_messages(messages: Any) -> list[Message]:
+    """ModSecurity message strings -> fields (id, msg, data, severity, tags, ...)."""
+    out: list[Message] = []
+    for message in messages or []:
+        if not isinstance(message, str):
+            continue
+        fields: dict[str, str] = {}
+        tags = []
+        for key, value in MSG_FIELD_RE.findall(message):
+            value = value.replace('\\"', '"')
+            if key == "tag":
+                tags.append(value)
+            elif key not in fields:
+                fields[key] = value
+        first = message.find(" [")
+        prefix = message[:first] if first > 0 else message
+        severity = fields.get("severity", "")
+        out.append(
+            {
+                "id": fields.get("id", ""),
+                "msg": fields.get("msg", prefix[:200]),
+                "data": fields.get("data", ""),
+                "severity": SEVERITY_NUM.get(severity, severity),
+                "tags": tags,
+                "file": os.path.basename(fields.get("file", "")),
+                "match": prefix[:500],
+                "pl": next((t.split("/")[-1] for t in tags if t.startswith("paranoia-level/")), ""),
+            }
+        )
+    return out
+
+
+def suggest_targets(entry: dict[str, Any]) -> list[str]:
+    """Candidate exclusion targets (e.g. ARGS:comment) found in the matched rule messages."""
+    found: list[str] = []
+    for message in (entry.get("audit_data", {}) or {}).get("messages", []) or []:
+        if not isinstance(message, str):
+            continue
+        for target in TARGET_RE.findall(message):
+            if target not in found:
+                found.append(target)
+    return found[:10]
+
+
+def categorize(messages: list[Message]) -> str:
+    tags = [t for m in messages for t in m["tags"]]
+    for tag, name in CATEGORY_TAGS:
+        if tag in tags:
+            return name
+    for message in messages:
+        if message["id"].startswith("92"):
+            return "Protocol violation"
+        if message["id"].startswith("913"):
+            return "Scanner"
+    return "Other"
+
+
+def header(headers: Any, name: str) -> str:
+    for key, value in (headers or {}).items():
+        if key.lower() == name:
+            return value if isinstance(value, str) else str(value)
+    return ""
+
+
+def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int]:
+    """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score)."""
+    audit_data = entry.get("audit_data", {}) or {}
+    messages = parse_messages(audit_data.get("messages", []))
+    action = audit_data.get("action", {}) or {}
+    intercepted = bool(action.get("intercepted"))
+    real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
+    own_hit = any(m["id"].startswith("41") for m in real)
+    score = 0
+    for message in real:
+        try:
+            rule_id = int(message["id"])
+        except ValueError:
+            continue
+        if 911000 <= rule_id < 949000:
+            score += SEVERITY_POINTS.get(message["severity"].upper(), 0)
+    host = norm_host(header((entry.get("request") or {}).get("headers"), "host"))
+    if intercepted:
+        label = "blocked"
+    elif score >= sites.host_threshold(modes, host) or own_hit:
+        label = "monitored"
+    else:
+        label = "logged"
+    pool = real
+    top: Message | dict[str, Any]
+    if intercepted and not real:
+        top = {"id": "", "msg": (action.get("message") or "")[:200], "tags": []}
+        for message in messages:
+            if message["id"] in ("949110", "959100"):
+                top = message
+    else:
+        # describe a blocked request by the rule that blocked it: an OpenWAF rule (41xxxxx) or, for the CRS anomaly
+        # block, the strongest CRS rule
+        blocker = next((m["id"] for m in messages if m["match"].startswith("Access denied")), "")
+        if intercepted and blocker.startswith("41"):
+            pool = [m for m in real if m["id"] == blocker] or real
+        elif intercepted and blocker in ("949110", "959100"):
+            pool = [m for m in real if not m["id"].startswith("41")] or real
+
+        def rank(message: Message) -> tuple[int, int]:
+            return (SEVERITY_POINTS.get(message["severity"].upper(), 0), 1 if message["id"].startswith("41") else 0)
+
+        top = max(pool, key=rank) if pool else (messages[0] if messages else {"id": "", "msg": "", "tags": []})
+    category = categorize([top]) if top.get("tags") else ""  # type: ignore[list-item]
+    if not category or category == "Other":
+        category = categorize(pool or messages)
+    ids: list[str] = []
+    for message in real:
+        if message["id"] not in ids:
+            ids.append(message["id"])
+    return label, category, str(top.get("id", "")), str(top.get("msg", "")), ",".join(ids), score
+
+
+def parse_time(value: str) -> int:
+    for fmt in ("%d/%b/%Y:%H:%M:%S.%f %z", "%d/%b/%Y:%H:%M:%S %z"):
+        try:
+            return int(datetime.strptime(value, fmt).timestamp())
+        except (TypeError, ValueError):
+            pass
+    return int(time.time())
+
+
+def store(
+    conn: sqlite3.Connection,
+    entry: dict[str, Any],
+    modes: sites.SiteModes,
+    geo_lookup: Callable[[str], str],
+    low_score: bool = False,
+) -> bool:
+    """Store one audit log entry. Returns True if a new row was written."""
+    transaction = entry.get("transaction", {}) or {}
+    request = entry.get("request", {}) or {}
+    response = entry.get("response", {}) or {}
+    uid = transaction.get("transaction_id") or transaction.get("id") or ""
+    label, category, rule_id, rule_msg, rule_ids, score = classify(entry, modes)
+    if label == "logged" and not low_score:
+        return False
+    line = request.get("request_line", "") or ""
+    parts = line.split(" ")
+    method = parts[0] if parts else ""
+    uri = parts[1] if len(parts) > 1 else ""
+    host = norm_host(header(request.get("headers"), "host"))
+    ip = transaction.get("remote_address", "")
+    body = request.get("body")
+    if isinstance(body, list):
+        body = "\n".join(x if isinstance(x, str) else json.dumps(x) for x in body)
+    if isinstance(body, str) and len(body) > MAX_BODY:
+        body = body[:MAX_BODY] + "\n... [truncated]"
+    detail = {
+        "transaction": transaction,
+        "request": {"request_line": line, "headers": request.get("headers", {}), "body": body or ""},
+        "response": {"status": response.get("status"), "headers": response.get("headers", {})},
+        "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"},
+    }
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO events(uid, ts, site, ip, country, method, uri, status, action, category, rule_id, "
+            "rule_msg, rule_ids, score, ua, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                uid or None,
+                parse_time(transaction.get("time", "")),
+                host,
+                ip,
+                geo_lookup(ip),
+                method,
+                uri[:MAX_URI],
+                int(response.get("status") or 0),
+                label,
+                category,
+                rule_id,
+                rule_msg[:MAX_MSG],
+                rule_ids,
+                score,
+                header(request.get("headers"), "user-agent")[:MAX_UA],
+                zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), ZLIB_LEVEL),
+            ),
+        )
+    except sqlite3.Error as error:
+        log.warning("could not store event %s: %s", uid, error)
+        return False
+    return cursor.rowcount > 0
+
+
+class CollectorStatus(TypedDict, total=False):
+    last_run: int
+    events: int
+    blocked_24h: int
+
+
+class Collector:
+    """Incremental audit log -> SQLite. State (offset, inode) in <state_dir>/collector.json."""
+
+    def __init__(
+        self, audit_log: str, db_path: str, state_dir: str, geo_lookup: Callable[[str], str] | None = None
+    ) -> None:
+        self.audit_log = audit_log
+        self.db_path = db_path
+        self.state_file = os.path.join(state_dir, "collector.json")
+        self.lock_file = os.path.join(state_dir, "collector.lock")
+        self.geo_lookup: Callable[[str], str] = geo_lookup or (lambda ip: "")
+
+    def _state(self) -> dict[str, Any]:
+        try:
+            with open(self.state_file) as f:
+                state: dict[str, Any] = json.load(f)
+                return state
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, state: dict[str, Any]) -> None:
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, self.state_file)
+
+    def run(self, cfg: Config) -> int:
+        """Collect new audit log entries (one collector at a time). Returns the number of stored events."""
+        os.makedirs(os.path.dirname(self.lock_file), exist_ok=True)
+        with open(self.lock_file, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                return self._run(cfg)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _run(self, cfg: Config) -> int:
+        state = self._state()
+        stored = 0
+        if os.path.exists(self.audit_log):
+            stat = os.stat(self.audit_log)
+            offset = state.get("offset", 0)
+            if state.get("inode") != stat.st_ino or stat.st_size < offset:
+                offset = 0  # rotated or truncated
+            if stat.st_size > offset:
+                stored, offset = self._read(offset, sites.site_modes(cfg), cfg.logs.low_score)
+            state.update({"inode": stat.st_ino, "offset": offset})
+            try:  # rotate: once everything is read and the file is big, truncate it in place
+                size = os.stat(self.audit_log).st_size
+                if size >= ROTATE_BYTES and size == offset:
+                    os.truncate(self.audit_log, 0)
+                    state["offset"] = 0
+            except OSError as error:
+                log.warning("could not truncate %s: %s", self.audit_log, error)
+        state["last_run"] = int(time.time())
+        self._maintenance(state, cfg)
+        self._save(state)
+        if stored:
+            log.debug("stored %d events", stored)
+        return stored
+
+    def _read(self, offset: int, modes: sites.SiteModes, low_score: bool) -> tuple[int, int]:
+        stored = 0
+        decoder = json.JSONDecoder()
+        with db(self.db_path) as conn, open(self.audit_log, "rb") as f:
+            f.seek(offset)
+            buf = b""
+            while chunk := f.read(READ_CHUNK):
+                lines = (buf + chunk).split(b"\n")
+                buf = lines.pop()  # incomplete last line: read again with the next chunk / next run
+                for raw in lines:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry, _ = decoder.raw_decode(line.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict) and store(conn, entry, modes, self.geo_lookup, low_score):
+                        stored += 1
+                        if stored % COMMIT_EVERY == 0:
+                            conn.commit()
+            offset = f.tell() - len(buf)
+            conn.commit()
+        return stored, offset
+
+    def _maintenance(self, state: dict[str, Any], cfg: Config) -> None:
+        now = int(time.time())
+        if now - state.get("last_size_check", 0) >= SIZE_CHECK_EVERY:
+            with db(self.db_path) as conn:
+                enforce_size(conn, cfg.logs.max_mb * 1024 * 1024)
+            state["last_size_check"] = now
+        if now - state.get("last_cleanup", 0) >= CLEANUP_EVERY:
+            with db(self.db_path) as conn:
+                conn.execute("DELETE FROM events WHERE ts < ?", (now - cfg.logs.days * 86400,))
+                conn.commit()
+                conn.execute("PRAGMA incremental_vacuum").fetchall()
+            state["last_cleanup"] = now
+
+    def status(self) -> CollectorStatus:
+        out: CollectorStatus = {"last_run": self._state().get("last_run", 0), "events": 0}
+        if os.path.exists(self.db_path):
+            with db(self.db_path) as conn:
+                out["events"] = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+                out["blocked_24h"] = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE action='blocked' AND ts>=?", (int(time.time()) - 86400,)
+                ).fetchone()[0]
+        return out
+
+
+# ---------------------------------------------------------------- queries
+COLS = "id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua, uid"
+
+
+def _row(row: tuple[Any, ...]) -> Event:
+    return {
+        "id": row[0],
+        "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(row[1])),
+        "ts": row[1],
+        "site": row[2],
+        "ip": row[3],
+        "country": row[4] or "",
+        "method": row[5],
+        "uri": row[6],
+        "status": row[7],
+        "action": row[8],
+        "category": row[9],
+        "rule_id": row[10],
+        "rule_msg": row[11],
+        "score": row[12],
+        "ua": row[13],
+        "unique_id": row[14] or "",
+    }
+
+
+def query(
+    db_path: str,
+    site: str = "",
+    ip: str = "",
+    action: str = "attacks",
+    rule_id: str = "",
+    since: int = 0,
+    limit: int = 50,
+) -> list[Event]:
+    """Recent events, newest first. action: attacks (blocked + monitored) | blocked | monitored | logged | all."""
+    where: list[str] = ["ts>=?"]
+    params: list[Any] = [int(since)]
+    if action == "attacks":
+        where.append("action IN ('blocked','monitored')")
+    elif action in STORED_ACTIONS:
+        where.append("action=?")
+        params.append(action)
+    if site:
+        where.append("site=?")
+        params.append(norm_host(site))
+    if ip:
+        where.append("ip=?")
+        params.append(ip.strip())
+    if rule_id:
+        where.append("(',' || rule_ids || ',') LIKE ?")
+        params.append("%," + rule_id.strip() + ",%")
+    with db(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT {COLS} FROM events WHERE {' AND '.join(where)} ORDER BY ts DESC, id DESC LIMIT ?",
+            [*params, max(1, min(int(limit), MAX_LOG_LIMIT))],
+        ).fetchall()
+    return [_row(r) for r in rows]
+
+
+def detail(db_path: str, unique_id: str = "", event_id: int | None = None) -> EventDetail | None:
+    """One event with the request, parsed rule messages and candidate exclusion targets."""
+    with db(db_path) as conn:
+        if event_id is not None:
+            row = conn.execute(f"SELECT {COLS}, rule_ids, detail FROM events WHERE id=?", (int(event_id),)).fetchone()
+        else:
+            row = conn.execute(f"SELECT {COLS}, rule_ids, detail FROM events WHERE uid=?", (unique_id,)).fetchone()
+    if not row:
+        return None
+    out: EventDetail = {**_row(row)}
+    try:
+        stored = json.loads(zlib.decompress(row[16]).decode("utf-8", "replace"))
+    except (zlib.error, ValueError, TypeError):
+        stored = {}
+    audit_data = stored.get("audit_data", {}) or {}
+    out.update(
+        {
+            "rule_ids": row[15],
+            "request": stored.get("request", {}),
+            "messages": parse_messages(audit_data.get("messages", []) or []),
+            "targets": suggest_targets(stored),
+        }
+    )
+    return out

@@ -1,0 +1,29 @@
+mode: block
+paranoia: 1
+ip_allow: [198.51.100.0/24]
+ip_block: [203.0.113.9, 2001:db8::/32]
+access_rules:
+  - {name: Admin only office, site: app.example.com, path: /admin/, action: only, ips: [192.0.2.0/24]}
+  - {name: Bad net, action: block, ips: [203.0.113.0/24]}
+url_allow:
+  - {path: /healthz, match: exact}
+  - {path: /static/, site: app.example.com}
+countries:
+  mode: off
+  list: [GB, PK]
+  sites:
+    shop.example.com: {setting: own, own_mode: block, own_list: [RU]}
+anon: {tor: block, vpn: monitor, exempt_sites: [app.example.com], paths: [/login]}
+exclusions:
+  - {rules: [942100, 941100-941999], target: "ARGS:comment", site: app.example.com, path: /t.php, match: exact}
+  - {rules: "tag:attack-sqli", site: second.example.com}
+  - {rules: [920350]}
+  - {rules: [tag:attack-xss], target: "REQUEST_COOKIES:pref"}
+custom_rules: |
+  SecRule REQUEST_HEADERS:X-Test "@streq block" "id:10001,phase:1,deny,status:403,log,msg:'custom'"
+sites:
+  app.example.com: {mode: block, paranoia: 2, aliases: [www.app.example.com]}
+  second.example.com: {mode: monitor}
+  off.example.com: {mode: off}
+  "*.wild.example.com": {inbound_threshold: 10}
+deny_status: 406
