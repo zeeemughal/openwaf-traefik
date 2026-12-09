@@ -124,6 +124,9 @@ out=$(printf '%s\n' 'SecRule REQUEST_HEADERS:X-T "@streq x" "id:10002,phase:1,de
 wait_status reloaded; ok "engine reloaded the restored rules" $?
 [ "$(rules_md5)" = "$before" ]; ok "previous rule files restored byte-identical" $?
 [ "$($DC exec -T backend cat /data/openwaf.yml | python3 -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())")" = "$yml_before" ]; ok "openwaf.yml restored" $?
+out=$(printf '# harmless comment \\   \nSecAuditLog "|/bin/touch /tmp/pwned"\n' | $DC exec -T backend openwaf custom-rules set - 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "not allowed"; ok "A1: directive smuggled after a comment continuation is rejected" $?
+$DC exec -T waf test ! -e /tmp/pwned; ok "A1: no command executed in the engine" $?
 c "sites keep working after rollback"   200 "$U/"
 c "attacks still blocked after rollback" 403 "$SQLI"
 $DC exec -T backend sh -c 'mkdir -p /data/lists/geo/cc && echo 192.0.2.0/25 > /data/lists/geo/cc/XA.txt && echo 192.0.2.128/25 > /data/lists/geo/cc/XB.txt && for l in tor vpn datacenter crawlers relay; do echo 198.51.100.0/24 > /data/lists/$l.txt; done; cat > /data/openwaf.yml' < kitchen-sink.yml

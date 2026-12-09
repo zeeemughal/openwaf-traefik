@@ -105,13 +105,18 @@ def check_rule_ref(v: str) -> str:
 
 
 def logical_lines(text: str):
-    """Join backslash-continued lines: yields (first line number, logical line)."""
+    """Split like Apache's cfg_getline: a line continues only when it ends with a single backslash immediately before
+    the newline (`[^\\]\\\n`). Trailing whitespace or an escaped backslash end the line. Yields (first line no, line)."""
     buf, start = "", 0
-    for no, line in enumerate(text.splitlines(), 1):
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for no, line in enumerate(lines, 1):
+        line = line.removesuffix("\r")
         if not buf:
             start = no
-        if line.rstrip().endswith("\\"):
-            buf += line.rstrip()[:-1] + " "
+        if line.endswith("\\") and not line.endswith("\\\\"):
+            buf += line[:-1] + " "
             continue
         buf += line
         yield start, buf
@@ -120,10 +125,35 @@ def logical_lines(text: str):
         yield start, buf
 
 
+BARE_WORD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)(?=\s|$)")
+PIPE_RE = re.compile(r"[\"']\s*\|")
+
+
 def check_custom_rules(body: str) -> str:
-    """Raise ValueError if custom rules contain anything other than plain ModSecurity rules."""
+    """Raise ValueError if custom rules contain anything other than plain, allowed ModSecurity rule directives.
+
+    Two independent checks: (1) every logical line, split exactly like Apache does, must start with an allowed
+    directive (case-sensitive); (2) defence in depth: no physical line may start with a section (`<...>`) or with
+    a bare word that is not an allowed directive (continuation lines start with a quote, an action or a variable
+    list). Piped targets (`"|cmd"`) and `exec:` are rejected anywhere.
+    """
     if len(body) > CUSTOM_MAX:
         raise ValueError("custom rules are too large (max 256 KB)")
+    m = CUSTOM_FORBIDDEN_RE.search(body)
+    if m:
+        raise ValueError(f"custom rules: {m.group(0).strip()!r} is not allowed")
+    if PIPE_RE.search(body):
+        raise ValueError("custom rules: piped targets (\"|command\") are not allowed")
+    for no, line in enumerate(body.split("\n"), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("<"):
+            raise ValueError(f"custom rules line {no}: Apache sections (<...>) are not allowed")
+        w = BARE_WORD_RE.match(s)
+        if w and w.group(1) not in CUSTOM_DIRECTIVES:
+            raise ValueError(f"custom rules line {no}: {w.group(1)!r} is not allowed "
+                             f"(allowed directives: {', '.join(sorted(CUSTOM_DIRECTIVES))})")
     for no, line in logical_lines(body):
         s = line.strip()
         if not s or s.startswith("#"):
@@ -132,9 +162,6 @@ def check_custom_rules(body: str) -> str:
         if word not in CUSTOM_DIRECTIVES:
             raise ValueError(f"custom rules line {no}: directive {word!r} is not allowed "
                              f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})")
-        m = CUSTOM_FORBIDDEN_RE.search(s)
-        if m:
-            raise ValueError(f"custom rules line {no}: {m.group(0).strip()!r} is not allowed")
         for m in re.finditer(r"\bid\s*:\s*'?(\d+)", s):
             i = int(m.group(1))
             for lo, hi in RESERVED_ID_RANGES:
