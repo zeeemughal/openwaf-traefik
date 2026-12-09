@@ -53,11 +53,14 @@ def watcher_checksum(rules_dir, engine_dir):
     for root, _dirs, names in os.walk(rules_dir):
         for n in names:
             full = os.path.join(root, n)
-            if not os.path.isfile(full):
-                continue
             rel = os.path.relpath(full, rules_dir)
-            with open(full, "rb") as f:
-                digest = hashlib.md5(f.read()).hexdigest()
+            try:
+                if not os.path.isfile(full):
+                    continue
+                with open(full, "rb") as f:
+                    digest = hashlib.md5(f.read()).hexdigest()
+            except OSError:            # vanished meanwhile (a temp file being renamed), like `find ... 2>/dev/null`
+                continue
             lines.append(f"{digest}  {engine_dir.rstrip('/')}/{rel}\n")
     lines.sort(key=lambda s: s.encode())          # sort in the C locale (the image sets no locale)
     return hashlib.md5("".join(lines).encode()).hexdigest()

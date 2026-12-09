@@ -69,9 +69,12 @@ class FakeWatcher:
             bad = ""
             for root, _d, names in os.walk(self.s.rules_dir):
                 for n in names:
-                    with open(os.path.join(root, n), errors="replace") as f:
-                        if "nonsense_action" in f.read():
-                            bad = f"AH00526: Syntax error in {n}: Unknown action: nonsense_action"
+                    try:
+                        with open(os.path.join(root, n), errors="replace") as f:
+                            if "nonsense_action" in f.read():
+                                bad = f"AH00526: Syntax error in {n}: Unknown action: nonsense_action"
+                    except OSError:
+                        continue
             self.report("invalid" if bad else "reloaded", now, bad or "config test ok")
 
 
