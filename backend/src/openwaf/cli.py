@@ -240,11 +240,11 @@ def cmd_logs(service: Service, args: argparse.Namespace) -> int:
         if not events and not args.json:
             print("no events", file=sys.stderr)
         return 0
-    last = max([e["id"] for e in events] or [0])
+    last = max([event["id"] for event in events] or [0])
     try:
         while True:
             time.sleep(TAIL_INTERVAL)
-            new = [e for e in service.logs(**filters, limit=TAIL_BATCH) if e["id"] > last]
+            new = [event for event in service.logs(**filters, limit=TAIL_BATCH) if event["id"] > last]
             for event in reversed(new):
                 print(json.dumps(event, default=str) if args.json else format_event(dict(event)), flush=True)
                 last = max(last, event["id"])
@@ -301,6 +301,8 @@ def cmd_collect(service: Service, args: argparse.Namespace) -> int:
     return 0
 
 
+# The network interfaces are imported only by the commands that run them: importing the MCP SDK, FastAPI and
+# uvicorn roughly doubles the start-up time of every other command (measured 0.28 s -> 0.6 s).
 def cmd_mcp(service: Service, args: argparse.Namespace) -> int:
     from .mcp_server import run
 

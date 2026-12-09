@@ -16,6 +16,7 @@ import hmac
 from collections.abc import Callable
 from typing import Any
 
+import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -219,8 +220,6 @@ def run(settings: Settings, transport: str = "stdio", host: str | None = None, p
     if transport == "stdio":
         build(lambda: Service(settings, interface="mcp")).run("stdio")
         return
-    import uvicorn
-
     token = settings.api_token()
     if not token:
         raise SystemExit("MCP over HTTP needs a token: set OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")

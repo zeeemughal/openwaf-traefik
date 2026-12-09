@@ -178,7 +178,7 @@ class Lists:
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.path(name) + ".tmp"
         with open(tmp, "w") as f:
-            f.write("".join(e + "\n" for e in entries))
+            f.write("".join(entry + "\n" for entry in entries))
         os.replace(tmp, self.path(name))
         return len(entries)
 
@@ -287,7 +287,7 @@ class Lists:
             with open(path) as f:
                 entries = [line.strip() for line in f if line.strip()]
             with open(path, "w") as f:
-                f.write("".join(e + "\n" for e in merge(entries)))
+                f.write("".join(entry + "\n" for entry in merge(entries)))
         old = self.geo_dir + ".old"
         shutil.rmtree(old, ignore_errors=True)
         if os.path.exists(self.geo_dir):

@@ -15,6 +15,10 @@ import threading
 from types import FrameType
 from typing import Any
 
+import uvicorn
+
+from .api import create_app
+from .mcp_server import http_app
 from .service import Service
 from .settings import Settings, configure_logging
 
@@ -35,12 +39,8 @@ def _collector_loop(settings: Settings, stop: threading.Event) -> None:
 
 
 def _servers(settings: Settings, token: str) -> list[Any]:
-    import uvicorn
-
     servers = []
     if settings.api_enabled:
-        from .api import create_app
-
         api_app = create_app(token, settings)
         servers.append(
             uvicorn.Server(
@@ -49,8 +49,6 @@ def _servers(settings: Settings, token: str) -> list[Any]:
         )
         log.info("REST API on http://%s:%d/api", settings.listen_host, settings.listen_port)
     if settings.mcp_http_enabled:
-        from .mcp_server import http_app
-
         mcp_app = http_app(token, settings)
         servers.append(
             uvicorn.Server(uvicorn.Config(mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning"))
