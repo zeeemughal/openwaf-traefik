@@ -1,0 +1,58 @@
+# End-to-end test stack: Traefik + OpenWAF plugin (local plugin) + official OWASP ModSecurity-CRS image + test app.
+# Run: tests/e2e/test.sh (starts, tests and stops the stack).
+name: openwaf-e2e
+services:
+  traefik:
+    image: traefik:v3.8.0
+    command:
+      - --log.level=INFO
+      - --accesslog=true
+      - --api.insecure=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.directory=/dynamic
+      # our own plugin, loaded from disk (no download from GitHub at start)
+      - --experimental.localplugins.openwaf.modulename=github.com/zeeemughal/openwaf-traefik/plugin
+      # protected entrypoint: every router on it goes through body limit + WAF
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.middlewares=bodylimit@file,waf@file
+      # baseline entrypoint without WAF (latency comparison only)
+      - --entrypoints.bare.address=:81
+    ports: ["8000:80", "8001:81"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./run/dynamic:/dynamic:ro
+      - ../../plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin:ro
+  waf:
+    image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011   # pinned: ModSecurity 2.9.15 + CRS 4.31.0, tested 2026-12-10
+    environment:
+      - BACKEND=http://dummy:80
+      - PARANOIA=1
+      - ANOMALY_INBOUND=5
+      - ANOMALY_OUTBOUND=4
+      - MODSEC_RULE_ENGINE=On
+      - MODSEC_AUDIT_LOG_FORMAT=JSON
+      - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
+      - MODSEC_REQ_BODY_LIMIT=13107200
+      # the WAF only sees the dummy backend's answer, never the app's response -> response inspection is useless here
+      - MODSEC_RESP_BODY_ACCESS=Off
+      - REMOTEIP_HEADER=X-Real-Ip
+      - REMOTEIP_INT_PROXY=172.16.0.0/12
+    volumes:
+      - ./run/logs:/var/log/modsec
+      - ../../engine/waf-vhosts.conf:/usr/local/apache2/conf/extra/httpd-vhosts.conf:ro   # reuse connections to the dummy
+      # OpenWAF rules as a CRS plugin (official include points: plugins/*-config|before|after.conf)
+      - ./run/rules:/etc/modsecurity.d/owasp-crs/plugins
+      - ../../engine/watcher.sh:/openwaf/watcher.sh:ro
+      - ./run/status:/var/openwaf/status
+    # official image unchanged: start the watcher next to Apache, then the image's normal entrypoint
+    entrypoint: ["/bin/sh", "-c", "/openwaf/watcher.sh & exec /docker-entrypoint.sh httpd-foreground"]
+  dummy:
+    image: nginx:1.27-alpine
+    volumes: ["../../engine/dummy.conf:/etc/nginx/conf.d/default.conf:ro"]
+  app:
+    image: traefik/whoami
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.app.rule=Host(`app.localhost`)
+      - traefik.http.routers.app.entrypoints=web,bare

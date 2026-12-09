@@ -1,0 +1,13 @@
+http:
+  middlewares:
+    bodylimit:
+      buffering:
+        maxRequestBodyBytes: 10485760   # 10 MB; bigger uploads get 413 before reaching the WAF
+    waf:
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          timeoutMillis: 2000
+          maxBodyBytes: 10485760
+          failOpen: false
+          errorStatus: 502

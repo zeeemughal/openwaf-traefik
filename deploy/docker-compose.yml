@@ -1,0 +1,33 @@
+# OpenWAF for Traefik – WAF engine (EARLY DEVELOPMENT – not ready for production yet).
+# Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy).
+services:
+  openwaf-engine:
+    image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011  # ModSecurity 2.9.15 + CRS 4.31.0
+    restart: unless-stopped
+    environment:
+      - BACKEND=http://openwaf-allow:80
+      - PARANOIA=1
+      - ANOMALY_INBOUND=5
+      - MODSEC_RULE_ENGINE=On
+      - MODSEC_AUDIT_LOG_FORMAT=JSON
+      - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
+      - MODSEC_RESP_BODY_ACCESS=Off        # the WAF never sees your app's responses in this design
+      - REMOTEIP_HEADER=X-Real-Ip          # real visitor IP from Traefik
+      - REMOTEIP_INT_PROXY=172.16.0.0/12   # your Docker network range
+    volumes:
+      - ./data/logs:/var/log/modsec
+      - ./data/rules:/etc/modsecurity.d/owasp-crs/plugins   # needs openwaf-config/before/after.conf (see engine/rules)
+      - ./data/status:/var/openwaf/status
+      - ../engine/waf-vhosts.conf:/usr/local/apache2/conf/extra/httpd-vhosts.conf:ro
+      - ../engine/watcher.sh:/openwaf/watcher.sh:ro
+    entrypoint: ["/bin/sh", "-c", "/openwaf/watcher.sh & exec /docker-entrypoint.sh httpd-foreground"]
+    networks: [traefik]
+  openwaf-allow:   # answers 200 for everything: "the WAF allowed this request"
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes: ["../engine/dummy.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks: [traefik]
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}

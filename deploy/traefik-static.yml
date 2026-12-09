@@ -1,0 +1,11 @@
+# Add to Traefik's static configuration (traefik.yml), then restart Traefik once.
+# Copy the plugin/ folder to <traefik working dir>/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
+experimental:
+  localPlugins:
+    openwaf:
+      moduleName: github.com/zeeemughal/openwaf-traefik/plugin
+entryPoints:
+  websecure:
+    http:
+      middlewares:
+        - openwaf@file      # every router on this entrypoint is protected

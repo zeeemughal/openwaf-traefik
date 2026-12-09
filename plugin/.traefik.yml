@@ -1,0 +1,11 @@
+displayName: OpenWAF
+type: middleware
+import: github.com/zeeemughal/openwaf-traefik/plugin
+summary: Sends every request (including WebSocket handshakes) to an OWASP ModSecurity-CRS container and only passes it on if the WAF allows it.
+testData:
+  wafUrl: http://waf:8080
+  timeoutMillis: 2000
+  maxBodyBytes: 10485760
+  failOpen: false
+  errorStatus: 502
+  skipStaticFiles: false

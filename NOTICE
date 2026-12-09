@@ -1,0 +1,17 @@
+OpenWAF for Traefik
+Copyright 2026 zeeemughal and contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It runs, unmodified and downloaded by the user at runtime (not included in this repository):
+  OWASP ModSecurity Core Rule Set Docker image (owasp/modsecurity-crs) - https://github.com/coreruleset/modsecurity-crs-docker
+    ModSecurity (https://github.com/owasp-modsecurity/ModSecurity) and the OWASP Core Rule Set
+    (https://github.com/coreruleset/coreruleset), Apache License 2.0.
+  Traefik (https://traefik.io), MIT License.
+  nginx (https://nginx.org), BSD-2-Clause.
+
+engine/waf-vhosts.conf is derived from the httpd-vhosts.conf shipped in the owasp/modsecurity-crs image
+(Apache License 2.0); the only change is that proxy connections to the backend are reused.
+
+"Traefik" is a trademark of Traefik Labs. OpenWAF for Traefik is an independent project, not affiliated with or
+endorsed by Traefik Labs, the OWASP Foundation or the ModSecurity / Core Rule Set projects.

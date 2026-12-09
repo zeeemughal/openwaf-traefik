@@ -1,0 +1,12 @@
+# Traefik dynamic configuration (file provider). Changes are picked up without a restart.
+http:
+  middlewares:
+    openwaf:
+      plugin:
+        openwaf:
+          wafUrl: http://openwaf-engine:8080
+          timeoutMillis: 2000
+          maxBodyBytes: 10485760     # larger request bodies get 413
+          failOpen: false            # true = keep sites online (unprotected) when the WAF is down
+          errorStatus: 502
+          skipStaticFiles: false     # true = plain GET/HEAD for css/js/images/fonts skip the WAF

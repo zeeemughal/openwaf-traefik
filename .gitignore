@@ -1,0 +1,3 @@
+tests/e2e/run/
+*.bak
+.DS_Store
