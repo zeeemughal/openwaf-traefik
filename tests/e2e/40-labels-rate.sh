@@ -239,8 +239,10 @@ rules_yml /rl-hand/ "${hand[@]}" "$hstable"  # written by hand: no collections
 check "13 hand-written rules applied (collections assigned and saved)" ow apply
 check "openwaf.yml now holds every rule's collection" sh -c \
   "docker compose exec -T backend grep -c 'collection: ' /data/openwaf.yml | grep -qx 13"
+# another client than the sections above: their 43 rules (600 s bans) still fill the Traefik container's records -
+# variables of removed rules stay in a client's record until they expire (see docs: at most 10 rules per record)
 codes=""
-for _ in 1 2 3; do codes="$codes $(from_traefik $A /rl-hand/x)"; done
+for _ in 1 2 3; do codes="$codes $(http_code -H "Host: $A" "$U/rl-hand/x")"; done
 check "the client is banned:$codes" test "$codes" = " 200 200 429"
 hand_edit() { # remove the first four rules by hand (the rest stays as saved), then openwaf apply
   dc exec -T backend python -c 'import yaml
@@ -250,7 +252,7 @@ data["rate_limits"] = data["rate_limits"][4:]
 open(path, "w").write(yaml.safe_dump(data, sort_keys=False))' && ow apply
 }
 check "four rules before it removed by hand, openwaf apply" hand_edit
-check "the ban survives the hand edit" test "$(from_traefik $A /rl-hand/x)" = 429
+check "the ban survives the hand edit" test "$(http_code -H "Host: $A" "$U/rl-hand/x")" = 429
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
 
