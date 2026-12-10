@@ -28,7 +28,8 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `engine/` | Configuration for the official CRS image: `watcher.sh` (test + graceful reload, `reload.json`), `waf-vhosts.conf`, `allow-nginx.conf`, the initial rule files. |
 | `backend/` | Python package `openwaf` + Dockerfile (below). |
 | `deploy/` | Example compose next to an existing Traefik, Traefik static/dynamic snippets, example `openwaf.yml`. |
-| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`). |
+| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`). |
+| `tools/` | `yaegi-check/` (the plugin in Traefik's interpreter), `sync-plugin-repo.sh` (tree of the catalog repo `traefik-openwaf`). |
 
 ### Backend modules (`backend/src/openwaf/`)
 | Module | Responsibility |
@@ -45,7 +46,9 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `remoteip.py` | Client-address check for `openwaf status` (wrong `REMOTEIP_INT_PROXY`). |
 | `mcp_check.py` | `openwaf mcp-check`: the MCP server over stdio, tools, annotations, `status` + `sites`. |
 | `lists.py` | Country database and Tor / VPN / datacenter / crawler / relay lists (download, merge, lookup). |
-| `discovery.py` | Read-only site discovery from the Traefik API. |
+| `discovery.py` | Read-only site discovery from the Traefik API (routers, OpenWAF middlewares and their options). |
+| `labels.py` | Per-app settings of a router's middleware chain: which instance inspects, what is applied / ignored. |
+| `autoupdate.py` | Automatic list updates in `openwaf serve` (interval + jitter, state for `openwaf status`). |
 | `audit.py` | Audit trail of changes (JSON lines). |
 | `service.py` | The one core: every operation of every interface, transactions, error contract (`OpError`). |
 | `cli.py`, `mcp_server.py`, `api.py`, `server.py` | Interfaces: CLI, MCP (stdio / streamable HTTP), REST API, `openwaf serve`. |
@@ -117,8 +120,8 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Generated layout**: `openwaf-config.conf` (global paranoia: blocking *and* detection level – CRS 901500 rejects
   detection < blocking – and inbound threshold), `openwaf-before.conf` (everything else, custom rules last),
   `openwaf-after.conf` (global exclusions, deny status); list files in `openwaf-lists/` referenced by the engine-side
-  path. Only referenced lists are written (the watcher hashes every file in the dir). Rate limiting, CRS category
-  toggles and response inspection from OpenWAF aaPanel are not ported yet. Country files are merged per country
+  path. Only referenced lists are written (the watcher hashes every file in the dir). CRS category toggles and
+  response inspection from OpenWAF aaPanel are not ported (rate limiting is, see below). Country files are merged per country
   (adjacent / overlapping ranges collapsed), like the Tor / VPN / datacenter lists.
 - **Monitor mode** raises the CRS inbound threshold only; OpenWAF's own rules (IP lists, access rules, countries,
   anonymous networks in `block`, direct-IP) and the image's own request-body/multipart deny rules (200002–200007)
@@ -150,8 +153,55 @@ Made while building the backend (simplest secure option where the spec left a ch
   14k merged entries. Apply with 4 large countries + Tor + VPN + datacenter (432k list lines, 8 MB rules dir):
   `httpd -t` + graceful reload confirmed in 2.5 s; engine memory 121 MB (63 MB without lists).
 - **Collector labels**: `blocked` (intercepted), `monitored` (over the threshold or an OpenWAF rule matched, let
-  through), `logged` (below the threshold, only with `logs.low_score`). The aaPanel `server`/`counted` labels do not
-  apply here.
+  through), `counted` (a rate limit in `count` mode fired), `logged` (below the threshold, only with
+  `logs.low_score`). `attacks` = blocked + monitored + counted. The aaPanel `server` label does not apply here.
+- **Per-app settings (labels).** The plugin options `mode`, `paranoia`, `excludeRules` go to the engine as
+  `X-OpenWAF-Mode/-Paranoia/-Exclude`; every `X-OpenWAF-*` header from a client is deleted from the request (before
+  the engine copy is built and before the app sees it). The generated rules apply them after the global and per-site
+  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. Defaults are the secure choice:
+  `allowed: true`, `stricter_only: true` (only `mode=block` and a higher paranoia; set `false` on single-owner servers).
+  ModSecurity 2 does not expand macros in `ctl:` (tested: `ctl:ruleRemoveById=%{TX.1}` removes nothing), so app
+  exclusions need an admin allowlist (`labels.exclude_rules`), one generated rule per entry. Label `off` switches
+  the CRS off for the app; OpenWAF's own rules have run before (like monitor mode). A site `off` in openwaf.yml stays
+  off.
+- **One inspection per chain.** The inspecting instance marks the request in the request context (one plain string
+  key; not a header, so a client cannot forge it and the app never sees it); later instances pass it on.
+  `settingsOnly` instances put their settings in the context for the next inspecting instance. Traefik *prepends*
+  entrypoint middlewares to every router, so with OpenWAF on the entrypoint an app's own instance always comes
+  second: it is skipped and logs once that its settings were not applied (one engine call, never two). We considered
+  letting the entrypoint instance learn about a later instance and defer to it: that fails open whenever one
+  instance serves several chains (Traefik's multi-layer routing shares a parent router's middlewares between child
+  routers), so it was rejected. Apps behind an entrypoint middleware are tuned in `openwaf.yml`; `openwaf sites`
+  shows the ignored label settings. Follow-up (not built): the backend could generate per-host rules from the label
+  settings it reads from the Traefik API, which would make labels work behind an entrypoint middleware too.
+- **`failOpen` / `skipStaticFiles` from a settings instance** are decided in the plugin, so engine rules cannot
+  lock them directly: the engine announces `X-OpenWAF-Labels-Relax: 1` (env `OPENWAF_LABELS_RELAX`, set by the first
+  generated rule, turned into a response header by `engine/waf-vhosts.conf`) when `labels` allows relaxing; the
+  plugin honours them only after it saw that answer (default: not honoured). An inspecting instance's own options
+  are its own configuration and always apply.
+- **Yaegi.** Traefik's interpreter panicked on valid Go the native tests accepted (a comma-ok type assertion on a
+  context value below an interpreted `context.WithValue`, a tuple assignment with an untyped `nil`, `url.Values`
+  between calls). `tools/yaegi-check` runs the plugin in the Yaegi version Traefik ships (CI and `make test`).
+- **Rate limits** (ported from OpenWAF aaPanel; same ids 4104xxx): per IP (`REMOTE_ADDR` after `mod_remoteip`),
+  fixed window, block only while over the limit, optional penalty ban, one log event per episode (repeats `nolog`
+  + `ctl:auditEngine=Off`; `count` rules have no repeat rule at all, so attacks in the same request are still
+  audit-logged). Counters are keyed by a hash of the rule name (stable across edits of other rules). They live in the
+  image's `SecDataDir` (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the
+  engine restarts; there is no "reset counters" command (the backend cannot reach the engine's data dir; restart the
+  engine). `Retry-After` comes from `setenv:OPENWAF_RETRY` + `Header always set` in `engine/waf-vhosts.conf`; the
+  plugin passes it on. The plugin inspects once per chain, so a request is counted once.
+- **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
+  `OPENWAF_LISTS_UPDATE_JITTER` (default 1 h; the first round on a new install within 5 minutes; after a restart
+  the rhythm continues from the last round). Only the lists the config uses; a failed list keeps its data; an
+  unchanged download is not "updated", so no re-apply. State in `state/lists-auto.json` (`openwaf status`).
+- **Plugin catalog repo** (`github.com/zeeemughal/traefik-openwaf`): `tools/sync-plugin-repo.sh` builds its tree from
+  `plugin/` (module path and package renamed, README / LICENSE / CI / Go version kept from the catalog). The CI job
+  `plugin-catalog` builds it from a public clone and fails on a broken tree (gofmt, vet, tests, old names left);
+  differences to the published repo are reported as a warning, not a failure - every plugin change here is ahead of
+  the catalog until a maintainer copies it over (the workflow token cannot push to another repo).
+- **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
+  pull requests (no push) and pushes `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN`
+  (`packages: write` only in that job); actions pinned by commit SHA.
 
 ## Quality bar
 Small commits, tests with every feature (pytest with coverage >= 85%, Go tests with -race, the e2e suite), CI green

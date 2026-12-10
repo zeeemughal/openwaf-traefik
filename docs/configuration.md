@@ -104,6 +104,52 @@ Needs the lists: `openwaf lists update`.
 | `exempt_sites` | `[]` | Hosts the rules do not apply to. |
 | `status` | `403` | HTTP status when blocked. |
 
+## `rate_limits` (list, at most 50)
+
+Rate limits per client IP, like AWS WAF rate-based rules (ported from OpenWAF for aaPanel): every rule counts the
+requests of each client IP (the real visitor address, `REMOTE_ADDR` after the engine's `mod_remoteip`) in a fixed
+window. While an IP is over the limit, its requests get `status` (429) with `Retry-After`, until the window ends -
+or, with a `penalty`, for that many seconds (a ban, for login pages). Released automatically. One log event per IP,
+rule and episode (repeats are not logged). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
+not on sites switched `off`, allow-listed IPs or URLs. Counters live in the engine (`SecDataDir`, in the container)
+and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | – | Unique (case-insensitive); letters, digits, spaces, `_-.()/`. The counters are keyed by the name. |
+| `enabled` | `true` | |
+| `limit` | – | Requests per window and client IP (1-1000000). The request after the limit is answered with `status`. |
+| `window` | `60` | Seconds: `10`, `30`, `60`, `120`, `300` or `600`. |
+| `site` | `""` | Host (or a configured site); empty = all sites. |
+| `path` | `""` | Path; empty = all paths. Matched decoded, normalised and case-insensitively, like access rules. |
+| `match` | `prefix` | `prefix`, `exact` or `regex`. |
+| `methods` | `[]` | e.g. `[POST]`; empty = all methods. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. |
+| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`). |
+| `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
+| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds (0 = until the window ends). |
+| `status` | `429` | HTTP status while blocked. |
+
+Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages
+(`^/(?:wp-login\.php|xmlrpc\.php|.*log-?in.*|.*sign-?in.*)`), 20 per 300 s, then a 900 s ban; `api` - `/api/`, 300
+per 60 s, static files counted.
+
+## `labels` (per-app settings from Traefik / Docker labels)
+
+What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`, `skipStaticFiles`, see
+[plugin options](#plugin-options-traefik-middleware)) may do. Enforced by the generated engine rules - the plugin
+only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
+`openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `allowed` | `true` | `false`: label settings are ignored. |
+| `stricter_only` | `true` | Apps may only tighten protection: `mode: block` and a higher `paranoia` apply; `monitor`, `off`, exclusions and (from a settings-only instance) `failOpen` / `skipStaticFiles` are ignored. Set `false` on a server where you trust everybody who can set labels. |
+| `exclude_rules` | `[]` | Rule ids, ranges or tags (`942100`, `942100-942199`, `tag:attack-sqli`) apps may exclude with `excludeRules` (only with `stricter_only: false`). Entries are matched exactly; ModSecurity cannot take rule ids from a request, so only listed ones work. At most 499. |
+
+A site switched `off` in this file stays off (that rule runs before the label rules). Label `mode: off` switches the
+CRS off for that app; OpenWAF's own rules (IP lists, access rules, countries, anonymous networks, rate limits) still
+apply - like monitor mode.
+
 ## `logs`
 
 | Option | Default | Meaning |
@@ -111,6 +157,48 @@ Needs the lists: `openwaf lists update`.
 | `days` | `30` | Delete events older than this. |
 | `max_mb` | `1024` | Size cap of the events database (oldest events are deleted). |
 | `low_score` | `false` | Also store requests that matched rules below the threshold. |
+
+## Plugin options (Traefik middleware)
+
+Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/openwaf.yml`](../deploy/dynamic/openwaf.yml))
+or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<value>`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `wafUrl` | – | The engine, e.g. `http://openwaf-engine:8080`. Required unless `settingsOnly`. |
+| `timeoutMillis` | `2000` | Engine answer timeout. |
+| `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
+| `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
+| `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
+| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine. |
+| `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
+| `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
+| `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
+| `excludeRules` | – | Per-app rule exclusions, comma separated: `942100,tag:attack-sqli` (only refs in `labels.exclude_rules`). |
+| `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
+
+**Per-app settings.** `mode`, `paranoia` and `excludeRules` travel to the engine as `X-OpenWAF-Mode`,
+`X-OpenWAF-Paranoia` and `X-OpenWAF-Exclude`; the plugin removes every `X-OpenWAF-*` header a client sends. A request
+is inspected once per middleware chain: the first instance without `settingsOnly` asks the engine and marks the
+request (in the request context, invisible to clients and apps); later instances pass it on.
+
+- **Settings instance, then the inspecting one** - one engine call with the app's settings:
+  ```
+  traefik.http.middlewares.waf-myapp.plugin.openwaf.settingsOnly=true
+  traefik.http.middlewares.waf-myapp.plugin.openwaf.mode=monitor
+  traefik.http.middlewares.waf-myapp.plugin.openwaf.paranoia=2
+  traefik.http.routers.myapp.middlewares=waf-myapp,openwaf@file
+  ```
+  (the router's entrypoint has no OpenWAF middleware; `openwaf@file` inspects).
+- **OpenWAF on the entrypoint, an app instance on the router** - Traefik runs entrypoint middlewares first, so the
+  entrypoint instance inspects with the site's settings from `openwaf.yml`, and the app's instance is skipped (one
+  engine call; the plugin logs once that the app's settings were not applied, `openwaf sites` shows it). Per-app
+  tuning for apps behind an entrypoint middleware goes into `openwaf.yml` (`sites:`, `exclusions:`).
+- A single inspecting instance on the router (`wafUrl` + settings) works too.
+
+`failOpen` and `skipStaticFiles` are decided by the plugin itself: an inspecting instance always uses its own; from a
+settings instance they relax protection and are used only when `labels` allows it (`allowed`, `stricter_only:
+false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`.
 
 ## Environment variables (backend container)
 
@@ -124,6 +212,8 @@ Needs the lists: `openwaf lists update`.
 | `OPENWAF_AUDIT_LOG` | `/var/log/modsec/audit.log` | ModSecurity JSON audit log. |
 | `OPENWAF_RELOAD_TIMEOUT` | `20` | Seconds to wait for the engine to confirm new rules before rolling back. |
 | `OPENWAF_COLLECT_INTERVAL` | `10` | Seconds between log collection rounds (`openwaf serve`). |
+| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use; the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
+| `OPENWAF_LISTS_UPDATE_JITTER` | `3600` | Random extra seconds added to each interval (spreads the downloads; the first round on a new install comes within 5 minutes). |
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |
 | `OPENWAF_TEST_URL` | `http://<host of OPENWAF_TRAEFIK_API>` | Where the canary (`openwaf test`) sends its fake attack: Traefik's entrypoint. Without it (and without `OPENWAF_TRAEFIK_API`), `--url` is required. |

@@ -20,13 +20,15 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> OpenWAF engine (offi
   engine and passes it on only if the engine allows it. Every request is inspected; WebSocket handshakes too (no
   header can skip inspection). Hop-by-hop headers are not forwarded, request bodies have a size limit, and you choose
   what happens if the engine is unreachable (`failOpen`). Optional: skip plain static files (`skipStaticFiles`,
-  off by default).
+  off by default). **Per-app settings** next to your routing labels (mode, paranoia, rule exclusions), within the
+  limits the admin sets in `openwaf.yml` - see below.
 - **Engine** (`engine/`): configuration for the official `owasp/modsecurity-crs:apache` image (ModSecurity 2.9 +
   OWASP CRS 4), pinned to tested versions. OpenWAF rules are loaded as a CRS plugin; a small watcher tests and
   reloads the configuration gracefully when rules change, and keeps the old rules if the new ones are invalid.
 - **Backend** (`backend/`, optional): one core with a CLI, a config file (`openwaf.yml`), an **MCP server for AI
-  assistants** and a REST API – per-site modes by host, IP / country / Tor / VPN / datacenter lists, access rules,
-  exclusions, custom rules, logs in SQLite. A web UI comes later as a separate optional container.
+  assistants** and a REST API – per-site modes by host, IP / country / Tor / VPN / datacenter lists (updated daily),
+  access rules, **rate limits**, exclusions, custom rules, logs in SQLite. A web UI comes later as a separate optional
+  container.
 
 ### Layers – run only what you need
 1. **Plugin + engine** work on their own. Rule files in the engine's CRS plugin directory (`openwaf-config.conf`,
@@ -65,7 +67,8 @@ The backend container shares three things with the engine – and needs nothing 
 | `/var/log/modsec` | `/var/log/modsec` | ModSecurity JSON audit log |
 | `/data` | – | `openwaf.yml`, `events.db`, downloaded lists, `audit-trail.jsonl` |
 
-It runs as uid/gid 999 (the engine's Apache user). `openwaf serve` (the default command) only collects logs. Optional:
+It runs as uid/gid 999 (the engine's Apache user). `openwaf serve` (the default command) collects logs and updates the
+lists the config uses once a day (`OPENWAF_LISTS_UPDATE_INTERVAL`). Optional:
 
 | Env | Effect |
 |---|---|
@@ -94,6 +97,9 @@ exclusions:
   - {rules: [942100], site: shop.example.com, path: /search, target: "ARGS:q"}
 countries: {mode: block, list: [XX], database: user}          # needs `openwaf lists update`
 anon: {tor: block, vpn: monitor, datacenter: "off", allow_crawlers: true, allow_relay: true}
+rate_limits:                # per client IP; 429 + Retry-After while over the limit
+  - {name: Login brute force, path: /login, methods: [POST], limit: 20, window: 300, penalty: 900}
+labels: {allowed: true, stricter_only: true, exclude_rules: []}   # what per-app label settings may do
 ```
 `openwaf validate` checks it (strict, with clear errors); `openwaf config` prints it with all defaults.
 Every option and environment variable: [docs/configuration.md](docs/configuration.md); a commented example:
@@ -117,7 +123,14 @@ openwaf exclusion add --rule 942100[,...] [--site H] [--path P] [--match prefix|
 openwaf exclusion del <n>
 openwaf custom-rules show
 openwaf custom-rules set FILE|-
-openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|logged|all] [--hours N] [--limit N]
+openwaf rate list                    # rate limits per client IP
+openwaf rate add --name N --limit L [--window 10|30|60|120|300|600] [--site H] [--path P] [--match M]
+                 [--methods POST,...] [--count-static] [--action block|count] [--penalty S] [--status 429] [--replace]
+openwaf rate preset login|api [--site H] # login brute force (with a ban) / API budget
+openwaf rate del <name|n>
+openwaf labels show                  # what per-app settings from Traefik / Docker labels may do
+openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
+openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
 openwaf lists status                 # state, sources and credits of the downloaded lists
@@ -127,12 +140,34 @@ openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST AP
 openwaf collect                      # read new audit log entries into the database now
 openwaf mcp [--transport stdio|http] # MCP server (stdio by default)
 openwaf mcp-check                    # start the MCP server over stdio, check tools + annotations, call status/sites
-openwaf serve [--api] [--mcp-http]   # the container's process: log collector (+ optional REST API / MCP over HTTP)
+openwaf serve [--api] [--mcp-http]   # the container's process: log collector, daily list updates
+                                     # (+ optional REST API / MCP over HTTP)
 ```
-`logs --action attacks` (the default) shows blocked and monitored requests. `exclusion add --target` takes the variable
+`logs --action attacks` (the default) shows blocked, monitored and counted (rate limits in `count` mode) requests. `exclusion add --target` takes the variable
 exactly as ModSecurity names it - `explain` prints it; a JSON body field is `ARGS:<key>`, not `ARGS:json.<key>` - and
 warns (without failing) when that target never matched in the last 7 days of events for the site / path. If the engine rejects new rules
 (`httpd -t`), the previous rules **and** `openwaf.yml` are restored and the Apache message is shown (exit code 1).
+
+### Per-app settings (Traefik / Docker labels)
+Put WAF settings next to your routing labels. A settings-only instance in front of an inspecting one gives one engine
+call with the app's settings:
+```
+traefik.http.middlewares.waf-myapp.plugin.openwaf.settingsOnly=true
+traefik.http.middlewares.waf-myapp.plugin.openwaf.mode=monitor
+traefik.http.middlewares.waf-myapp.plugin.openwaf.paranoia=2
+traefik.http.middlewares.waf-myapp.plugin.openwaf.excludeRules=942100,tag:attack-sqli
+traefik.http.routers.myapp.middlewares=waf-myapp,openwaf@file
+```
+The engine rules decide what an app may change (`labels:` in `openwaf.yml`; by default only stricter: `mode=block`,
+a higher paranoia level). Headers like `X-OpenWAF-Mode` sent by clients are removed. A request is inspected once:
+with the OpenWAF middleware **on the entrypoint**, Traefik runs it before the router's middlewares, so an app's own
+instance is skipped (logged; `openwaf sites` shows it) - tune those apps in `openwaf.yml` (`sites:`). Details:
+[docs/configuration.md](docs/configuration.md#plugin-options-traefik-middleware).
+
+### Rate limits
+AWS WAF style, per client IP and rule, fixed window: over the limit the IP gets 429 with `Retry-After` until the
+window ends (or a `penalty` ban), one log event per episode, `count` mode to try a rule. Presets for login pages and
+APIs: `openwaf rate preset login --site shop.example.com`.
 
 ### MCP server (AI assistants)
 Tools mirror the CLI. Read-only tools are marked `readOnlyHint`; changing tools are marked `destructiveHint`, so clients
@@ -182,7 +217,8 @@ Over the network (only if enabled with `OPENWAF_MCP_HTTP=on`; keep it on an inte
 Only with `OPENWAF_API=on`. `Authorization: Bearer <token>` on every call except `GET /healthz`:
 `GET /api/status|config|sites|logs|audit|explain/{key}`, `POST /api/validate|apply|test|lists/update`,
 `PUT|DELETE /api/sites/{host}`, `PUT /api/mode`, `POST /api/ip/{allow|block}`, `DELETE /api/ip/{allow|block}/{ip}`,
-`POST /api/exclusions`, `DELETE /api/exclusions/{n}`, `PUT /api/custom-rules`.
+`POST /api/exclusions`, `DELETE /api/exclusions/{n}`, `PUT /api/custom-rules`, `GET|POST /api/rate-limits`,
+`POST /api/rate-limits/presets/{login|api}`, `DELETE /api/rate-limits/{name}`, `PUT /api/labels`.
 
 ### Development
 ```

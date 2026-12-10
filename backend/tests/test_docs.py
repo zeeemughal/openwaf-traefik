@@ -24,7 +24,7 @@ def test_readme_lists_every_cli_command():
 def test_readme_logs_flags_match_the_cli():
     for flag in ("--tail", "--site", "--ip", "--rule", "--action", "--hours", "--limit"):
         assert flag in README, flag
-    assert "attacks|blocked|monitored|logged|all" in README
+    assert "attacks|blocked|monitored|counted|logged|all" in README
 
 
 def test_example_config_loads():
@@ -43,7 +43,14 @@ def _keys(model, prefix=""):
 
 def test_every_config_option_is_documented():
     keys = set(_keys(config.Config))
-    for item in (config.SiteConfig, config.AccessRule, config.UrlAllow, config.Exclusion, config.CountrySite):
+    for item in (
+        config.SiteConfig,
+        config.AccessRule,
+        config.UrlAllow,
+        config.Exclusion,
+        config.CountrySite,
+        config.RateLimit,
+    ):
         keys |= set(_keys(item))
     missing = sorted(k for k in keys if f"`{k.split('.')[-1]}`" not in CONFIG_DOC)
     assert not missing, f"docs/configuration.md is missing: {missing}"
@@ -129,3 +136,13 @@ def test_readme_mcp_example_uses_the_sdk_2_names():
     compile(example, "README.md", "exec")
     assert "read_only_hint" in example and "is_error" in example and "structured_content" in example
     assert "readOnlyHint" not in example and "isError" not in example
+
+
+def test_every_plugin_option_is_documented():
+    """Every json option of the plugin's Config is in docs/configuration.md (plugin options table)."""
+    source = (ROOT / "plugin" / "openwaf.go").read_text()
+    struct = source[source.index("type Config struct") : source.index("}", source.index("type Config struct"))]
+    options = re.findall(r'json:"([A-Za-z]+),omitempty"', struct)
+    assert "settingsOnly" in options and "excludeRules" in options
+    missing = [o for o in options if f"| `{o}` |" not in CONFIG_DOC]
+    assert not missing, f"docs/configuration.md is missing plugin options: {missing}"

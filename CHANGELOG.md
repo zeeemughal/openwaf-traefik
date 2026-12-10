@@ -32,6 +32,33 @@ once there is a first release.
   target never matched in the last 7 days of events for that site / path (e.g. `ARGS:json.sql` instead of `ARGS:sql`).
 - `openwaf mcp-check`: starts the MCP server over stdio, verifies tools and annotations, calls `status` and `sites`.
 - Exclusion targets may be `REQUEST_URI_RAW` (used by CRS path traversal rules).
+- **Per-app settings via Traefik / Docker labels**: plugin options `mode`, `paranoia`, `excludeRules` (sent to the
+  engine as `X-OpenWAF-*` headers) and `settingsOnly` (pass settings to the next inspecting instance). A request is
+  inspected once per middleware chain. New `labels:` section in `openwaf.yml` (`allowed`, `stricter_only`,
+  `exclude_rules`), enforced by the generated engine rules; `openwaf labels show|set` (MCP `labels_set`, REST
+  `PUT /api/labels`). `openwaf sites` shows each app's label settings from the Traefik API: applied, or ignored and
+  why.
+- **Rate limits** (ported from OpenWAF for aaPanel): `rate_limits` in `openwaf.yml`, per client IP and fixed window,
+  429 + `Retry-After` while over the limit, optional penalty ban, scope by site / path / methods / static files,
+  `block` or `count`, one log event per episode; presets `login` and `api`. `openwaf rate list|add|preset|del`, MCP
+  `rate_limits`, `rate_add`, `rate_preset`, `rate_remove`, REST `/api/rate-limits`. New log label `counted`.
+- **Automatic list updates**: `openwaf serve` updates the lists the config uses daily
+  (`OPENWAF_LISTS_UPDATE_INTERVAL`, `OPENWAF_LISTS_UPDATE_JITTER`), keeps the old data on failure, re-applies only
+  when a list changed; `openwaf status` / `openwaf lists status` show the last round and its error.
+- `tools/sync-plugin-repo.sh` builds the tree of the plugin catalog repo (`traefik-openwaf`) from `plugin/`; CI
+  checks it builds and reports drift.
+- `tools/yaegi-check`: the plugin's multi-instance paths run in Traefik's interpreter (Yaegi) in CI and `make test`.
+- GitHub Actions workflow for the backend image: multi-arch build on pull requests, push to
+  `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags.
+
+### Changed
+- The plugin removes every `X-OpenWAF-*` request header sent by clients (they are reserved for the plugin).
+- `wafUrl` is not required for a `settingsOnly` instance.
+- `logs --action attacks` includes `counted` events.
+- `lists update` reports a Tor / VPN / datacenter / crawler / relay list as `updated` only when its content changed
+  (no re-apply when nothing changed).
+- `engine/waf-vhosts.conf` sets `Retry-After` and `X-OpenWAF-Labels-Relax` from the environment variables the
+  generated rules set - mount the new file when you update.
 
 ### Security
 - Custom rules are validated exactly like Apache splits lines, and every physical line is checked: a comment
