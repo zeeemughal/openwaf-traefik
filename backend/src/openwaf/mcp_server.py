@@ -200,9 +200,11 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         return dict(_run(make().exclusion_add, rules, site, path, match, target, comment))
 
     @mcp.tool(annotations=CHANGE)
-    def exclusion_remove(index: int) -> dict[str, Any]:
-        """Remove exclusion number `index` (see show_config.exclusions). Applies immediately."""
-        return dict(_run(make().exclusion_remove, index))
+    def exclusion_remove(index: int, expected_rules: str = "") -> dict[str, Any]:
+        """Remove exclusion number `index` (see show_config.exclusions). expected_rules (e.g. "942100"): refuse unless
+        the exclusion at that position has exactly these rules - use it, the list may have changed since you read
+        it. Applies immediately."""
+        return dict(_run(make().exclusion_remove, index, {"rules": expected_rules} if expected_rules else None))
 
     @mcp.tool(annotations=CHANGE)
     def custom_rules_set(rules: str) -> dict[str, Any]:

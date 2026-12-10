@@ -40,8 +40,8 @@
     change = {
       title: `Remove exclusion #${index}`,
       description: `Rules ${exclusion.rules.join(', ')} apply again${exclusion.site ? ` on ${exclusion.site}` : ''}.`,
-      preview: () => api.removeExclusion(index, { dryRun: true }),
-      commit: (expect) => api.removeExclusion(index, { expect }),
+      preview: () => api.removeExclusion(index, { dryRun: true }, exclusion),
+      commit: (expect) => api.removeExclusion(index, { expect }, exclusion),
       destructive: true,
       confirmLabel: 'Remove',
       successText: 'Exclusion removed',

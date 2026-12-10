@@ -246,7 +246,7 @@ Made while building the backend (simplest secure option where the spec left a ch
   generate and lint, return the `openwaf.yml` diff - nothing saved, applied, audited or collected, without waiting
   for the apply lock. `POST /api/apply?dry_run=true` lists the rule files that would change. **The commit is bound to
   the preview** (review of #11): the preview returns `config_hash` (SHA-256 of `openwaf.yml` as read), the UI sends
-  it back as `?expect=`, and the change is refused with 412 when `openwaf.yml` changed in between (checked under the
+  it back as `?expect=`, and the change is refused with 409 (`stale_preview: true`) when `openwaf.yml` changed in between (checked under the
   lock) - so "remove exclusion #0" can never remove a different exclusion than the one shown. Unknown query
   parameters are refused on every route (400, `api.StrictQueryRoute`; a test walks `app.routes`): a misspelt
   `?dryrun=true` never makes the real change. The engine's `httpd -t` only runs on the real change, so the UI also

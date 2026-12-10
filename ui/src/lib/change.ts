@@ -15,9 +15,10 @@ export interface PendingChange {
   successText?: string;
 }
 
-/** The backend refused the change because openwaf.yml changed since the preview (HTTP 412). */
+/** The backend refused the change because openwaf.yml changed since the preview (409 with `stale_preview`). */
 export function isStalePreview(error: unknown): boolean {
-  return (error as { status?: unknown } | null)?.status === 412;
+  const body = (error as { body?: { stale_preview?: unknown } } | null)?.body;
+  return body?.stale_preview === true;
 }
 
 /** Notes from a change result worth showing (e.g. an exclusion target never seen in the logs). */

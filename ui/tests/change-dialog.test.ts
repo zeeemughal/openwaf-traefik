@@ -31,7 +31,7 @@ describe('ChangeDialog', () => {
     const commit = vi
       .fn()
       .mockRejectedValueOnce(
-        new ApiError(412, { error: 'openwaf.yml changed since the preview', stale_preview: true }),
+        new ApiError(409, { error: 'openwaf.yml changed since the preview', stale_preview: true }),
       )
       .mockResolvedValueOnce({ ok: true, change: {} });
     const onclose = vi.fn();

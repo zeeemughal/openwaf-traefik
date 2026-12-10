@@ -112,7 +112,10 @@ window. While an IP is over the limit, its requests get `status` (429) with `Ret
 the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
 pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
 per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 40
-rules (ModSecurity stores the counters of one IP in a few small records - more rules would silently stop counting). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
+rules (ModSecurity stores the counters of one IP in a few small records - more rules would silently stop counting). Requests of one
+IP that arrive at the same moment read the same stored counter: a burst of parallel requests can pass before it is
+counted (the next request is then refused), and can end a `penalty` ban at the end of the window - a limit of
+ModSecurity's persistent collections. Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
 not on sites switched `off`, allow-listed IPs or URLs. Counters live in the engine (`SecDataDir`, in the container)
 and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del` (`del` takes the name, or the number from `rate list` when no rule
 has that name).
@@ -157,7 +160,8 @@ and put it on the inspecting middleware in Traefik's dynamic configuration (`dep
 e.g. a Docker secret). No key file = no label rules at all: label headers are ignored (fail safe), and so are
 `failOpen` / `skipStaticFiles` from settings instances. The generated rules contain only the key's SHA-1; the engine
 masks the header in its audit log, the collector never stores it, and no REST / MCP answer or audit entry contains
-it (only `openwaf labels key` on the CLI prints it). `openwaf labels key --new` replaces it (and re-applies the
+it (only `openwaf labels key` on the CLI prints it). Rule files written by hand (without the backend) should keep the
+`sanitiseRequestHeader:X-OpenWAF-Key` line of `engine/rules/openwaf-before.conf` when the plugin sends a key. `openwaf labels key --new` replaces it (and re-applies the
 rules) - update `engineKey` in Traefik right after; until then per-app settings are ignored. The key is in Traefik's
 dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
 this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`

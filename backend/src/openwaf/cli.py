@@ -262,7 +262,8 @@ def cmd_exclusion_add(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_exclusion_del(service: Service, args: argparse.Namespace) -> int:
-    result = service.exclusion_remove(args.index, apply_now=not args.no_apply)
+    expected = {"rules": args.rules} if args.rules else None
+    result = service.exclusion_remove(args.index, expected, apply_now=not args.no_apply)
     return _changed(dict(result), args, f"exclusion #{args.index} removed")
 
 
@@ -563,8 +564,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
     add.add_argument("--target", default="", help="only for this variable, e.g. ARGS:comment")
     add.add_argument("--comment", default="")
-    _sub(exclusion, "del", "remove exclusion number N", cmd_exclusion_del, no_apply=True).add_argument(
-        "index", type=int
+    exclusion_del = _sub(exclusion, "del", "remove exclusion number N", cmd_exclusion_del, no_apply=True)
+    exclusion_del.add_argument("index", type=int)
+    exclusion_del.add_argument(
+        "--rules", help="only if exclusion N has exactly these rules (the list may have changed)"
     )
 
     custom = build.group("custom-rules", "custom ModSecurity rules")

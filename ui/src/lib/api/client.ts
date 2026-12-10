@@ -97,7 +97,7 @@ function withQuery(path: string, query?: Query): string {
 
 /**
  * How a change is sent: `dryRun` previews it (nothing saved); `expect` is the preview's `config_hash` - the backend
- * then refuses the real change (412) if openwaf.yml changed since that preview.
+ * then refuses the real change (409, `stale_preview`) if openwaf.yml changed since that preview.
  */
 export interface ChangeOptions {
   dryRun?: boolean;
@@ -182,8 +182,12 @@ export function createApi(options: ApiOptions) {
       request<ChangeResult>('DELETE', apiPath('ip', list, ip), { query: changeQuery(opts) }),
     addExclusion: (exclusion: ExclusionInput, opts: ChangeOptions = {}) =>
       request<ChangeResult>('POST', '/api/exclusions', { body: exclusion, query: changeQuery(opts) }),
-    removeExclusion: (index: number, opts: ChangeOptions = {}) =>
-      request<ChangeResult>('DELETE', apiPath('exclusions', index), { query: changeQuery(opts) }),
+    /** `expected`: the exclusion shown at `index` - refused if another one is there now. */
+    removeExclusion: (index: number, opts: ChangeOptions = {}, expected?: ExclusionInput) =>
+      request<ChangeResult>('DELETE', apiPath('exclusions', index), {
+        query: changeQuery(opts),
+        body: expected,
+      }),
     setCustomRules: (rules: string, opts: ChangeOptions = {}) =>
       request<ChangeResult>('PUT', '/api/custom-rules', { body: { rules }, query: changeQuery(opts) }),
     addRateLimit: (rule: RateLimitInput, opts: ChangeOptions = {}) =>

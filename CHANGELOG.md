@@ -9,7 +9,8 @@ once there is a first release.
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
   rules on one path were enough, verified in the engine). One counter per rule, spread over four IP-keyed
-  collections; at most **40** rules (was 50). `Retry-After` is the time left; a `penalty` shorter than the window
+  collections; at most **40** rules (was 50). The first request *over* the limit is logged and starts the ban
+  (parallel requests can make the counter skip values). `Retry-After` is the time left; a `penalty` shorter than the window
   is honoured; methods are matched exactly; `/api/x;.js` is not a static file.
 - **Lists**: downloaded lists are checked before they are applied (no special-purpose / private ranges, no
   prefixes wider than /8 / /16, no update that changes more than half of a list in use without `--force`); the
@@ -22,14 +23,17 @@ once there is a first release.
   engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
   plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
   `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key
-  is set. Mount the new `engine/rules/openwaf-before.conf` (masks the key before the backend's first apply).
+  is set. Copy the new `engine/rules/openwaf-before.conf` into `data/rules` on existing installs (it masks the key
+  before the backend's first apply; the backend's own rules do it too).
 - Plugin `skipStaticFiles` no longer skips `/wp-login.php/x.css`, `/api/x;.js`, encoded `/` or `\` and backslashes;
   an instance that fails open marks the request, so a later instance does not ask the engine again.
 - Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
 - **REST API: a change is bound to its preview** - dry runs return `config_hash`, the real change takes
-  `?expect=<hash>` and is refused with 412 if `openwaf.yml` changed in between (the UI could remove an exclusion
+  `?expect=<hash>` and is refused with 409 (`stale_preview`) if `openwaf.yml` changed in between (the UI could remove an exclusion
   that was never previewed). Unknown query parameters are refused (400): a misspelt `?dryrun=true` no longer makes
-  the real change. Dry runs neither collect the audit log nor wait for the apply lock.
+  the real change. Dry runs neither collect the audit log nor wait for the apply lock. `DELETE
+  /api/exclusions/{index}` (and `exclusion del N --rules ...`, MCP `expected_rules`) can name the exclusion it
+  expects at that position.
 - `GET /api/stats` is cached for 30 s per period; logs and statistics are served from the stored events while
   `openwaf.yml` is invalid (they were 409).
 - New `OPENWAF_API_ACTOR_HEADER`: the audit actor can name the user a forward-auth proxy sets. The REST API and MCP

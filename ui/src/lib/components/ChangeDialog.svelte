@@ -2,7 +2,7 @@
 <!--
   Every change goes through here: preview (dry run: validated + generated, the openwaf.yml diff), the user confirms,
   then the real change (saved + applied; the engine may still reject it and the backend rolls it back). The real
-  change carries the preview's config_hash: if openwaf.yml changed in between, the backend refuses it (412) and the
+  change carries the preview's config_hash: if openwaf.yml changed in between, the backend refuses it (409, stale_preview) and the
   user previews again - what is confirmed is exactly what was shown.
 -->
 <script lang="ts">

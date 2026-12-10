@@ -8,8 +8,9 @@ openwaf.yml -> 409 with `errors`, invalid request body / parameters -> 422.
 
 Changes that edit openwaf.yml (and POST /api/apply) take `?dry_run=true`: validated and generated, nothing saved,
 applied or audited; the result has `dry_run: true`, the openwaf.yml `diff` (apply: the rule files that would
-change) and `config_hash`. The real change takes `?expect=<config_hash>` and is refused with 412 when openwaf.yml
-changed since that preview. The web UI shows the preview before it makes the change and always sends `expect`.
+change) and `config_hash`. The real change takes `?expect=<config_hash>` and is refused with 409
+(`stale_preview: true`) when openwaf.yml changed since that preview. The web UI shows the preview before it makes the
+change and always sends `expect`.
 
 Query parameters a route does not declare are refused (400): a misspelt `?dryrun=true` must never make the real
 change (StrictQueryRoute).
@@ -105,6 +106,17 @@ class ExclusionBody(StrictBody):
     match: MatchType = "prefix"
     target: str = ""
     comment: str = ""
+
+
+class ExpectedExclusion(StrictBody):
+    """DELETE /api/exclusions/{index}: what the exclusion at that position must be (any subset of its fields)."""
+
+    rules: list[str] | str | None = None
+    site: str | None = None
+    path: str | None = None
+    match: MatchType | None = None
+    target: str | None = None
+    comment: str | None = None
 
 
 class CustomRulesBody(StrictBody):
@@ -285,8 +297,9 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         return svc.exclusion_add(body.rules, body.site, body.path, body.match, body.target, body.comment)
 
     @app.delete("/api/exclusions/{index}")
-    def exclusion_remove(index: int, svc: Service = Depends(change)) -> Any:
-        return svc.exclusion_remove(index)
+    def exclusion_remove(index: int, body: ExpectedExclusion | None = None, svc: Service = Depends(change)) -> Any:
+        expected = body.model_dump(exclude_none=True) if body else None
+        return svc.exclusion_remove(index, expected or None)
 
     @app.put("/api/custom-rules")
     def custom_rules(body: CustomRulesBody, svc: Service = Depends(change)) -> Any:
@@ -318,6 +331,8 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     def lists_update(body: ListsBody | None = None, svc: Service = Depends(change)) -> Any:
         if svc.dry_run:  # downloads cannot be previewed: refuse rather than update for real
             raise OpError("lists update has no dry run", status=400)
+        if svc.expect is not None:  # nor be bound to a preview: refuse rather than ignore it
+            raise OpError("lists update takes no expect (it has no preview)", status=400)
         body = body or ListsBody()
         return svc.lists_update(list(body.names) if body.names else None, body.force)
 

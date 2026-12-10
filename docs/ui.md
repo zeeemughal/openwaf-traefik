@@ -25,7 +25,7 @@ API stays off unless you enable it. Nothing changes for installs without the UI.
 **Every change is previewed first**: the UI calls the API with `?dry_run=true` (validated, rules generated and
 linted, nothing saved) and shows the `openwaf.yml` diff; only after you confirm in the page is the change saved and
 applied - exactly the previewed change: if `openwaf.yml` changed in the meantime (another tab, the CLI, MCP), the
-backend refuses it (412) and the dialog offers to preview again. The engine still checks the new rules (`httpd -t`) on the real change and the backend restores the previous
+backend refuses it (409) and the dialog offers to preview again. The engine still checks the new rules (`httpd -t`) on the real change and the backend restores the previous
 rules and `openwaf.yml` if it rejects them - the UI then shows the engine's message. Removals and relaxing changes
 (allow-list an IP, monitor mode, labels that may relax protection) have a red confirm button.
 

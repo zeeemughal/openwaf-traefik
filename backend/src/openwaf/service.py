@@ -12,9 +12,9 @@ linted, but nothing is saved, applied or written to the audit trail, and the aud
 has the openwaf.yml `diff` and its `config_hash` (SHA-256 of openwaf.yml as previewed). A dry run does not take the
 apply lock. The engine's own check (`httpd -t`) only runs on the real change.
 
-Preview binding (`Service(expect=<config_hash>)`, REST `?expect=`): the real change is refused with status 412 when
-openwaf.yml is no longer the file the preview was made from (another tab, the CLI, MCP) - the user confirms exactly
-the change that was shown.
+Preview binding (`Service(expect=<config_hash>)`, REST `?expect=`): the real change is refused with status 409
+(result `stale_preview: true`) when openwaf.yml is no longer the file the preview was made from (another tab, the
+CLI, MCP) - the user confirms exactly the change that was shown.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import ipaddress
 import logging
 import os
 import sqlite3
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -70,7 +71,7 @@ TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the 
 TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
 STATS_MAX_HOURS = 24 * 90
 STATS_CACHE_SECONDS = 30.0  # /api/stats: the same period is computed at most every 30 s
-STALE_PREVIEW = 412  # REST status: openwaf.yml changed since the preview (expect / config_hash)
+STALE_PREVIEW = 409  # REST status (with stale_preview: true): openwaf.yml changed since the preview
 
 
 class OpError(Exception):
@@ -163,6 +164,7 @@ def config_hash(text: str | None) -> str:
 
 
 _stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
+_stats_lock = threading.Lock()  # REST handlers run in a thread pool
 
 
 def traefik_entrypoint_url(traefik_api: str) -> str:
@@ -507,16 +509,19 @@ class Service:
         if not 0 < hours <= STATS_MAX_HOURS:
             raise OpError(f"hours must be more than 0 and at most {STATS_MAX_HOURS}", status=400)
         key = (self.settings.db_file, float(hours))
-        cached = _stats_cache.get(key)
+        with _stats_lock:
+            cached = _stats_cache.get(key)
         if cached and time.monotonic() - cached[0] < STATS_CACHE_SECONDS:  # a polling client costs one query a 30 s
             return cached[1]
         self._collect_quietly()
         bucket = 300 if hours <= 6 else 3600 if hours <= 24 * 7 else 86400
         now = int(time.time())
         result = collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
-        for stale in [k for k, (stamp, _) in _stats_cache.items() if time.monotonic() - stamp >= STATS_CACHE_SECONDS]:
-            del _stats_cache[stale]
-        _stats_cache[key] = (time.monotonic(), result)
+        with _stats_lock:
+            now_m = time.monotonic()
+            for stale in [k for k, (stamp, _) in _stats_cache.items() if now_m - stamp >= STATS_CACHE_SECONDS]:
+                del _stats_cache[stale]
+            _stats_cache[key] = (now_m, result)
         return result
 
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
@@ -785,16 +790,27 @@ class Service:
             "not ARGS:json.sql (`openwaf explain <event>` prints the exact one)"
         )
 
-    def exclusion_remove(self, index: int, apply_now: bool = True) -> ChangeResult:
-        """Remove exclusion number `index`."""
+    def exclusion_remove(
+        self, index: int, expected: dict[str, Any] | None = None, apply_now: bool = True
+    ) -> ChangeResult:
+        """Remove exclusion number `index`. `expected`: the fields the exclusion at that position must have (e.g.
+        `{"rules": "942100"}`, compared after validation) - refused when the list changed and another exclusion is
+        at that position now."""
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             position = int(index)
-            if not 0 <= position < len(data["exclusions"]):
-                raise ValueError(f"no exclusion #{position} (there are {len(data['exclusions'])})")
-            return {"removed": data["exclusions"].pop(position)}
+            exclusions = data["exclusions"]
+            if not 0 <= position < len(exclusions):
+                raise ValueError(f"no exclusion #{position} (there are {len(exclusions)})")
+            if expected:
+                wanted = config.Exclusion.model_validate({**exclusions[position], **expected}).model_dump()
+                if wanted != config.Exclusion.model_validate(exclusions[position]).model_dump():
+                    raise ValueError(
+                        f"exclusion #{position} is not the expected one (the list changed?) - nothing was removed"
+                    )
+            return {"removed": exclusions.pop(position)}
 
-        return self._change("exclusion remove", {"index": index}, mutate, apply_now)
+        return self._change("exclusion remove", {"index": index, "expected": expected}, mutate, apply_now)
 
     def custom_rules_set(self, text: str, apply_now: bool = True) -> ChangeResult:
         """Replace the custom ModSecurity rules (validated; checked by `httpd -t`, rolled back if rejected)."""

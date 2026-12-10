@@ -58,11 +58,12 @@ describe('API client', () => {
       'POST /api/apply': { ok: true },
     });
     const { api } = client();
-    await api.removeExclusion(0, { expect: 'a'.repeat(64) });
+    await api.removeExclusion(0, { expect: 'a'.repeat(64) }, { rules: ['942100'], site: 'a.example.com' });
     await api.apply({ expect: 'b'.repeat(64) });
     await api.removeExclusion(0);
     expect(calls[0]?.query.get('expect')).toBe('a'.repeat(64));
     expect(calls[0]?.query.has('dry_run')).toBe(false);
+    expect(calls[0]?.body).toEqual({ rules: ['942100'], site: 'a.example.com' }); // the exclusion shown
     expect(calls[1]?.query.get('expect')).toBe('b'.repeat(64));
     expect(calls[2]?.url).toBe('/api/exclusions/0');
     expect('request' in api).toBe(false); // no raw request: every change goes through a typed, previewed call

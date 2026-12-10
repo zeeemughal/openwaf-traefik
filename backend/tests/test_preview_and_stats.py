@@ -165,7 +165,7 @@ def test_preview_hash_binds_the_commit(basic_config, watcher):
     before = snapshot(basic_config)
     with pytest.raises(OpError, match="changed since the preview") as stale:
         Service(basic_config, expect=preview["config_hash"]).ip("block", "add", "203.0.113.8")
-    assert stale.value.status == 412 and stale.value.result["stale_preview"]
+    assert stale.value.status == 409 and stale.value.result["stale_preview"]
     assert snapshot(basic_config) == before  # not even audited: nothing was attempted
     now = service.config_hash(Path(basic_config.config_file).read_text())
     assert Service(basic_config).apply_preview()["config_hash"] == now != service.config_hash(None)
@@ -180,7 +180,7 @@ def test_rest_exclusion_removal_race(client, basic_config, watcher):
     assert preview["change"]["removed"]["rules"] == ["913100"]
     assert client.delete("/api/exclusions/0", headers=H).status_code == 200  # the other client
     r = client.delete(f"/api/exclusions/0?expect={preview['config_hash']}", headers=H)
-    assert r.status_code == 412 and r.json()["stale_preview"] and "preview the change again" in r.json()["error"]
+    assert r.status_code == 409 and r.json()["stale_preview"] and "preview the change again" in r.json()["error"]
     assert [e["rules"] for e in client.get("/api/config", headers=H).json()["exclusions"]] == [["942100"]]
     fresh = client.delete("/api/exclusions/0?dry_run=true", headers=H).json()
     assert client.delete(f"/api/exclusions/0?expect={fresh['config_hash']}", headers=H).status_code == 200
@@ -191,7 +191,7 @@ def test_apply_takes_the_preview_hash_too(client, basic_config, watcher):
     preview = client.post("/api/apply?dry_run=true", headers=H).json()
     assert client.post(f"/api/apply?expect={preview['config_hash']}", headers=H).status_code == 200
     Path(basic_config.config_file).write_text(Path(basic_config.config_file).read_text() + "paranoia: 2\n")
-    assert client.post(f"/api/apply?expect={preview['config_hash']}", headers=H).status_code == 412
+    assert client.post(f"/api/apply?expect={preview['config_hash']}", headers=H).json()["stale_preview"] is True
 
 
 # ---------------------------------------------------------------- strict query parameters (review of #11, M2)
@@ -304,3 +304,44 @@ def test_servers_never_trust_forwarded_headers(basic_config, monkeypatch):
     basic_config.api_enabled = basic_config.mcp_http_enabled = True
     server._servers(basic_config, TOKEN)
     assert len(seen) == 2 and all(k["proxy_headers"] is False for k in seen)
+
+
+# review of #11, M1: removal by position can also name what it expects there (CLI and MCP have no preview step)
+def test_exclusion_removal_checks_the_expected_exclusion(client, basic_config, watcher, capsys):
+    from openwaf import cli
+
+    for rule in ("913100", "942100"):
+        client.post("/api/exclusions", headers=H, json={"rules": [rule], "site": "app.example.com"})
+    r = client.request("DELETE", "/api/exclusions/0", headers=H, json={"rules": ["942100"]})
+    assert r.status_code == 409 and "not the expected one" in r.json()["error"]
+    assert len(client.get("/api/config", headers=H).json()["exclusions"]) == 2  # nothing removed
+    r = client.request("DELETE", "/api/exclusions/0", headers=H, json={"rules": "913100", "site": "app.example.com"})
+    assert r.status_code == 200 and r.json()["change"]["removed"]["rules"] == ["913100"]
+    assert cli.main(["exclusion", "del", "0", "--rules", "913100"]) == 1  # 942100 is #0 now
+    assert "not the expected one" in capsys.readouterr().err
+    assert client.request("DELETE", "/api/exclusions/0", headers=H, json={"bogus": 1}).status_code == 422
+    assert cli.main(["exclusion", "del", "0", "--rules", "942100"]) == 0
+
+
+def test_lists_update_refuses_expect(client):
+    r = client.post(f"/api/lists/update?expect={'0' * 64}", headers=H)
+    assert r.status_code == 400 and "no expect" in r.json()["error"]
+
+
+def test_mcp_exclusion_remove_expected_rules(basic_config, watcher):
+    import anyio
+    from mcp import Client
+
+    from openwaf import mcp_server
+
+    Service(basic_config).exclusion_add("913100")
+
+    async def main():
+        async with Client(mcp_server.build(lambda: Service(basic_config, interface="mcp"))) as c:
+            wrong = await c.call_tool("exclusion_remove", {"index": 0, "expected_rules": "942100"})
+            right = await c.call_tool("exclusion_remove", {"index": 0, "expected_rules": "913100"})
+            return wrong, right
+
+    wrong, right = anyio.run(main)
+    assert wrong.is_error and "not the expected one" in wrong.content[0].text
+    assert not right.is_error and right.structured_content["change"]["removed"]["rules"] == ["913100"]

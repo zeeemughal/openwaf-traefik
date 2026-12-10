@@ -141,7 +141,7 @@
 
   <section class="card">
     <h2>Per-app settings (labels)</h2>
-    {#if status.data && !status.data.engine_key}
+    {#if status.data && !status.data.engine_key && config.data?.labels.allowed}
       <Notice tone="warn">
         No engine key: the engine ignores every per-app setting. Run
         <code>docker exec openwaf-backend openwaf labels key</code> and set the key as <code>engineKey</code> on
