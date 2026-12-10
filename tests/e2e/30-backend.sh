@@ -108,3 +108,61 @@ check "REST API without token -> 401" test "$(api_status /api/status)" = 401
 check "REST API with token -> 200" test "$(api_status /api/status "$TOKEN")" = 200
 check "MCP over stdio: tools, annotations, calls" mcp_smoke
 check "audit trail records changes" audit_has "custom-rules set"
+
+echo "== backend: explain suggests a narrow exclusion that works in the engine; target check; canary defaults"
+DB_JSON='{"sql":"SELECT id FROM t WHERE a=1 UNION SELECT password FROM users--","conid":"e2e"}'
+db_query() { # PATH - a database UI's JSON request (SQL in the "sql" field)
+  curl -s -o /dev/null -w '%{http_code}' -H "Host: $A" -H "Content-Type: application/json" --data "$DB_JSON" "$U$1"
+}
+blocked_uid() { # PATH - unique id of the newest blocked event for PATH (waits up to 10 s for the audit log)
+  local _ uid
+  for _ in $(seq 1 10); do
+    uid=$(ow --json logs --site $A --action blocked --limit 20 |
+      jq -r --arg p "$1" '[.[] | select(.uri | startswith($p))][0].unique_id // empty')
+    [ -n "$uid" ] && { echo "$uid"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+suggested() { ow --json explain "$1" | jq -r '.suggested_exclusions[].command'; }
+apply_suggestions() { # UID - run every suggested `openwaf exclusion add ...` command as printed
+  local cmd count=0
+  while IFS= read -r cmd; do # stdin of `exec` is /dev/null: it would swallow the remaining commands
+    [ -n "$cmd" ] && { eval "dc exec -T backend $cmd" </dev/null >/dev/null 2>&1 || return 1; count=$((count + 1)); }
+  done < <(suggested "$1")
+  [ "$count" -gt 0 ]
+}
+check "JSON body with SQL blocked" test "$(db_query /sessions/execute-query)" = 403
+uid=$(blocked_uid /sessions/execute-query)
+check "explain: JSON field named ARGS:sql (no json. prefix), CRS tag, exact path" \
+  grep -qx 'openwaf exclusion add --rule tag:attack-sqli --site app.localhost --path /sessions/execute-query --match exact --target ARGS:sql' <<< "$(suggested "$uid")"
+check "suggested exclusion applied" apply_suggestions "$uid"
+check "the same request now passes" test "$(db_query /sessions/execute-query)" = 200
+check "the same SQL on another path is still blocked" test "$(db_query /sessions/other)" = 403
+expect "SQL in another field on that path is still blocked" 403 $A -H "Content-Type: application/json" \
+  --data '{"q":"1 UNION SELECT password FROM users--"}' "$U/sessions/execute-query"
+check "exclusion del" ow exclusion del 0
+check "blocked again without the exclusion" test "$(db_query /sessions/execute-query)" = 403
+expect "LFI (query string + raw URI) blocked" 403 $A "$U/files/?f=../../../../etc/passwd"
+uid=$(blocked_uid /files/)
+check "LFI: one suggestion per variable (REQUEST_URI_RAW, ARGS:f)" test "$(suggested "$uid" | grep -c -e '--target REQUEST_URI_RAW$' -e '--target ARGS:f$')" = 2
+check "LFI: all suggestions accepted by httpd -t" apply_suggestions "$uid"
+check "LFI: two exclusions added" test "$(ow --json exclusion list | jq length)" = 2
+expect "LFI request passes with the suggested exclusions" 200 $A "$U/files/?f=../../../../etc/passwd"
+expect "LFI on another path still blocked" 403 $A "$U/other/?f=../../../../etc/passwd"
+clear_exclusions() {
+  while [ "$(ow --json exclusion list | jq length)" -gt 0 ]; do ow exclusion del 0 >/dev/null || return 1; done
+}
+check "exclusions removed" clear_exclusions
+wrong_target_warns() {
+  ow exclusion add --rule tag:attack-sqli --site $A --path /sessions/execute-query --match exact \
+    --target ARGS:json.sql 2>&1 | grep -q 'ARGS:json.sql never seen.*seen:.*ARGS:sql'
+}
+check "exclusion add warns about a target that never matched (ARGS:json.sql)" wrong_target_warns
+check "the warned exclusion was still added (and is removed)" ow exclusion del 0
+check "no exclusions left" test "$(ow --json exclusion list | jq length)" = 0
+canary_defaults() { # no OPENWAF_TEST_URL / OPENWAF_TEST_HOST: Traefik's host + a discovered block-mode site
+  dc exec -T -e OPENWAF_TEST_URL= -e OPENWAF_TEST_HOST= backend openwaf test | grep -q 'http://traefik with Host app.localhost (from Traefik, mode block)'
+}
+check "canary without --url/--host uses Traefik and a discovered site" canary_defaults
+check "openwaf mcp-check (generic MCP self-check)" ow mcp-check
