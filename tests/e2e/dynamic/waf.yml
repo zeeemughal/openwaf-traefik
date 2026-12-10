@@ -11,3 +11,4 @@ http:
           maxBodyBytes: 10485760
           failOpen: false
           errorStatus: 502
+          engineKey: "@ENGINE_KEY@"   # replaced by lib.sh (stack_up) with the backend's engine key

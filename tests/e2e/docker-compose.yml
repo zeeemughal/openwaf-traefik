@@ -102,8 +102,10 @@ services:
       - OPENWAF_TEST_URL=http://traefik
       - OPENWAF_TEST_HOST=app.localhost
       - OPENWAF_COLLECT_INTERVAL=3
+      - OPENWAF_ENGINE_KEY_FILE=/engine-key   # the same key as engineKey in run/dynamic/waf.yml (lib.sh)
     volumes:
       - backend-data:/data
+      - ./run/engine-key:/engine-key:ro
       - ./run/rules:/rules
       - ./run/status:/status:ro
       - ./run/logs:/var/log/modsec

@@ -58,6 +58,41 @@ check "openwaf sites: applied settings (settings instance first)" \
   sites_show "labels: inspected by waf@file; applied: mode=monitor paranoia=2 exclude_rules=913100"
 check "openwaf sites: ignored settings (entrypoint first)" sites_show "already inspected by waf@file"
 
+echo "== per-app settings: only with the engine key (anybody reaching the engine directly, an old plugin)"
+backend_config labels.yml
+check "labels policy (stricter_only: false) applied" ow apply
+to_engine() { # KEY-HEADER... - status of an SQLi with X-OpenWAF-Mode: off sent straight to the engine (no plugin)
+  local m="eng-$RANDOM"
+  dc exec -T traefik wget -q -S -O /dev/null --header "Host: $A" --header "X-OpenWAF-Mode: off" "$@" \
+    "http://waf:8080/?$m=1%27%20UNION%20SELECT%20password%20FROM%20users--" 2>&1 |
+    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+check "no key: X-OpenWAF-Mode: off ignored, SQLi blocked" test "$(to_engine)" = 403
+check "wrong key: ignored, SQLi blocked" test "$(to_engine --header "X-OpenWAF-Key: wrong-key-0123456789abcdefghijklmno")" = 403
+check "the right key (positive control): mode=off applies" test "$(to_engine --header "X-OpenWAF-Key: $ENGINE_KEY")" = 200
+expect "keyed request through the plugin, blocked (key in the audit log entry?)" 403 $L -A "keycheck" "$U/$SQLI_QS"
+key_nowhere() {
+  ow collect >/dev/null
+  sleep 1
+  ! grep -aq "$ENGINE_KEY" run/logs/audit.log &&
+    ! dc logs 2>&1 | grep -q "$ENGINE_KEY" &&
+    ! dc exec -T backend cat /data/audit-trail.jsonl | grep -q "$ENGINE_KEY" &&
+    ! { ow --json logs --action all --hours 1 --limit 500; ow --json status; ow --json sites; ow config; } 2>&1 |
+      grep -q "$ENGINE_KEY" &&
+    ! for path in /api/status /api/config /api/sites "/api/logs?action=all&hours=1" /api/audit; do
+      dc exec -T traefik wget -q -O - --header "Authorization: Bearer $TOKEN" "http://backend:8080$path"
+    done 2>&1 | grep -q "$ENGINE_KEY"
+}
+check "the engine key is in no log, audit trail, event or CLI output" key_nowhere
+masked() { # the engine's audit log masks the header (sanitiseRequestHeader); the stored event too
+  local uid
+  uid=$(grep -a keycheck run/logs/audit.log | tail -1 | jq -r '.transaction.transaction_id // .transaction.id')
+  local key='.request.headers | to_entries[] | select(.key | ascii_downcase == "x-openwaf-key") | .value'
+  grep -a keycheck run/logs/audit.log | tail -1 | jq -e "$key | test(\"^[*]+\$\")" >/dev/null &&
+    ow --json explain "$uid" | jq -e "$key == \"(removed)\"" >/dev/null
+}
+check "the key header is masked in the audit log and not stored" masked
+
 echo "== per-app settings: spoofed headers and admin locks"
 expect "client X-OpenWAF-Mode: off does not switch the WAF off" 403 $A -H "X-OpenWAF-Mode: off" "$U/$SQLI_QS"
 expect "client X-OpenWAF-Exclude does not exclude"      403 $A -H "X-OpenWAF-Exclude: ,913100," -A "Nikto/2.5.0" "$U/"

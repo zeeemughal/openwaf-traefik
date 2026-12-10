@@ -59,7 +59,10 @@ SCRIPT_SEGMENT_RX = r"\.(?:php[0-9]?|phtml|phar|pl|py|cgi|fcgi|asp|aspx|jsp|shtm
 NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;"
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
-# per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients
+# per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
+# rules act on them only together with the engine key (enginekey.py)
+LABEL_KEY_HEADER = "REQUEST_HEADERS:X-OpenWAF-Key"
+LABEL_FLAG = ("TX:OPENWAF_LABELS", "@eq 1", "t:none")  # set by the key rule
 LABEL_MODE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Mode"
 LABEL_PARANOIA_HEADER = "REQUEST_HEADERS:X-OpenWAF-Paranoia"
 LABEL_EXCLUDE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Exclude"  # ",942100,tag:attack-sqli,"
@@ -78,6 +81,7 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
+    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = per-app settings are ignored
 
 
 @dataclass
@@ -403,13 +407,36 @@ def site_rules(build: _Build) -> list[str]:
     return out
 
 
+def engine_key_rules(build: _Build) -> list[str]:
+    """Before everything that may `allow`: mask the engine key in the audit log (always - also when no key is
+    configured, a plugin may still send one), and mark requests that carry the right key (tx.openwaf_labels = 1).
+    The rule holds the key's SHA-1, not the key."""
+    out = [
+        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,'
+        f'sanitiseRequestHeader:{LABEL_KEY_HEADER.split(":", 1)[1]}"'
+    ]
+    digest = build.ctx.engine_key_sha1
+    if build.cfg.labels.allowed and digest:
+        out.append(
+            f'SecRule {LABEL_KEY_HEADER} "@streq {digest}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,t:hexEncode,'
+            'pass,nolog,setvar:tx.openwaf_labels=1"'
+        )
+    return out
+
+
+def labels_active(build: _Build) -> bool:
+    """Label rules are generated only when labels are allowed and the engine key is set."""
+    return build.cfg.labels.allowed and bool(build.ctx.engine_key_sha1)
+
+
 def relax_rule(build: _Build) -> list[str]:
     """Tell the plugin (response header X-OpenWAF-Labels-Relax) that per-app settings may relax protection, so it
-    honours failOpen / skipStaticFiles from a settings-only instance. First rule: set on every inspected request."""
+    honours failOpen / skipStaticFiles from a settings-only instance. Early: set on every inspected request that
+    carries the engine key."""
     labels = build.cfg.labels
-    if not labels.allowed or labels.stricter_only:
+    if not labels_active(build) or labels.stricter_only:
         return []
-    return [f'SecAction "id:{ruleids.LABEL_RELAX},phase:1,t:none,pass,nolog,setenv:{RELAX_ENV}=1"']
+    return chain(ruleids.LABEL_RELAX, [LABEL_FLAG], "pass,nolog", f"setenv:{RELAX_ENV}=1")
 
 
 def rate_key(rule: RateLimit) -> str:
@@ -519,50 +546,46 @@ def rate_rules(build: _Build) -> list[str]:
 
 def label_rules(build: _Build) -> list[str]:
     """Per-app settings from the plugin's X-OpenWAF-* headers (Traefik / Docker labels), within openwaf.yml
-    `labels:`. Run after the global and per-site settings (labels win), before the monitor threshold rule.
-    stricter_only: only mode=block and a higher paranoia level apply. Exclusions only for refs listed in
-    labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every allowed ref is its own rule)."""
+    `labels:`, only on requests with the engine key (LABEL_FLAG). Run after the global and per-site settings (labels
+    win), before the monitor threshold rule. stricter_only: only mode=block and a higher paranoia level apply (the
+    detection level is raised too, never lowered). Exclusions only for refs listed in labels.exclude_rules
+    (ModSecurity does not expand macros in ctl:, so every allowed ref is its own rule)."""
     labels = build.cfg.labels
-    if not labels.allowed:
+    if not labels_active(build):
         return []
     mode_ids = ruleids.LABEL_MODE
-    out = [
-        f'SecRule {LABEL_MODE_HEADER} "@streq block" "id:{mode_ids["block"]},phase:1,t:none,pass,nolog,'
-        'setvar:tx.openwaf_monitor=0"'
-    ]
+    out = chain(mode_ids["block"], [LABEL_FLAG, (LABEL_MODE_HEADER, "@streq block", "t:none")], "pass,nolog",
+                "setvar:tx.openwaf_monitor=0")  # fmt: skip
     if not labels.stricter_only:
-        out.append(
-            f'SecRule {LABEL_MODE_HEADER} "@streq monitor" "id:{mode_ids["monitor"]},phase:1,t:none,pass,nolog,'
-            'setvar:tx.openwaf_monitor=1"'
-        )
+        out += chain(mode_ids["monitor"], [LABEL_FLAG, (LABEL_MODE_HEADER, "@streq monitor", "t:none")], "pass,nolog",
+                     "setvar:tx.openwaf_monitor=1")  # fmt: skip
         # off: the CRS is switched off for this request; OpenWAF's own rules above (lists, countries, access rules,
         # rate limits) have already run
-        out.append(
-            f'SecRule {LABEL_MODE_HEADER} "@streq off" "id:{mode_ids["off"]},phase:1,t:none,pass,nolog,'
-            'ctl:ruleEngine=Off"'
-        )
+        out += chain(mode_ids["off"], [LABEL_FLAG, (LABEL_MODE_HEADER, "@streq off", "t:none")], "pass,nolog",
+                     "ctl:ruleEngine=Off")  # fmt: skip
     for level, rule_id in ruleids.LABEL_PARANOIA.items():
-        levels = f"setvar:tx.blocking_paranoia_level={level},setvar:tx.detection_paranoia_level={level}"
+        header = (LABEL_PARANOIA_HEADER, f"@streq {level}", "t:none")
         if not labels.stricter_only:
-            out.append(
-                f'SecRule {LABEL_PARANOIA_HEADER} "@streq {level}" "id:{rule_id},phase:1,t:none,pass,nolog,{levels}"'
-            )
-        elif level > 1:  # only raise it
+            levels = f"setvar:tx.blocking_paranoia_level={level},setvar:tx.detection_paranoia_level={level}"
+            out += chain(rule_id, [LABEL_FLAG, header], "pass,nolog", levels)
+        elif level > 1:  # only raise them: blocking where it is lower, detection where it is lower (CRS 901500
+            # rejects detection < blocking; a site may detect at a higher level than it blocks)
+            out += chain(rule_id, [LABEL_FLAG, header, ("TX:BLOCKING_PARANOIA_LEVEL", f"@lt {level}", "t:none")],
+                         "pass,nolog", f"setvar:tx.blocking_paranoia_level={level}")  # fmt: skip
             out += chain(
-                rule_id,
-                [
-                    (LABEL_PARANOIA_HEADER, f"@streq {level}", "t:none"),
-                    ("TX:BLOCKING_PARANOIA_LEVEL", f"@lt {level}", "t:none"),
-                ],
+                ruleids.LABEL_DETECTION[level],
+                [LABEL_FLAG, header, ("TX:DETECTION_PARANOIA_LEVEL", f"@lt {level}", "t:none")],
                 "pass,nolog",
-                levels,
+                f"setvar:tx.detection_paranoia_level={level}",
             )
     if not labels.stricter_only:
         for n, ref in enumerate(labels.exclude_rules, start=1):
             ctl = f"ctl:ruleRemoveByTag={ref[4:]}" if ref.startswith("tag:") else f"ctl:ruleRemoveById={ref}"
-            out.append(
-                f'SecRule {LABEL_EXCLUDE_HEADER} "@contains {esc("," + ref + ",")}" '
-                f'"id:{BLOCKS["label_exclusions"].id(n)},phase:1,t:none,pass,nolog,{ctl}"'
+            out += chain(
+                BLOCKS["label_exclusions"].id(n),
+                [LABEL_FLAG, (LABEL_EXCLUDE_HEADER, f"@contains {esc(',' + ref + ',')}", "t:none")],
+                "pass,nolog",
+                ctl,
             )
     return out
 
@@ -632,6 +655,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     before = [
         HEADER,
         HOST_NORMALISER,
+        *engine_key_rules(build),
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),

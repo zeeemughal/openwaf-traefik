@@ -78,6 +78,11 @@ def render_status(status: dict[str, Any]) -> str:
     collected = status["collector"]
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
     lines.append("lists:      " + render_lists_auto(status.get("lists_auto") or {}))
+    lines.append(
+        "labels:     engine key set"
+        if status.get("engine_key")
+        else "labels:     no engine key - per-app settings are ignored (`openwaf labels key`)"
+    )
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 
@@ -349,6 +354,20 @@ def cmd_labels_set(service: Service, args: argparse.Namespace) -> int:
     )
 
 
+def cmd_labels_key(service: Service, args: argparse.Namespace) -> int:
+    """Print the engine key (only the key on stdout, so `$(openwaf labels key)` works); notes go to stderr."""
+    key, result = service.engine_key(new=args.new)
+    print(key)
+    if result["created"]:
+        print(f"engine key {'replaced' if args.new else 'created'} in {result['file']}", file=sys.stderr)
+        if not result["ok"]:
+            print(f"WARNING: the rules were not re-applied: {(result.get('apply') or {}).get('error') or result}"
+                  " - run `openwaf apply`", file=sys.stderr)  # fmt: skip
+    print("set it as `engineKey` on the inspecting OpenWAF middleware (Traefik dynamic configuration); keep it "
+          "secret", file=sys.stderr)  # fmt: skip
+    return 0 if result["ok"] else 1
+
+
 def cmd_labels_show(service: Service, args: argparse.Namespace) -> int:
     policy = service.show_config()["labels"]
     if args.json:
@@ -583,6 +602,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     labels = build.group("labels", "what per-app settings from Traefik / Docker labels may do")
     _sub(labels, "show", "print the labels policy (openwaf.yml labels:)", cmd_labels_show)
+    labels_key = _sub(labels, "key", "print the engine key for the plugin's engineKey (created when missing)",
+                      cmd_labels_key)  # fmt: skip
+    labels_key.add_argument("--new", action="store_true", help="replace the key (then update engineKey in Traefik)")
     labels_set = _sub(labels, "set", "change the labels policy", cmd_labels_set, no_apply=True)
     labels_set.add_argument("--allowed", choices=["on", "off"], help="off: label settings are ignored")
     labels_set.add_argument("--stricter-only", choices=["on", "off"], help="on: labels may only tighten protection")

@@ -54,8 +54,11 @@ RATE_COLLECTIONS = {"ip": 4104001, "resource": 4104004, "session": 4104005, "use
 RATE_RULES_PER_COLLECTION = 10
 RATE_IDS_PER_RULE = 5  # rule n: BLOCKS["rate_limits"].id(n) + 0..4 (scope, start window, count, first hit, repeats)
 LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
+LABEL_KEY_SANITISE = 4108005  # mask X-OpenWAF-Key in the audit log (always)
+LABEL_KEY = 4108006  # the request carries the engine key: tx.openwaf_labels = 1
 LABEL_MODE = {"block": 4108002, "monitor": 4108003, "off": 4108004}
 LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}
+LABEL_DETECTION = {2: 4108022, 3: 4108023, 4: 4108024}  # stricter_only: raise the detection level too (never lower)
 
 # growing blocks
 BLOCKS = {

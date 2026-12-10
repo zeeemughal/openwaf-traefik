@@ -161,7 +161,19 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Per-app settings (labels).** The plugin options `mode`, `paranoia`, `excludeRules` go to the engine as
   `X-OpenWAF-Mode/-Paranoia/-Exclude`; every `X-OpenWAF-*` header from a client is deleted from the request (before
   the engine copy is built and before the app sees it). The generated rules apply them after the global and per-site
-  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. Defaults are the secure choice:
+  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10): the
+  engine must not take these headers from whoever reaches it - an older plugin (the catalog v0.1.0 does not strip
+  them) or another proxy forwards a client's own `X-OpenWAF-Mode: off`. The backend creates a random key
+  (`openwaf labels key`, `$OPENWAF_DATA/engine-key`), the inspecting middleware sends it (`engineKey` ->
+  `X-OpenWAF-Key`), and every label rule (and the relax announcement) is chained on `tx.openwaf_labels`, set by
+  `SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq <sha1>" "t:sha1,t:hexEncode"` - the rules hold the SHA-1, not the
+  key (ModSecurity 2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant). No key file:
+  no label rules at all (fail safe). `sanitiseRequestHeader` masks the header in the audit log (verified in the e2e
+  engine: `"X-OpenWAF-Key":"****..."`), the collector drops it too; the CLI is the only interface that prints the
+  key. Both checks run before the first rule that can `allow`. Considered: the key in `openwaf.yml` (simplest to
+  write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit trail - would need
+  redaction) and a plugin-version handshake (cannot authenticate anything). Not covered: whoever can read Traefik's
+  dynamic configuration or API can read the key - with it they get exactly what `labels:` allows an app. Defaults are the secure choice:
   `allowed: true`, `stricter_only: true` (only `mode=block` and a higher paranoia; set `false` on single-owner servers).
   ModSecurity 2 does not expand macros in `ctl:` (tested: `ctl:ruleRemoveById=%{TX.1}` removes nothing), so app
   exclusions need an admin allowlist (`labels.exclude_rules`), one generated rule per entry. Label `off` switches

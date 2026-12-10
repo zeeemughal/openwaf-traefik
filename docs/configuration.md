@@ -143,6 +143,27 @@ What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`,
 only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
 `openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
 
+**Engine key (required for per-app settings).** The engine applies per-app settings only on requests that carry the
+engine key, sent by the inspecting middleware (plugin option `engineKey`, header `X-OpenWAF-Key`). Without it, an
+older plugin or any other proxy in front of the engine that forwards a client's own `X-OpenWAF-Mode: off` would let
+the client switch the WAF off (with `stricter_only: false`). Set it up once:
+
+```
+docker exec openwaf-backend openwaf labels key        # creates the key (first time) and prints it
+```
+
+and put it on the inspecting middleware in Traefik's dynamic configuration (`deploy/dynamic/openwaf.yml`):
+`engineKey: <key>`. The key file is `$OPENWAF_DATA/engine-key` (0600, `OPENWAF_ENGINE_KEY_FILE` to use another one,
+e.g. a Docker secret). No key file = no label rules at all: label headers are ignored (fail safe), and so are
+`failOpen` / `skipStaticFiles` from settings instances. The generated rules contain only the key's SHA-1; the engine
+masks the header in its audit log, the collector never stores it, and no REST / MCP answer or audit entry contains
+it (only `openwaf labels key` on the CLI prints it). `openwaf labels key --new` replaces it (and re-applies the
+rules) - update `engineKey` in Traefik right after; until then per-app settings are ignored. The key is in Traefik's
+dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
+this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`
+(after v0.1.0); older plugins send no key, so their label settings are ignored. `openwaf sites` reports an
+inspecting middleware without `engineKey` or with a different one.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `allowed` | `true` | `false`: label settings are ignored. |
@@ -179,6 +200,7 @@ or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<v
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
 | `excludeRules` | – | Per-app rule exclusions, comma separated: `942100,tag:attack-sqli` (only refs in `labels.exclude_rules`). |
 | `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
+| `engineKey` | – | Inspecting instances: the backend's engine key (`openwaf labels key`, 32-128 characters), sent to the engine as `X-OpenWAF-Key`. Per-app settings (this instance's and a settings instance's) apply only with it. Not needed on `settingsOnly` instances. |
 
 **Per-app settings.** `mode`, `paranoia` and `excludeRules` travel to the engine as `X-OpenWAF-Mode`,
 `X-OpenWAF-Paranoia` and `X-OpenWAF-Exclude`; the plugin removes every `X-OpenWAF-*` header a client sends. A request
@@ -201,7 +223,12 @@ request (in the request context, invisible to clients and apps); later instances
 
 `failOpen` and `skipStaticFiles` are decided by the plugin itself: an inspecting instance always uses its own; from a
 settings instance they relax protection and are used only when `labels` allows it (`allowed`, `stricter_only:
-false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`.
+false`) and the engine key matches - the engine tells the plugin with `X-OpenWAF-Labels-Relax`. The plugin learns
+that from the engine's answers, so after a Traefik restart a settings instance's `failOpen` applies only once the
+engine has answered (while it has been unreachable since the start, requests get `errorStatus` - the safe side). An
+instance that fails open marks the request as handled: a later instance in the chain does not ask the engine again.
+`skipStaticFiles` never skips paths with `;`, a backslash, an encoded `/` or `\`, or a script before the file name
+(`/wp-login.php/x.css`).
 
 ## Environment variables (backend container)
 
@@ -231,6 +258,7 @@ false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`.
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+| `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` | The engine key for per-app settings (created by `openwaf labels key`; see [`labels`](#labels-per-app-settings-from-traefik--docker-labels)). |
 
 ### Engine (`openwaf-engine` container)
 

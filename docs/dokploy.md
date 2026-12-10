@@ -129,7 +129,8 @@ middlewares: an app's label settings (`traefik.http.middlewares.<name>.plugin.op
 (the request is inspected once, by the entrypoint middleware; the plugin logs it and `openwaf sites` shows it as
 ignored). Tune single apps in `openwaf.yml` instead: `openwaf site set <host> --mode monitor`, exclusions, rate
 limits. Label settings work when an app's router has a settings-only instance in front of an inspecting one and its
-entrypoint has no OpenWAF middleware (see [configuration](configuration.md#plugin-options-traefik-middleware)).
+entrypoint has no OpenWAF middleware, and the inspecting middleware has the backend's engine key (`engineKey`, printed
+by `docker exec openwaf-backend openwaf labels key`; see [configuration](configuration.md#labels-per-app-settings-from-traefik--docker-labels)).
 
 ## False positives: exclusions (example: a database UI)
 
@@ -177,7 +178,8 @@ sites are back online, **unprotected**.
 ## Preferred: catalog plugin
 
 Once `github.com/zeeemughal/traefik-openwaf` (v0.1.0) is listed in the Traefik plugin catalog, use it instead of the
-local plugin: Traefik downloads it at start, so a re-created container keeps working (Traefik needs outbound access
+local plugin (per-app label settings need a release with `engineKey`, after v0.1.0 - with v0.1.0 they are
+ignored): Traefik downloads it at start, so a re-created container keeps working (Traefik needs outbound access
 to the catalog when it starts). In `traefik.yml`, replace the `localPlugins` block with:
 
 ```yaml

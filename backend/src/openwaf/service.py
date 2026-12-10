@@ -27,7 +27,20 @@ from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, autoupdate, collector, config, discovery, generator, labels, lists, remoteip, sites, suggest
+from . import (
+    audit,
+    autoupdate,
+    collector,
+    config,
+    discovery,
+    enginekey,
+    generator,
+    labels,
+    lists,
+    remoteip,
+    sites,
+    suggest,
+)
 from .choices import (
     DEFAULT_AUDIT_ENTRIES,
     DEFAULT_LOG_LIMIT,
@@ -103,6 +116,7 @@ class StatusResult(TypedDict, total=False):
     sites: dict[str, str]
     counts: dict[str, Any]
     rules_in_sync: bool
+    engine_key: bool  # an engine key is set (per-app settings can apply); never the key itself
     warnings: list[str]
 
 
@@ -163,6 +177,7 @@ class Service:
             lists_path=self.settings.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
             geo_nets=self.lists.geo_nets,
             list_text=self.lists.text,
+            engine_key_sha1=self.engine_key_sha1(),
         )
 
     def generate(self, cfg: Config) -> dict[str, str]:
@@ -293,6 +308,7 @@ class Service:
             ).status(),
             "lists": self.lists.summary(),
             "lists_auto": self.lists_auto_status(),
+            "engine_key": bool(self.engine_key_sha1()),
             "warnings": self._warnings(),
         }
         try:
@@ -323,6 +339,10 @@ class Service:
             log.info("rules_in_sync unknown: %s", error)
             out["rules_in_sync"] = False
         return out
+
+    def engine_key_sha1(self) -> str:
+        """Digest of the engine key ("" = none). The key itself never leaves `engine_key()`."""
+        return enginekey.digest(enginekey.read(self.settings.engine_key_file))
 
     def lists_auto_status(self) -> dict[str, Any]:
         """Automatic list updates by `openwaf serve`: schedule, last round, its error."""
@@ -380,7 +400,7 @@ class Service:
         for found in out["discovered"]:
             mode = sites.host_mode(modes, found["host"])
             found["mode"] = mode
-            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels)
+            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels, self.engine_key_sha1())
             if chain is not None:
                 found["labels"] = dict(chain)
                 found["mode"] = labels.effective_mode(mode, chain["applied"])
@@ -805,6 +825,31 @@ class Service:
 
         arguments = {"allowed": allowed, "stricter_only": stricter_only, "exclude_rules": exclude_rules}
         return self._change("labels set", arguments, mutate, apply_now)
+
+    def engine_key(self, new: bool = False) -> tuple[str, dict[str, Any]]:
+        """The engine key for the plugin's `engineKey` (created when missing; `new` replaces it), and the result of
+        re-applying the rules when it was created or replaced. CLI only - no other interface returns the key; the
+        audit trail records the command, never the key. Raises OpError when the key file cannot be written."""
+        path = self.settings.engine_key_file
+        key = "" if new else enginekey.read(path)
+        result: dict[str, Any] = {"ok": True, "created": not key, "file": path}
+        if not key:
+            try:
+                key = enginekey.create(path)
+            except OSError as error:
+                result = {"ok": False, "error": f"cannot write the engine key {path}: {error}"}
+                self._audit("labels key", {"new": new}, result)
+                raise OpError(result["error"], result) from None
+            try:
+                with self._locked():
+                    outcome = self._apply_files(self.generate(self.load()))
+                result["apply"] = outcome.as_dict()
+                result["ok"] = outcome.ok
+            except (ConfigError, generator.GenerateError, OSError) as error:
+                result["apply"] = {"ok": False, "error": str(error)}
+                result["ok"] = False
+            self._audit("labels key", {"new": new}, result)
+        return key, result
 
     def lists_update(self, names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises

@@ -95,6 +95,7 @@ CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 
 # a repeat hit of a rate limit (no rule message): its counter variable (older versions: IP:rl<hash>_c / _ban)
 RATE_REPEAT_RE = re.compile(r"\b(?:IP|RESOURCE|SESSION|USER):rl[0-9a-f]+(?:_(?:c|ban))?\b", re.I)
+SECRET_HEADER = "x-openwaf-key"  # the plugin's engine key (enginekey.py)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -335,9 +336,12 @@ def store(
         body = "\n".join(x if isinstance(x, str) else json.dumps(x) for x in body)
     if isinstance(body, str) and len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n... [truncated]"
+    headers = request.get("headers", {})
+    if isinstance(headers, dict):  # the engine masks it already (sanitiseRequestHeader); never store it anyway
+        headers = {k: ("(removed)" if str(k).lower() == SECRET_HEADER else v) for k, v in headers.items()}
     detail = {
         "transaction": transaction,
-        "request": {"request_line": line, "headers": request.get("headers", {}), "body": body or ""},
+        "request": {"request_line": line, "headers": headers, "body": body or ""},
         "response": {"status": response.get("status"), "headers": response.get("headers", {})},
         "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"},
     }

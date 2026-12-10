@@ -15,6 +15,17 @@ once there is a first release.
   prefixes wider than /8 / /16, no update that changes more than half of a list in use without `--force`); the
   automatic update applies the config as it is after the downloads; a damaged scheduler state no longer stops it;
   `OPENWAF_LISTS_UPDATE_INTERVAL` is at least 3600.
+- **Per-app settings need the engine key** (breaking for label users): the engine applied `X-OpenWAF-*` headers
+  from anybody who reached it - with the catalog plugin v0.1.0 (it does not strip them) or another proxy in front,
+  a client could send `X-OpenWAF-Mode: off`. The generated label rules now act only on requests with the backend's
+  engine key (`openwaf labels key`, plugin option `engineKey`); without a key file no label rule is generated. The
+  engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
+  plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
+  `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key
+  is set. Mount the new `engine/rules/openwaf-before.conf` (masks the key before the backend's first apply).
+- Plugin `skipStaticFiles` no longer skips `/wp-login.php/x.css`, `/api/x;.js`, encoded `/` or `\` and backslashes;
+  an instance that fails open marks the request, so a later instance does not ask the engine again.
+- Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
 - Validation rejects names ending in a newline and non-ASCII digits in rule ids.
 - `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
 

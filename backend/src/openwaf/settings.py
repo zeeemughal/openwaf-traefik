@@ -58,6 +58,7 @@ class Settings:
     lists_update_interval: float = 86400.0  # `openwaf serve`: automatic list updates, seconds (0 = off)
     lists_update_jitter: float = 3600.0  # random extra delay, seconds
     log_level: str = "INFO"
+    engine_key_path: str = ""  # "" = <data>/engine-key (property engine_key_file)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -87,6 +88,7 @@ class Settings:
             lists_update_interval=float(_env("OPENWAF_LISTS_UPDATE_INTERVAL", "86400")),
             lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),
             log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
+            engine_key_path=_env("OPENWAF_ENGINE_KEY_FILE"),
         )
 
     @property
@@ -100,6 +102,11 @@ class Settings:
     @property
     def audit_trail(self) -> str:
         return os.path.join(self.data_dir, "audit-trail.jsonl")
+
+    @property
+    def engine_key_file(self) -> str:
+        """The engine key for per-app settings (openwaf/enginekey.py)."""
+        return self.engine_key_path or os.path.join(self.data_dir, "engine-key")
 
     @property
     def lock_file(self) -> str:
