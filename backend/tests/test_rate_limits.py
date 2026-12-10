@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rate limits (ported from OpenWAF for aaPanel): config validation and the generated ModSecurity rules."""
 
+import re
+
 import pytest
 
 from openwaf import config, generator, ruleids
@@ -77,6 +79,8 @@ def test_limit_on_rule_count():
         config.parse({"rate_limits": [*rules, {"name": "one more", "limit": 5}]})
     last_id = ruleids.BLOCKS["rate_limits"].id(limit) + ruleids.RATE_IDS_PER_RULE - 1
     assert last_id < ruleids.BLOCKS["country_exempt_paths"].first
+    used = {int(i) for i in re.findall(r"\bid:(\d+)", before(*rules)) if i.startswith("4104")}
+    assert max(used) <= last_id and ruleids.RATE_IDS_PER_RULE <= ruleids.BLOCKS["rate_limits"].step
 
 
 def test_nothing_generated_without_enabled_rules():
@@ -88,44 +92,111 @@ def test_block_rule_with_penalty():
     text = before(LOGIN)
     base = ruleids.BLOCKS["rate_limits"].id(1)
     key = generator.rate_key(config.parse({"rate_limits": [LOGIN]}).rate_limits[0])
-    assert 'initcol:ip=%{REMOTE_ADDR}"' in text  # the real client (REMOTE_ADDR after mod_remoteip)
+    var, VAR = f"ip.{key}", f"IP:{key.upper()}"
     scope = rule_lines(text, base)
     assert "@beginsWith /login" in scope[0] and "t:urlDecodeUni,t:normalizePath,t:lowercase" in scope[0]
-    assert "@within POST" in scope[1] and "!@eq 1" in scope[2]  # methods, static files are not counted
-    assert f"setvar:tx.{key}=1" in scope[-1] and "setvar" not in "".join(scope[:-1])  # side effects: last link
-    ban = rule_lines(text, base + 1)
-    assert "deny,status:429,nolog,noauditlog" in ban[0] and f"IP:{key.upper()}_BAN" in ban[1]
-    assert "ctl:auditEngine=Off,setenv:OPENWAF_RETRY=120" in ban[1]
-    first = rule_lines(text, base + 4)
-    assert "log,auditlog" in first[0] and "openwaf/ratelimit" in first[0] and "more than 3 requests in 60 s" in first[0]
-    assert "setvar" not in first[0] + first[1]
-    assert f"expirevar:ip.{key}_ban=120" in first[2] and "setenv:OPENWAF_RETRY=120" in first[2]
-    repeat = rule_lines(text, base + 5)
-    assert "nolog,noauditlog" in repeat[0] and "ctl:auditEngine=Off" in repeat[1]  # one log event per episode
+    assert "@rx ^(?:POST)$" in scope[1] and "!@eq 1" in scope[2]  # methods (exact), static files are not counted
+    assert f"setvar:tx.{key}=1,setvar:tx.openwaf_rl_ip=1" in scope[-1] and "setvar" not in "".join(scope[:-1])
+    # the collection is opened only when a rule applies, for the real client (REMOTE_ADDR after mod_remoteip)
+    assert rule_lines(text, ruleids.RATE_COLLECTIONS["ip"]) == [
+        f'SecRule TX:OPENWAF_RL_IP "@eq 1" "id:{ruleids.RATE_COLLECTIONS["ip"]},phase:1,t:none,pass,nolog,'
+        'initcol:ip=%{REMOTE_ADDR}"'
+    ]
+    assert text.index(f"id:{base},") < text.index("initcol:ip") < text.index(f"id:{base + 1},")
+    start = rule_lines(text, base + 1)
+    assert f"&{VAR}" in start[1] and f"setvar:{var}=0,expirevar:{var}=60" in start[1]
+    count = rule_lines(text, base + 2)
+    assert f'{VAR} "@lt 5"' in count[1] and f"setvar:{var}=+1" in count[1]  # stops at limit + 2 (bounded record)
+    first = rule_lines(text, base + 3)
+    assert "deny,status:429,log,auditlog" in first[0] and "openwaf/ratelimit" in first[0]
+    assert "more than 3 requests in 60 s" in first[0] and "setvar" not in first[0]
+    assert f'{VAR} "@eq 4"' in first[1] and f"expirevar:{var}=120," in first[1]  # the ban: expiry = penalty
+    retry = f"setvar:tx.openwaf_retry=%{{ip.__expire_{key}}},setvar:tx.openwaf_retry=-%{{TIME_EPOCH}},"
+    assert retry + "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[1]  # Retry-After = the time left
+    assert first[1].index("expirevar") < first[1].index("__expire_")  # the new expiry first
+    repeat = rule_lines(text, base + 4)
+    assert "deny,status:429,nolog,noauditlog" in repeat[0]  # one log event per episode
+    assert f'{VAR} "@ge 5"' in repeat[1] and "ctl:auditEngine=Off" in repeat[1] and retry in repeat[1]
+    assert f"id:{base + 5}," not in text and "_ban" not in text and "_l=" not in text  # one variable per rule
 
 
 def test_block_rule_without_penalty_retries_after_the_window():
     text = before(dict(LOGIN, penalty=0))
     base = ruleids.BLOCKS["rate_limits"].id(1)
-    assert f"id:{base + 1}," not in text  # no ban rule
-    assert "setenv:OPENWAF_RETRY=60" in rule_lines(text, base + 4)[2]
+    first = rule_lines(text, base + 3)
+    assert "expirevar" not in first[1] and "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[1]
 
 
 def test_count_rule_only_logs():
     text = before(COUNT)
     base = ruleids.BLOCKS["rate_limits"].id(1)
-    first = rule_lines(text, base + 4)
+    first = rule_lines(text, base + 3)
     assert ",pass,log,auditlog," in first[0] and "deny" not in "".join(first)
-    assert "OPENWAF_RETRY" not in text and f"id:{base + 5}," not in text and "_ban" not in text
+    assert "OPENWAF_RETRY" not in text and f"id:{base + 4}," not in text and "expirevar:ip.rl" in text
     assert "tx.openwaf_static" not in text  # count_static: no static detection needed
 
 
 def test_static_detection_get_head_only_and_no_path_info():
     text = before(dict(LOGIN, methods=[]))
-    static = rule_lines(text, ruleids.RATE_SHARED[2])
+    static = rule_lines(text, ruleids.RATE_SHARED[1])
     assert "^(?:GET|HEAD)$" in static[0]
     assert "css|js" in static[1] and "!@rx" in static[2] and "php[0-9]?" in static[2]
     assert "setvar:tx.openwaf_static=1" in static[2]
+
+
+# review PR #10, finding 6: Tomcat / Spring drop `;...` path parameters - /api/x;.js is /api/x, not a static file
+@pytest.mark.parametrize(
+    "path,static",
+    [
+        ("/app.css", True),
+        ("/img/logo.PNG", True),
+        ("/api/users;.js", False),
+        ("/api/users;jsessionid=1.css", False),
+        ("/wp-login.php/x.css", False),
+        ("/x.php5/a.js", False),
+        ("/api/users", False),
+    ],
+)
+def test_static_regexes(path, static):
+    import re
+
+    is_static = bool(re.search(generator.STATIC_RX, path.lower())) and not re.search(
+        generator.NOT_STATIC_RX, path.lower()
+    )
+    assert is_static is static
+
+
+# review PR #10, finding 13: `@within GET POST` is a substring match ("ET", "OS" matched)
+def test_methods_are_matched_exactly():
+    text = before(dict(LOGIN, methods=["GET", "POST"]))
+    assert "@within" not in text and '"@rx ^(?:GET|POST)$"' in text
+
+
+# review PR #10, finding 5: every counter of one IP lives in one ~1 KB SDBM record; ModSecurity silently drops a
+# record that does not fit (verified in the e2e engine: 8 rules on one path stopped counting entirely)
+def test_rules_are_spread_over_collections_with_bounded_records():
+    limit = ruleids.LIMITS["rate_limits"]
+    assert limit == len(ruleids.RATE_COLLECTIONS) * ruleids.RATE_RULES_PER_COLLECTION
+    rules = [{"name": f"r{i}", "limit": 1000000, "penalty": 3600} for i in range(limit)]
+    text = before(*rules)
+    keys = [generator.rate_key(rule) for rule in config.parse({"rate_limits": rules}).rate_limits]
+    for collection, rule_id in ruleids.RATE_COLLECTIONS.items():
+        assert f"id:{rule_id}," in text
+        used = [k for k in keys if f"setvar:{collection}.{k}=+1" in text]
+        assert len(used) == ruleids.RATE_RULES_PER_COLLECTION, collection
+    assert "setsid:rl:%{REMOTE_ADDR}" in text and "setuid:rl:%{REMOTE_ADDR}" in text
+    assert "initcol:resource=rl:%{REMOTE_ADDR}" in text
+    # one variable (plus its expiry) per rule, short names, values bounded by limit + 2 (7 digits)
+    assert all(len(k) == 8 for k in keys) and "_c=" not in text
+    small = before(*rules[:3])  # few rules: only the ip collection is opened
+    assert "initcol:ip=" in small and "resource" not in small and "setsid" not in small
+
+
+def test_colliding_counter_keys_are_an_error(monkeypatch):
+    monkeypatch.setattr(generator, "rate_key", lambda rule: "rl000000")
+    cfg = config.parse({"rate_limits": [{"name": "a", "limit": 1}, {"name": "b", "limit": 1}]})
+    with pytest.raises(generator.GenerateError, match="same counter key"):
+        generator.generate(cfg)
 
 
 def test_site_and_regex_path():

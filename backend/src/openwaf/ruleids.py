@@ -44,8 +44,15 @@ COUNTRY_SITE_RESET = 4105100
 COUNTRY_SITE_SKIP = 4105590
 COUNTRY_GLOBAL = 4105900
 ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}  # fixed: log filters / exclusions keep working
-RATE_SHARED = (4104001, 4104002, 4104003)  # initcol ip, static flag reset, static flag (same ids as OpenWAF aaPanel)
-RATE_IDS_PER_RULE = 6  # rule n: BLOCKS["rate_limits"].id(n) + 0..5
+RATE_SHARED = (4104002, 4104003)  # static flag reset, static flag (same ids as OpenWAF aaPanel)
+# Rate limit counters are stored per client IP in ModSecurity persistent collections. One SDBM record holds about
+# 1 KB: measured in the e2e engine, 13 counters fit next to the built-in fields with an IPv6 key and 7-digit values,
+# 14 do not - and an oversized record is silently not stored (the IP is never counted). So the rules are spread over
+# the four collections ModSecurity 2 can key by IP (`ip`, `resource`, `session`, `user`), at most
+# RATE_RULES_PER_COLLECTION each (headroom for longer keys / counters), which also bounds the number of rules.
+RATE_COLLECTIONS = {"ip": 4104001, "resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
+RATE_RULES_PER_COLLECTION = 10
+RATE_IDS_PER_RULE = 5  # rule n: BLOCKS["rate_limits"].id(n) + 0..4 (scope, start window, count, first hit, repeats)
 LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
 LABEL_MODE = {"block": 4108002, "monitor": 4108003, "off": 4108004}
 LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}
@@ -61,7 +68,7 @@ BLOCKS = {
     "country_groups": Block(4105600, 299),
     "access_rules": Block(4106000, 199, step=5),
     "anon_skips": Block(4107000, 49),
-    "rate_limits": Block(4104000, 50, step=10),  # 6 ids per rule: id(n) .. id(n) + 5
+    "rate_limits": Block(4104000, 40, step=10),  # RATE_IDS_PER_RULE ids per rule; 40 = 4 collections x 10
     "label_exclusions": Block(4108100, 499),
 }
 

@@ -6,6 +6,18 @@ once there is a first release.
 
 ## [Unreleased]
 
+### Review of #10 and #11 (security and correctness fixes)
+- **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
+  rules on one path were enough, verified in the engine). One counter per rule, spread over four IP-keyed
+  collections; at most **40** rules (was 50). `Retry-After` is the time left; a `penalty` shorter than the window
+  is honoured; methods are matched exactly; `/api/x;.js` is not a static file.
+- **Lists**: downloaded lists are checked before they are applied (no special-purpose / private ranges, no
+  prefixes wider than /8 / /16, no update that changes more than half of a list in use without `--force`); the
+  automatic update applies the config as it is after the downloads; a damaged scheduler state no longer stops it;
+  `OPENWAF_LISTS_UPDATE_INTERVAL` is at least 3600.
+- Validation rejects names ending in a newline and non-ASCII digits in rule ids.
+- `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
+
 ### Added
 - **Web UI** (`ui/`, optional container, compose profile `ui`, docs/ui.md): Svelte 5 + TypeScript, ECharts. Sign in
   with the API token; overview (status, events over time, top rules / IPs / countries / sites, canary), sites (modes,

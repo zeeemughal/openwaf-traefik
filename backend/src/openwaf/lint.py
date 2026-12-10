@@ -11,7 +11,7 @@ import re
 
 ID_RE = re.compile(r"\bid:(\d+)")
 CHAIN_RE = re.compile(r"[\",]chain[\",]")
-SIDE_EFFECT_RE = re.compile(r"\b(ctl|setvar|setenv|expirevar|initcol):")
+SIDE_EFFECT_RE = re.compile(r"\b(ctl|setvar|setenv|expirevar|initcol|setsid|setuid|sanitise\w*):")
 
 
 def _unescaped_quotes(line: str) -> int:

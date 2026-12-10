@@ -93,7 +93,8 @@ CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
 CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 """
 
-RATE_REPEAT_RE = re.compile(r"\bIP:rl[0-9a-f]+_(?:c|ban)\b", re.I)  # a repeat hit of a rate limit (no rule message)
+# a repeat hit of a rate limit (no rule message): its counter variable (older versions: IP:rl<hash>_c / _ban)
+RATE_REPEAT_RE = re.compile(r"\b(?:IP|RESOURCE|SESSION|USER):rl[0-9a-f]+(?:_(?:c|ban))?\b", re.I)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"

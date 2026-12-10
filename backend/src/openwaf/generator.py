@@ -51,10 +51,12 @@ HOST_NORMALISER = (
 PATH_T = "t:none,t:urlDecodeUni,t:normalizePath"
 ANON_MSG = {"tor": "Tor exit node", "vpn": "VPN network", "datacenter": "Datacenter / hosting network"}
 ACCESS_ORDER = {"block": 0, "only": 1}
-# rate limits: a static file is GET/HEAD for one of these extensions with no script earlier in the path
-# (/wp-login.php/x.css runs wp-login.php - PATH_INFO - so it is never "static")
+# rate limits: a static file is GET/HEAD for one of these extensions with no script earlier in the path and no `;`
+# (/wp-login.php/x.css runs wp-login.php - PATH_INFO; Tomcat / Spring drop `;...` path parameters, so /api/x;.js is
+# /api/x - neither is "static"). The plugin's skipStaticFiles check (plugin/openwaf.go isStatic) mirrors this.
 STATIC_RX = r"\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|eot|otf|mp4|webm|mp3)$"
 SCRIPT_SEGMENT_RX = r"\.(?:php[0-9]?|phtml|phar|pl|py|cgi|fcgi|asp|aspx|jsp|shtml)/"
+NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;"
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
 # per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients
@@ -411,23 +413,40 @@ def relax_rule(build: _Build) -> list[str]:
 
 
 def rate_key(rule: RateLimit) -> str:
-    """Collection variable name of a rate rule: stable while the name stays (counters survive other edits)."""
-    return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:10]
+    """Collection variable of a rate rule: stable while the name stays (counters survive edits of other rules), short
+    (the per-IP record is small, see ruleids.RATE_COLLECTIONS)."""
+    return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:6]
+
+
+# how each collection is opened for the client IP (session / user have their own actions; the key prefix keeps the
+# records apart from anything else keyed by the address)
+RATE_INIT = {
+    "ip": "initcol:ip=%{REMOTE_ADDR}",
+    "resource": "initcol:resource=rl:%{REMOTE_ADDR}",
+    "session": "setsid:rl:%{REMOTE_ADDR}",
+    "user": "setuid:rl:%{REMOTE_ADDR}",
+}
 
 
 def rate_rules(build: _Build) -> list[str]:
     """Rate limits (ported from OpenWAF for aaPanel, AWS WAF style): per client IP (REMOTE_ADDR after mod_remoteip)
-    and rule, a fixed window; while over the limit the IP gets the rule's status with Retry-After, optionally banned
-    for `penalty` seconds. One log event per IP / rule / episode: repeats are nolog and switch the audit log off.
-    `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules)."""
+    and rule, a fixed window; while over the limit the IP gets the rule's status with Retry-After (the time left),
+    optionally banned for `penalty` seconds. One log event per IP / rule / episode: repeats are nolog and switch the
+    audit log off. `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules).
+
+    One variable per rule and IP: the counter, created with the window as its expiry. It counts up to limit + 2 and
+    stops: limit + 1 = the first request over the limit (logged; with a penalty its expiry is moved to `penalty`
+    seconds from now - the ban), limit + 2 = a repeat. Rules are spread over the IP-keyed collections (at most
+    RATE_RULES_PER_COLLECTION per record); a collection is only opened when one of its rules applies."""
     rules = [rule for rule in build.cfg.rate_limits if rule.enabled]
     if not rules:
         return []
-    initcol, static_reset, static_flag = ruleids.RATE_SHARED
-    out = [
-        "SecMarker OPENWAF_RATE_BEGIN",
-        f'SecAction "id:{initcol},phase:1,t:none,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"',
-    ]
+    keys = [rate_key(rule) for rule in rules]
+    if len(set(keys)) != len(keys):  # 24-bit name hashes: practically never, but never silently share a counter
+        raise GenerateError("two rate limit names have the same counter key - rename one of them")
+    collections = list(ruleids.RATE_COLLECTIONS)
+    out = ["SecMarker OPENWAF_RATE_BEGIN"]
+    static_reset, static_flag = ruleids.RATE_SHARED
     if any(not rule.count_static for rule in rules):
         out.append(f'SecAction "id:{static_reset},phase:1,t:none,pass,nolog,setvar:tx.openwaf_static=0"')
         out += chain(
@@ -435,53 +454,65 @@ def rate_rules(build: _Build) -> list[str]:
             [
                 ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
                 ("REQUEST_FILENAME", "@rx " + esc(STATIC_RX), PATH_T + ",t:lowercase"),
-                ("REQUEST_FILENAME", "!@rx " + esc(SCRIPT_SEGMENT_RX), PATH_T + ",t:lowercase"),
+                ("REQUEST_FILENAME", "!@rx " + esc(NOT_STATIC_RX), PATH_T + ",t:lowercase"),
             ],
             "pass,nolog",
             "setvar:tx.openwaf_static=1",
         )
-    for n, rule in enumerate(rules, start=1):
+    # 1. which rules apply to this request (tx.<key> = 1), and so which collections are needed
+    for n, (rule, key) in enumerate(zip(rules, keys, strict=True), start=1):
         base = BLOCKS["rate_limits"].id(n)
-        key = rate_key(rule)
-        upper = key.upper()
-        block = rule.action == "block"
-        penalty = rule.penalty if block else 0
-        act = f"deny,status:{int(rule.status)}" if block else "pass"
-        retry = f",setenv:{RETRY_ENV}={penalty or rule.window}" if block else ""
+        collection = collections[(n - 1) // ruleids.RATE_RULES_PER_COLLECTION]
         conds: list[Condition] = []
         if rule.path:
             conds.append(path_cond(rule.path, rule.match, fold_case=True))
         if rule.site:
             conds.append(host_cond(build, rule.site))
         if rule.methods:
-            conds.append(("REQUEST_METHOD", "@within " + " ".join(rule.methods), "t:none"))
+            conds.append(("REQUEST_METHOD", "@rx ^(?:" + "|".join(rule.methods) + ")$", "t:none"))
         if not rule.count_static:
             conds.append(("TX:OPENWAF_STATIC", "!@eq 1", "t:none"))
-        flag = f"setvar:tx.{key}=1"
+        flags = f"setvar:tx.{key}=1,setvar:tx.openwaf_rl_{collection}=1"
         if conds:
-            out += chain(base, conds, "pass,nolog", flag)
+            out += chain(base, conds, "pass,nolog", flags)
         else:
-            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flag}"')
-        if penalty:
-            out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 1},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule IP:{upper}_BAN "@eq 1" "t:none,ctl:auditEngine=Off,setenv:{RETRY_ENV}={penalty}"')
-        out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
-        out.append(f'    SecRule &IP:{upper}_C "@eq 0" "t:none,setvar:ip.{key}_c=0,expirevar:ip.{key}_c={rule.window}"')
-        out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 3},phase:1,t:none,pass,nolog,setvar:ip.{key}_c=+1"')
-        first = f"setvar:ip.{key}_l=1,expirevar:ip.{key}_l={penalty or rule.window}"
-        if penalty:
-            first += f",setvar:ip.{key}_ban=1,expirevar:ip.{key}_ban={penalty}"
+            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
+    # 2. open the needed collections for the client IP
+    for collection in collections[: (len(rules) - 1) // ruleids.RATE_RULES_PER_COLLECTION + 1]:
         out.append(
-            f'SecRule TX:{upper} "@eq 1" "id:{base + 4},phase:1,t:none,{act},log,auditlog,'
+            f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
+            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}"'
+        )
+    # 3. count, answer, log once
+    for n, (rule, key) in enumerate(zip(rules, keys, strict=True), start=1):
+        base = BLOCKS["rate_limits"].id(n)
+        collection = collections[(n - 1) // ruleids.RATE_RULES_PER_COLLECTION]
+        var, VAR, flag = f"{collection}.{key}", f"{collection.upper()}:{key.upper()}", f"TX:{key.upper()}"
+        over, repeat = int(rule.limit) + 1, int(rule.limit) + 2
+        block = rule.action == "block"
+        act = f"deny,status:{int(rule.status)}" if block else "pass"
+        # Retry-After = the seconds left (the counter's expiry minus now), set right before the answer
+        retry = (
+            f",setvar:tx.openwaf_retry=%{{{collection}.__expire_{key}}},setvar:tx.openwaf_retry=-%{{TIME_EPOCH}},"
+            f"setenv:{RETRY_ENV}=%{{tx.openwaf_retry}}"
+            if block
+            else ""
+        )
+        ban = f",expirevar:{var}={rule.penalty}" if block and rule.penalty else ""
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 1},phase:1,t:none,pass,nolog,chain"')
+        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=0,expirevar:{var}={rule.window}"')
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
+        out.append(f'    SecRule {VAR} "@lt {repeat}" "t:none,setvar:{var}=+1"')
+        out.append(
+            f'SecRule {flag} "@eq 1" "id:{base + 3},phase:1,t:none,{act},log,auditlog,'
             f"msg:'Rate limit exceeded [{_label(rule.name)}]: more than {int(rule.limit)} requests in {rule.window} s',"
-            f"logdata:'%{{ip.{key}_c}} requests in the current window',"
+            f"logdata:'more than {int(rule.limit)} requests in the current window',"
             "tag:'openwaf',tag:'openwaf/ratelimit',severity:2,chain\""
         )
-        out.append(f'    SecRule IP:{upper}_C "@gt {int(rule.limit)}" "t:none,chain"')
-        out.append(f'    SecRule &IP:{upper}_L "@eq 0" "t:none,{first}{retry}"')
+        out.append(f'    SecRule {VAR} "@eq {over}" "t:none{ban}{retry}"')
         if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
-            out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 5},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule IP:{upper}_C "@gt {int(rule.limit)}" "t:none,ctl:auditEngine=Off{retry}"')
+            out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
+            out.append(f'    SecRule {VAR} "@ge {repeat}" "t:none,ctl:auditEngine=Off{retry}"')
     out.append("SecMarker OPENWAF_RATE_END")
     return out
 

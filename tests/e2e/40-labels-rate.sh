@@ -83,11 +83,15 @@ check "rate add (3 per 10 s, /rl-e2e/, app.localhost)" \
 codes=""
 for _ in 1 2 3 4 5 6; do codes="$codes $(http_code -H "Host: $A" "$U/rl-e2e/x")"; done
 check "3 allowed, then 429:$codes" test "$codes" = " 200 200 200 429 429 429"
-retry=$(curl -s -D - -o /dev/null -H "Host: $A" "$U/rl-e2e/x" | tr -d '\r' | awk -F': ' 'tolower($1)=="retry-after"{print $2}')
-check "Retry-After from the engine, passed on by the plugin ($retry)" test "$retry" = 10
+retry_after() { curl -s -D - -o /dev/null -H "Host: $1" "$U$2" | tr -d '\r' | awk -F': ' 'tolower($1)=="retry-after"{print $2}'; }
+retry=$(retry_after $A /rl-e2e/x)
+check "Retry-After = the seconds left in the window, passed on by the plugin ($retry)" \
+  test "${retry:-x}" -ge 1 -a "${retry:-99}" -le 10
 check "per client IP: another client is not limited" test "$(from_traefik $A /rl-e2e/x)" = 200
 expect "other paths are not limited"                    200 $A "$U/other"
 expect "static files are not counted"                   200 $A "$U/rl-e2e/a.css"
+expect "a ;-suffix is not a static file (Tomcat / Spring path parameter)" 429 $A "$U/rl-e2e/x;.css"
+expect "nor a script with a path after it (PATH_INFO)"   429 $A "$U/rl-e2e/x.php/a.css"
 expect "the limit is per site"                          200 $MON "$U/rl-e2e/x"
 one_event() {
   ow collect >/dev/null
@@ -103,11 +107,40 @@ for _ in 1 2 3; do codes="$codes $(http_code -H "Host: $A" "$U/rl-count/x")"; do
 check "count mode never blocks:$codes" test "$codes" = " 200 200 200"
 counted() { ow collect >/dev/null; test "$(ow --json logs --action counted --hours 1 | jq length)" -ge 1; }
 check "count mode is logged as counted" counted
+check "rate add with a penalty (2 per 10 s, 30 s ban)" \
+  ow rate add --name e2e-ban --limit 2 --window 10 --penalty 30 --site $A --path /rl-ban/
+codes=""
+for _ in 1 2 3; do codes="$codes $(http_code -H "Host: $A" "$U/rl-ban/x")"; done
+retry=$(retry_after $A /rl-ban/x)
+check "penalty: banned:$codes, Retry-After = the ban left ($retry)" \
+  test "$codes" = " 200 200 429" -a "${retry:-0}" -ge 25 -a "${retry:-99}" -le 30
+sleep 11
+expect "penalty: still banned after the window"          429 $A "$U/rl-ban/x"
+check "rate del e2e-ban" ow rate del e2e-ban
 check "rate preset login" ow rate preset login --site $A
 check "rate list shows 3 rules" test "$(ow --json rate list | jq length)" = 3
 check "rate del (all)" sh -c 'docker compose exec -T backend openwaf rate del e2e-block >/dev/null &&
   docker compose exec -T backend openwaf rate del e2e-count >/dev/null &&
   docker compose exec -T backend openwaf rate del 0 >/dev/null'
+check "back to the e2e config" ow apply
+
+echo "== rate limits: every rule counts one client (per-IP records stay small enough to be stored)"
+many_rules() { # all rules on one path, limit 2: one IP trips all of them at once
+  local n=$1 i
+  { echo "mode: block"; echo "sites: {app.localhost: {mode: block}}"; echo "rate_limits:"
+    for i in $(seq 1 "$n"); do echo "  - {name: many-$RANDOM-$i, limit: 2, window: 60, path: /rl-many/, penalty: 600}"; done
+  } > run/many.yml
+  backend_config run/many.yml
+}
+many_rules 40
+check "40 rate limits on one path (the maximum) applied" ow apply
+before_errors=$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")
+codes=""
+for _ in 1 2 3 4; do codes="$codes $(from_traefik $A /rl-many/x)"; done
+check "all 40 count the same client: 3rd request blocked:$codes" test "$codes" = " 200 200 429 429"
+check "no per-IP record was too large to store" \
+  test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
+backend_config openwaf.yml
 check "back to the e2e config" ow apply
 
 echo "== automatic list updates"

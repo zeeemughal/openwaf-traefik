@@ -2,6 +2,8 @@
 import json
 import os
 
+import pytest
+
 from openwaf import collector, config, sites
 
 CFG = config.loads("mode: monitor\nsites: {app.localhost: {mode: block}}")  # as recorded (tests/e2e/security.yml)
@@ -128,8 +130,17 @@ def test_rate_limit_block_and_count_labels():
     assert (act, cat, rid) == ("counted", "Rate limit", "4104024")
 
 
-def test_rate_limit_repeat_hit_without_message_is_rate_limit():
-    entry = rate_entry("", 429, True, "Operator GT matched 20 at IP:rl1a2b3c4d5e_c.")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Operator GT matched 20 at IP:rl1a2b3c4d5e_c.",  # rules of older versions
+        "Operator GE matched 5 at IP:rl428821.",
+        "Operator GE matched 5 at SESSION:rl428821.",
+        "Operator GE matched 5 at RESOURCE:rl428821.",
+    ],
+)
+def test_rate_limit_repeat_hit_without_message_is_rate_limit(message):
+    entry = rate_entry("", 429, True, message)
     assert collector.classify(entry, MODES)[:2] == ("blocked", "Rate limit")
 
 

@@ -104,15 +104,18 @@ Needs the lists: `openwaf lists update`.
 | `exempt_sites` | `[]` | Hosts the rules do not apply to. |
 | `status` | `403` | HTTP status when blocked. |
 
-## `rate_limits` (list, at most 50)
+## `rate_limits` (list, at most 40)
 
 Rate limits per client IP, like AWS WAF rate-based rules (ported from OpenWAF for aaPanel): every rule counts the
 requests of each client IP (the real visitor address, `REMOTE_ADDR` after the engine's `mod_remoteip`) in a fixed
-window. While an IP is over the limit, its requests get `status` (429) with `Retry-After`, until the window ends -
-or, with a `penalty`, for that many seconds (a ban, for login pages). Released automatically. One log event per IP,
-rule and episode (repeats are not logged). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
+window. While an IP is over the limit, its requests get `status` (429) with `Retry-After` (the seconds left), until
+the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
+pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
+per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 40
+rules (ModSecurity stores the counters of one IP in a few small records - more rules would silently stop counting). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
 not on sites switched `off`, allow-listed IPs or URLs. Counters live in the engine (`SecDataDir`, in the container)
-and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del`.
+and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del` (`del` takes the name, or the number from `rate list` when no rule
+has that name).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -124,9 +127,9 @@ and start from zero when the engine restarts. Manage them with `openwaf rate lis
 | `path` | `""` | Path; empty = all paths. Matched decoded, normalised and case-insensitively, like access rules. |
 | `match` | `prefix` | `prefix`, `exact` or `regex`. |
 | `methods` | `[]` | e.g. `[POST]`; empty = all methods. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. |
-| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
+| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`, and nothing with a `;`, such as `/api/x;.js`, which Java servers route to `/api/x`). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
-| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
+| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked. |
 
 Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages

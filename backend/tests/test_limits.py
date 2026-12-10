@@ -57,3 +57,35 @@ def test_id_blocks_do_not_overlap_and_stay_in_the_reserved_range():
     for (_f1, l1, n1), (f2, _l2, n2) in itertools.pairwise(spans):
         assert l1 < f2, f"{n1} overlaps {n2}"
     assert spans[0][0] >= 4100000 and spans[-1][1] <= 4199999
+
+
+# review PR #10, finding 14: the fixed ids (and the ids every rate limit uses after its block id) were not checked
+IDS_PER_ENTRY = {"rate_limits": ruleids.RATE_IDS_PER_RULE}
+
+
+def fixed_ids() -> dict[int, str]:
+    """Every fixed id in ruleids (ints, tuples and dicts of ints named in upper case), id -> name."""
+    out: dict[int, str] = {}
+    for name, value in vars(ruleids).items():
+        if not name.isupper() or name in ("BLOCKS", "LIMITS", "RATE_IDS_PER_RULE", "RATE_RULES_PER_COLLECTION"):
+            continue
+        values = value.values() if isinstance(value, dict) else value if isinstance(value, tuple) else [value]
+        for rule_id in values:
+            assert isinstance(rule_id, int), name
+            assert rule_id not in out, f"{name} reuses {rule_id} ({out.get(rule_id)})"
+            out[rule_id] = name
+    return out
+
+
+def test_every_id_is_unique_and_reserved():
+    owner = fixed_ids()
+    assert len(owner) > 20
+    for name, block in ruleids.BLOCKS.items():
+        per_entry = IDS_PER_ENTRY.get(name, 1)
+        assert per_entry <= block.step, name
+        for n in range(1, block.size + 1):
+            for offset in range(per_entry):
+                rule_id = block.id(n) + offset
+                assert rule_id not in owner, f"{name}[{n}]+{offset} = {rule_id} is also {owner[rule_id]}"
+                owner[rule_id] = name
+    assert all(4100000 <= rule_id <= 4199999 for rule_id in owner)
