@@ -241,8 +241,13 @@ Made while building the backend (simplest secure option where the spec left a ch
   refused from the Traefik network).
 - **Login = the API token** (no user database), kept in `sessionStorage` only, sent as a bearer token; 401 signs out.
 - **Preview before every change**: REST changes take `?dry_run=true` (`Service(dry_run=True)`): mutate, validate,
-  generate and lint, return the `openwaf.yml` diff - nothing saved, applied or audited. `POST /api/apply?dry_run=true`
-  lists the rule files that would change. The engine's `httpd -t` only runs on the real change, so the UI also
+  generate and lint, return the `openwaf.yml` diff - nothing saved, applied, audited or collected, without waiting
+  for the apply lock. `POST /api/apply?dry_run=true` lists the rule files that would change. **The commit is bound to
+  the preview** (review of #11): the preview returns `config_hash` (SHA-256 of `openwaf.yml` as read), the UI sends
+  it back as `?expect=`, and the change is refused with 412 when `openwaf.yml` changed in between (checked under the
+  lock) - so "remove exclusion #0" can never remove a different exclusion than the one shown. Unknown query
+  parameters are refused on every route (400, `api.StrictQueryRoute`; a test walks `app.routes`): a misspelt
+  `?dryrun=true` never makes the real change. The engine's `httpd -t` only runs on the real change, so the UI also
   shows a rejected apply and its rollback. Destructive or relaxing changes have an in-page confirm (no `alert()` /
   `confirm()`, banned by the linter together with `{@html}` / `innerHTML`).
 - **Strict headers on every answer** (shared include, `always`): CSP `default-src 'self'` without `unsafe-inline`

@@ -59,6 +59,7 @@ class Settings:
     lists_update_jitter: float = 3600.0  # random extra delay, seconds
     log_level: str = "INFO"
     engine_key_path: str = ""  # "" = <data>/engine-key (property engine_key_file)
+    api_actor_header: str = ""  # REST: request header with the user name a forward-auth proxy sets (audit actor)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -89,6 +90,7 @@ class Settings:
             lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),
             log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
             engine_key_path=_env("OPENWAF_ENGINE_KEY_FILE"),
+            api_actor_header=_env("OPENWAF_API_ACTOR_HEADER"),
         )
 
     @property

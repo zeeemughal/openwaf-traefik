@@ -8,13 +8,19 @@ and openwaf.yml are restored. Every change, successful or not, is appended to th
 it came from.
 
 Dry run (`Service(dry_run=True)`, REST `?dry_run=true`): a change is validated and the rules are generated and
-linted, but nothing is saved, applied or written to the audit trail; the result has the openwaf.yml `diff`. The
-engine's own check (`httpd -t`) only runs on the real change.
+linted, but nothing is saved, applied or written to the audit trail, and the audit log is not collected; the result
+has the openwaf.yml `diff` and its `config_hash` (SHA-256 of openwaf.yml as previewed). A dry run does not take the
+apply lock. The engine's own check (`httpd -t`) only runs on the real change.
+
+Preview binding (`Service(expect=<config_hash>)`, REST `?expect=`): the real change is refused with status 412 when
+openwaf.yml is no longer the file the preview was made from (another tab, the CLI, MCP) - the user confirms exactly
+the change that was shown.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import http.client
 import ipaddress
 import logging
@@ -23,7 +29,7 @@ import sqlite3
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
@@ -63,6 +69,8 @@ EXPLAIN_IP_EVENTS = 20
 TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the events of the last N days
 TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
 STATS_MAX_HOURS = 24 * 90
+STATS_CACHE_SECONDS = 30.0  # /api/stats: the same period is computed at most every 30 s
+STALE_PREVIEW = 412  # REST status: openwaf.yml changed since the preview (expect / config_hash)
 
 
 class OpError(Exception):
@@ -85,6 +93,7 @@ class ChangeResult(TypedDict):
     dry_run: NotRequired[bool]  # only previewed: nothing saved or applied
     diff: NotRequired[str]  # dry run: unified diff of openwaf.yml
     files: NotRequired[dict[str, int]]  # dry run: generated rule files and their sizes
+    config_hash: NotRequired[str]  # dry run: openwaf.yml as previewed (pass it back as `expect`)
 
 
 class ApplyOutcome(TypedDict):
@@ -101,6 +110,7 @@ class ApplyPreview(TypedDict):
     ok: bool
     dry_run: bool
     changed: list[str]  # rule files `apply` would write or remove
+    config_hash: str  # openwaf.yml as previewed (pass it back as `expect`)
 
 
 class StatusResult(TypedDict, total=False):
@@ -147,6 +157,14 @@ class CanaryResult(CanaryTarget):
     message: str
 
 
+def config_hash(text: str | None) -> str:
+    """SHA-256 of openwaf.yml as stored (None = no file, the same as an empty one: all defaults)."""
+    return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+_stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
+
+
 def traefik_entrypoint_url(traefik_api: str) -> str:
     """http://traefik:8080 -> http://traefik (same host, plain HTTP on port 80), "" if it has no host."""
     hostname = urllib.parse.urlsplit(traefik_api).hostname
@@ -159,12 +177,18 @@ class Service:
     """All operations. One instance per request / command; `interface` and `actor` go into the audit trail."""
 
     def __init__(
-        self, settings: Settings | None = None, interface: str = "cli", actor: str = "", dry_run: bool = False
+        self,
+        settings: Settings | None = None,
+        interface: str = "cli",
+        actor: str = "",
+        dry_run: bool = False,
+        expect: str | None = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
         self.interface = interface
         self.actor = actor
         self.dry_run = dry_run  # changes are only previewed (see the module docstring)
+        self.expect = expect  # config_hash of the preview a change was confirmed from (see the module docstring)
         self.lists = lists.Lists(self.settings.data_dir)
 
     # ------------------------------------------------------------------ helpers
@@ -200,6 +224,22 @@ class Service:
         with applymod.lock(self.settings.lock_file):
             yield
 
+    def _read_config_text(self) -> str | None:
+        if not os.path.exists(self.settings.config_file):
+            return None
+        with open(self.settings.config_file, encoding="utf-8") as f:
+            return f.read()
+
+    def _check_expected(self, text: str | None) -> None:
+        """Under the lock, before a real change: openwaf.yml must still be the previewed file."""
+        if self.expect is not None and not self.dry_run and config_hash(text) != self.expect:
+            raise OpError(
+                "openwaf.yml changed since the preview (another tab, the CLI or MCP) - nothing was changed; "
+                "preview the change again",
+                {"stale_preview": True, "config_hash": config_hash(text)},
+                status=STALE_PREVIEW,
+            )
+
     def _apply_files(self, files: dict[str, str]) -> applymod.ApplyResult:
         return applymod.apply_files(
             files,
@@ -226,19 +266,18 @@ class Service:
     ) -> ChangeResult:
         """Load config, mutate its dict, validate, generate, save + apply (restore openwaf.yml on failure), audit."""
         result: dict[str, Any] = {}
+        guard: AbstractContextManager[Any] = nullcontext() if self.dry_run else self._locked()
         try:
-            with self._locked():
-                old_text = None
-                if os.path.exists(self.settings.config_file):
-                    with open(self.settings.config_file, encoding="utf-8") as f:
-                        old_text = f.read()
-                current = self.load()
+            with guard:  # a preview reads openwaf.yml once and never waits for a running apply
+                old_text = self._read_config_text()
+                self._check_expected(old_text)
+                current = config.loads(old_text) if old_text is not None else Config()
                 data = config.to_dict(current)
                 summary = mutate(data)
                 new = config.parse(data)
                 files = self.generate(new)
                 if self.dry_run:
-                    return self._preview(current, new, summary, files)
+                    return self._preview(current, new, summary, files, config_hash(old_text))
                 config.save(new, self.settings.config_file)
                 result = {"ok": True, "change": summary}
                 if apply_now:
@@ -266,7 +305,7 @@ class Service:
         return result  # type: ignore[return-value]
 
     @staticmethod
-    def _preview(old: Config, new: Config, summary: Any, files: dict[str, str]) -> ChangeResult:
+    def _preview(old: Config, new: Config, summary: Any, files: dict[str, str], digest: str) -> ChangeResult:
         """Dry run result: what would change in openwaf.yml (unified diff of the normalised files)."""
         diff = difflib.unified_diff(
             config.dumps(old).splitlines(keepends=True),
@@ -280,6 +319,7 @@ class Service:
             "dry_run": True,
             "diff": "".join(diff),
             "files": {name: len(content) for name, content in files.items()},
+            "config_hash": digest,
         }
 
     def collect(self) -> int:
@@ -290,9 +330,10 @@ class Service:
         return audit_reader.run(self.load())
 
     def _collect_quietly(self) -> None:
+        """Collect new events before a read; a failure (also an invalid openwaf.yml) leaves the stored events."""
         try:
             self.collect()
-        except OSError as error:
+        except (OSError, ConfigError) as error:
             log.warning("collecting the audit log failed: %s", error)
 
     # ------------------------------------------------------------------ read-only
@@ -465,10 +506,18 @@ class Service:
         day."""
         if not 0 < hours <= STATS_MAX_HOURS:
             raise OpError(f"hours must be more than 0 and at most {STATS_MAX_HOURS}", status=400)
+        key = (self.settings.db_file, float(hours))
+        cached = _stats_cache.get(key)
+        if cached and time.monotonic() - cached[0] < STATS_CACHE_SECONDS:  # a polling client costs one query a 30 s
+            return cached[1]
         self._collect_quietly()
         bucket = 300 if hours <= 6 else 3600 if hours <= 24 * 7 else 86400
         now = int(time.time())
-        return collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
+        result = collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
+        for stale in [k for k, (stamp, _) in _stats_cache.items() if time.monotonic() - stamp >= STATS_CACHE_SECONDS]:
+            del _stats_cache[stale]
+        _stats_cache[key] = (time.monotonic(), result)
+        return result
 
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
         """Recent changes (who, what, when, result), oldest first."""
@@ -576,7 +625,9 @@ class Service:
         result: dict[str, Any]
         try:
             with self._locked():
-                outcome = self._apply_files(self.generate(self.load()))
+                text = self._read_config_text()
+                self._check_expected(text)
+                outcome = self._apply_files(self.generate(config.loads(text) if text is not None else Config()))
             result = outcome.as_dict()
             if not outcome.ok:
                 result["error"] = (
@@ -592,15 +643,17 @@ class Service:
     def apply_preview(self) -> ApplyPreview:
         """What `apply` would do: the rule files that would be written or removed (nothing is written). Raises
         OpError for an invalid config."""
+        text = self._read_config_text()
         try:
-            expected = {k: v.encode() for k, v in self.generate(self.load()).items()}
+            cfg = config.loads(text) if text is not None else Config()
+            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
         except generator.GenerateError as error:
             raise OpError(str(error), {"errors": [str(error)]}) from None
         current = applymod.managed_files(self.settings.rules_dir)
         changed = sorted(name for name in expected.keys() | current.keys() if expected.get(name) != current.get(name))
-        return {"ok": True, "dry_run": True, "changed": changed}
+        return {"ok": True, "dry_run": True, "changed": changed, "config_hash": config_hash(text)}
 
     def site_set(
         self,
@@ -689,17 +742,21 @@ class Service:
             return {"exclusion": exclusion, "index": len(data["exclusions"]) - 1}
 
         result = self._change("exclusion add", exclusion, mutate, apply_now)
-        warning = self.target_warning(target, site, path, match)
+        warning = self.target_warning(target, site, path, match, collect=not self.dry_run)
         if warning:
             result["warnings"] = [warning]
         return result
 
-    def target_warning(self, target: str, site: str = "", path: str = "", match: str = "prefix") -> str:
+    def target_warning(
+        self, target: str, site: str = "", path: str = "", match: str = "prefix", collect: bool = True
+    ) -> str:
         """A warning if `target` never appeared as a matched variable in the events of the last TARGET_CHECK_DAYS
-        days for this site / path, else ""."""
+        days for this site / path, else "". collect=False (dry runs): only the events stored so far, nothing is
+        written."""
         if not target:
             return ""
-        self._collect_quietly()
+        if collect:
+            self._collect_quietly()
         since = int(time.time()) - TARGET_CHECK_DAYS * 86400
         try:
             events = collector.event_messages(self.settings.db_file, site, since, TARGET_CHECK_EVENTS)

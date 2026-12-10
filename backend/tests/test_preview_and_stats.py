@@ -2,7 +2,9 @@
 """Dry runs (preview a change: nothing saved, applied or audited) and the event statistics, through the service and
 the REST API - both exist for the web UI (ui/), which previews every change before it makes it."""
 
+import dataclasses
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -12,7 +14,7 @@ import pytest
 from conftest import write_audit_log
 from fastapi.testclient import TestClient
 
-from openwaf import audit, collector, config
+from openwaf import audit, collector, config, server, service
 from openwaf.api import create_app
 from openwaf.service import OpError, Service
 
@@ -76,7 +78,12 @@ def test_apply_dry_run_lists_the_files_that_would_change(basic_config, watcher):
     with pytest.raises(OpError, match="apply_preview"):
         Service(basic_config, dry_run=True).apply()
     preview = Service(basic_config).apply_preview()
-    assert preview == {"ok": True, "dry_run": True, "changed": preview["changed"]}
+    assert preview == {
+        "ok": True,
+        "dry_run": True,
+        "changed": preview["changed"],
+        "config_hash": service.config_hash(Path(basic_config.config_file).read_text()),
+    }
     assert "openwaf-before.conf" in preview["changed"]  # the engine still has the initial placeholder files
     Service(basic_config).apply()
     assert Service(basic_config).apply_preview()["changed"] == []
@@ -146,3 +153,154 @@ def test_stats_service_and_api(client, basic_config):
     assert client.get("/api/stats?hours=0", headers=H).status_code == 422
     assert client.get("/api/stats?hours=100000", headers=H).status_code == 422
     assert client.get("/api/stats").status_code == 401
+
+
+# ---------------------------------------------------------------- preview binding (review of #11, M1)
+def test_preview_hash_binds_the_commit(basic_config, watcher):
+    preview = Service(basic_config, dry_run=True).ip("block", "add", "203.0.113.7")
+    assert preview["config_hash"] == service.config_hash(Path(basic_config.config_file).read_text())
+    done = Service(basic_config, expect=preview["config_hash"]).ip("block", "add", "203.0.113.7")
+    assert done["ok"] and "203.0.113.7" in Path(basic_config.config_file).read_text()
+    # the same preview again: openwaf.yml changed in between (by the commit above) - refused, nothing changed
+    before = snapshot(basic_config)
+    with pytest.raises(OpError, match="changed since the preview") as stale:
+        Service(basic_config, expect=preview["config_hash"]).ip("block", "add", "203.0.113.8")
+    assert stale.value.status == 412 and stale.value.result["stale_preview"]
+    assert snapshot(basic_config) == before  # not even audited: nothing was attempted
+    now = service.config_hash(Path(basic_config.config_file).read_text())
+    assert Service(basic_config).apply_preview()["config_hash"] == now != service.config_hash(None)
+
+
+def test_rest_exclusion_removal_race(client, basic_config, watcher):
+    """The reviewer's probe: two exclusions, the user previews "remove #0" (913100), another client removes #0 first;
+    the user's confirm must not remove 942100, which was never previewed."""
+    for rule in ("913100", "942100"):
+        assert client.post("/api/exclusions", headers=H, json={"rules": [rule]}).status_code == 200
+    preview = client.delete("/api/exclusions/0?dry_run=true", headers=H).json()
+    assert preview["change"]["removed"]["rules"] == ["913100"]
+    assert client.delete("/api/exclusions/0", headers=H).status_code == 200  # the other client
+    r = client.delete(f"/api/exclusions/0?expect={preview['config_hash']}", headers=H)
+    assert r.status_code == 412 and r.json()["stale_preview"] and "preview the change again" in r.json()["error"]
+    assert [e["rules"] for e in client.get("/api/config", headers=H).json()["exclusions"]] == [["942100"]]
+    fresh = client.delete("/api/exclusions/0?dry_run=true", headers=H).json()
+    assert client.delete(f"/api/exclusions/0?expect={fresh['config_hash']}", headers=H).status_code == 200
+    assert client.delete("/api/exclusions/0?expect=nothex", headers=H).status_code == 422
+
+
+def test_apply_takes_the_preview_hash_too(client, basic_config, watcher):
+    preview = client.post("/api/apply?dry_run=true", headers=H).json()
+    assert client.post(f"/api/apply?expect={preview['config_hash']}", headers=H).status_code == 200
+    Path(basic_config.config_file).write_text(Path(basic_config.config_file).read_text() + "paranoia: 2\n")
+    assert client.post(f"/api/apply?expect={preview['config_hash']}", headers=H).status_code == 412
+
+
+# ---------------------------------------------------------------- strict query parameters (review of #11, M2)
+CHANGES = {"POST", "PUT", "DELETE"}
+NOT_CHANGES = {"/api/validate", "/api/test"}  # POST, but change nothing
+
+
+def _routes(app):
+    from fastapi.routing import APIRoute
+
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            for method in sorted(route.methods):
+                yield route, method, re.sub(r"\{([a-z_]+)(:path)?\}", "x", route.path)
+
+
+def _query_params(route):
+    names, pending = set(), [route.dependant]
+    while pending:
+        dependant = pending.pop()
+        names |= {p.alias for p in dependant.query_params}
+        pending += dependant.dependencies
+    return names
+
+
+def test_every_route_refuses_undeclared_query_parameters(client):
+    seen = 0
+    for route, method, path in _routes(client.app):
+        declared = _query_params(route)
+        for bogus in ("dryrun=true", "dry-run=1", "x=1", "dry_run=true"):
+            if bogus.split("=")[0] in declared:
+                continue
+            r = client.request(method, f"{path}?{bogus}", headers=H)
+            assert r.status_code == 400, (method, path, bogus, r.status_code)
+            assert "unknown query parameter" in r.json()["error"]
+            seen += 1
+        # every change of openwaf.yml can be previewed and bound to its preview; nothing else takes dry_run
+        changes = method in CHANGES and route.path.startswith("/api/") and route.path not in NOT_CHANGES
+        assert ({"dry_run", "expect"} <= declared) == changes, (method, route.path, declared)
+    assert seen > 40
+
+
+def test_misspelt_dry_run_never_changes_anything(client, basic_config):
+    before = snapshot(basic_config)
+    r = client.post("/api/ip/block?dryrun=true", headers=H, json={"ip": "203.0.113.0/24"})
+    assert r.status_code == 400 and snapshot(basic_config) == before
+
+
+# ---------------------------------------------------------------- dry runs have no side effects (review of #11, L2)
+def data_snapshot(settings):
+    out = snapshot(settings)
+    for root, _dirs, names in os.walk(settings.data_dir):
+        for name in names:
+            path = os.path.join(root, name)
+            out[path] = Path(path).read_bytes()
+    return out
+
+
+def test_dry_run_with_a_target_collects_nothing(basic_config, events):
+    write_audit_log(basic_config.audit_log, [e["entry"] for e in events])  # uncollected events waiting
+    before = data_snapshot(basic_config)
+    r = Service(basic_config, dry_run=True).exclusion_add("942100", site="app.example.com", target="ARGS:json.q")
+    assert r["dry_run"] and r["warnings"]  # the warning still comes (from the events stored so far)
+    assert data_snapshot(basic_config) == before  # no events.db, no collector state
+
+
+def test_dry_run_does_not_wait_for_a_running_apply(basic_config):
+    from openwaf import apply as applymod
+
+    with applymod.lock(basic_config.lock_file):  # an apply (up to OPENWAF_RELOAD_TIMEOUT) holds the lock
+        started = time.monotonic()
+        assert Service(basic_config, dry_run=True).set_mode("monitor")["dry_run"]
+        assert time.monotonic() - started < 2
+
+
+# ---------------------------------------------------------------- statistics cost (review of #11, L3)
+def test_stats_are_cached_per_period(basic_config, monkeypatch):
+    calls = []
+    real = collector.stats
+    monkeypatch.setattr(collector, "stats", lambda *a: calls.append(a) or real(*a))
+    s = Service(basic_config)
+    s.stats(720)
+    s.stats(720)
+    Service(basic_config).stats(720)  # another request, same period
+    assert len(calls) == 1
+    s.stats(24)
+    assert len(calls) == 2
+    monkeypatch.setattr(service, "STATS_CACHE_SECONDS", 0)
+    s.stats(720)
+    assert len(calls) == 3
+
+
+# ---------------------------------------------------------------- audit actor (review of #11, L7 and nit)
+def test_actor_from_a_forward_auth_header(basic_config, watcher):
+    basic_config.api_actor_header = "Remote-User"
+    c = TestClient(create_app(TOKEN, basic_config))
+    assert c.put("/api/mode", headers={**H, "Remote-User": "alice <x>"}, json={"mode": "monitor"}).status_code == 200
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "alicex@testclient"
+    assert c.put("/api/mode", headers=H, json={"mode": "block"}).status_code == 200
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "testclient"
+    plain = TestClient(create_app(TOKEN, dataclasses.replace(basic_config, api_actor_header="")))
+    assert plain.put("/api/mode", headers={**H, "Remote-User": "mallory"}, json={"mode": "monitor"}).status_code == 200
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "testclient"  # header ignored unless configured
+
+
+def test_servers_never_trust_forwarded_headers(basic_config, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server.uvicorn, "Config", lambda *a, **k: seen.append(k) or k)
+    monkeypatch.setattr(server.uvicorn, "Server", lambda config: config)
+    basic_config.api_enabled = basic_config.mcp_http_enabled = True
+    server._servers(basic_config, TOKEN)
+    assert len(seen) == 2 and all(k["proxy_headers"] is False for k in seen)

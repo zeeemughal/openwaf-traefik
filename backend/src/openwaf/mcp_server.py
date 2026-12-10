@@ -319,4 +319,10 @@ def run(settings: Settings, transport: str = "stdio", host: str | None = None, p
     if not token:
         raise SystemExit("MCP over HTTP needs a token: set OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")
     settings.mcp_host = host or settings.mcp_host
-    uvicorn.run(http_app(token, settings), host=settings.mcp_host, port=port or settings.mcp_port, log_level="warning")
+    uvicorn.run(
+        http_app(token, settings),
+        host=settings.mcp_host,
+        port=port or settings.mcp_port,
+        log_level="warning",
+        proxy_headers=False,  # the client address is the peer, never X-Forwarded-For
+    )

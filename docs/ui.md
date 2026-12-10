@@ -24,7 +24,8 @@ API stays off unless you enable it. Nothing changes for installs without the UI.
 
 **Every change is previewed first**: the UI calls the API with `?dry_run=true` (validated, rules generated and
 linted, nothing saved) and shows the `openwaf.yml` diff; only after you confirm in the page is the change saved and
-applied. The engine still checks the new rules (`httpd -t`) on the real change and the backend restores the previous
+applied - exactly the previewed change: if `openwaf.yml` changed in the meantime (another tab, the CLI, MCP), the
+backend refuses it (412) and the dialog offers to preview again. The engine still checks the new rules (`httpd -t`) on the real change and the backend restores the previous
 rules and `openwaf.yml` if it rejects them - the UI then shows the engine's message. Removals and relaxing changes
 (allow-list an IP, monitor mode, labels that may relax protection) have a red confirm button.
 
@@ -79,7 +80,8 @@ To rotate the token, write a new one to `data/backend/api-token` and restart the
 - **Hardened container**: read-only file system (tmpfs `/tmp`), uid 101, all capabilities dropped,
   `no-new-privileges`, published on `127.0.0.1` only.
 - **Audit trail**: changes from the UI are recorded with interface `api`; the actor is the UI container's address
-  (the backend does not trust forwarded headers).
+  (the backend does not trust forwarded headers). Behind a forward-auth login (Remote access below), set
+  `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your proxy sets) to record `user@address` instead.
 
 ## Remote access
 

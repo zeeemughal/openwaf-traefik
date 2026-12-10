@@ -60,14 +60,26 @@ def _servers(settings: Settings, token: str) -> list[Any]:
         api_app = create_app(token, settings)
         servers.append(
             uvicorn.Server(
-                uvicorn.Config(api_app, host=settings.listen_host, port=settings.listen_port, log_level="warning")
+                # proxy_headers off: uvicorn would otherwise take X-Forwarded-For from 127.0.0.1 (the UI's dev
+                # server) as the client address in the audit trail
+                uvicorn.Config(
+                    api_app,
+                    host=settings.listen_host,
+                    port=settings.listen_port,
+                    log_level="warning",
+                    proxy_headers=False,
+                )
             )
         )
         log.info("REST API on http://%s:%d/api", settings.listen_host, settings.listen_port)
     if settings.mcp_http_enabled:
         mcp_app = http_app(token, settings)
         servers.append(
-            uvicorn.Server(uvicorn.Config(mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning"))
+            uvicorn.Server(
+                uvicorn.Config(
+                    mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning", proxy_headers=False
+                )
+            )
         )
         log.info("MCP (streamable HTTP) on http://%s:%d/mcp", settings.mcp_host, settings.mcp_port)
     return servers

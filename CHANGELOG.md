@@ -26,6 +26,14 @@ once there is a first release.
 - Plugin `skipStaticFiles` no longer skips `/wp-login.php/x.css`, `/api/x;.js`, encoded `/` or `\` and backslashes;
   an instance that fails open marks the request, so a later instance does not ask the engine again.
 - Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
+- **REST API: a change is bound to its preview** - dry runs return `config_hash`, the real change takes
+  `?expect=<hash>` and is refused with 412 if `openwaf.yml` changed in between (the UI could remove an exclusion
+  that was never previewed). Unknown query parameters are refused (400): a misspelt `?dryrun=true` no longer makes
+  the real change. Dry runs neither collect the audit log nor wait for the apply lock.
+- `GET /api/stats` is cached for 30 s per period; logs and statistics are served from the stored events while
+  `openwaf.yml` is invalid (they were 409).
+- New `OPENWAF_API_ACTOR_HEADER`: the audit actor can name the user a forward-auth proxy sets. The REST API and MCP
+  over HTTP no longer take `X-Forwarded-For` from 127.0.0.1 (uvicorn's default) as the client address.
 - Validation rejects names ending in a newline and non-ASCII digits in rule ids.
 - `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
 
