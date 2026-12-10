@@ -227,8 +227,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   differences to the published repo are reported as a warning, not a failure - every plugin change here is ahead of
   the catalog until a maintainer copies it over (the workflow token cannot push to another repo).
 - **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
-  pull requests (no push) and pushes `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN`
-  (`packages: write` only in that job); actions pinned by commit SHA.
+  pull requests in a job with a read-only token (no push), and a separate tag-only job pushes
+  `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN` (`packages: write` only there, so a pull
+  request's Dockerfile steps never run next to a write token). Every action in every workflow is pinned by commit SHA
+  and no job persists the checkout token.
 
 ## Web UI decisions
 - **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +

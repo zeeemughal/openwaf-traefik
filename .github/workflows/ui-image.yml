@@ -1,8 +1,12 @@
 # Web UI image (ui/Dockerfile) for linux/amd64 and linux/arm64 - build only, nothing is pushed (the UI image is not
-# published yet). Actions are pinned by commit SHA (dependabot updates them).
+# published yet), on pull requests and on main (so main's image is known to build). Actions are pinned by commit SHA
+# (dependabot updates them).
 name: UI image
 on:
   pull_request:
+    paths: ["ui/**", ".github/workflows/ui-image.yml"]
+  push:
+    branches: [main]
     paths: ["ui/**", ".github/workflows/ui-image.yml"]
 permissions:
   contents: read

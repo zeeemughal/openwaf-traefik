@@ -41,6 +41,8 @@ once there is a first release.
   adds the security headers to its own early errors (400, 414); the UI container gets memory / process limits and
   a project-scoped network; `.env*` is not sent to the image build. The UI e2e isolation checks have positive
   controls (they passed even when isolation was broken).
+- CI: the backend image is pushed by a separate tag-only job (pull request builds no longer hold `packages: write`);
+  every action is pinned by SHA without persisted credentials; the UI image is also built on main.
 - Validation rejects names ending in a newline and non-ASCII digits in rule ids.
 - `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
 
