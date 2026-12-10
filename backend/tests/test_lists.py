@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import gzip
 import json
+import os
 
 import pytest
 
@@ -256,3 +257,59 @@ def test_accepting_a_large_change_is_separate_from_downloading_again(settings, n
     assert lst.state()["tor"]["refused"]["reason"].startswith("tor: the new list changes too much")
     assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]
     assert "refused" not in lst.state()["tor"]  # applied: the refusal is gone
+
+
+# review of #13 (2), N3: the added space is relative to the list - an exemption list cannot grow by a /8 at once
+def test_added_space_is_relative_to_the_list():
+    crawlers = [f"66.249.{i}.0/27" for i in range(80)]  # ~2.5k addresses, like the real crawler list
+    assert "more IPv4 addresses" in lists.change_problem(crawlers, [*crawlers, *(f"{n}.0.0.0/12" for n in (11, 12))])
+    assert lists.change_problem(crawlers, [*crawlers, "203.0.113.0/24"]) == ""  # a little growth: fine (floor /16)
+    big = [f"{n}.0.0.0/8" for n in range(11, 41)]  # 30 /8s: half would be 15 /8s, the cap is one /8
+    assert lists.added_space_allowed(4, lists._size(lists._intervals(big, 4))) == lists.ADDED_SPACE_CAP[4]
+
+
+# review of #13 (2), N2: "accept" applies exactly the refused list, and never more than the hard cap
+def test_accept_applies_only_the_refused_content(settings, net):
+    responses, _ = net
+    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["tor"])["tor"]["updated"]
+    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"] is False  # nothing refused: ordinary
+    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
+    lst.update(["tor"])  # refused, kept for review
+    refused = lst.state()["tor"]["refused"]
+    with open(lst.refused_path("tor")) as f:
+        assert f.read().startswith("203.0.113.") and len(refused["sha256"]) == 64
+    responses["torbulkexitlist"] = "\n".join(f"192.0.2.{i}" for i in range(1, 200))  # the source changed again
+    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    assert "changed since it was refused" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.")
+    assert lst.state()["tor"]["refused"]["sha256"] != refused["sha256"]  # the new content is up for review now
+    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # the reviewed content: applied
+    assert (lst.text("tor") or "").startswith("192.0.2.") and not os.path.exists(lst.refused_path("tor"))
+
+
+def test_accept_keeps_a_hard_space_cap(settings, net):
+    responses, _ = net
+    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    lst = lists.Lists(settings.data_dir)
+    lst.update(["tor"])
+    small = [f"198.51.100.{i}" for i in range(1, 200)]
+    responses["torbulkexitlist"] = "\n".join([*small, *(f"{n}.0.0.0/8" for n in (20, 22, 24, 26, 28))])
+    lst.update(["tor"])  # refused
+    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    assert "also when accepted" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.1\n")
+    assert "20.0.0.0" not in (lst.text("tor") or "")  # the list in use is kept
+
+
+def test_geo_refuses_countries_swapped(settings, net, monkeypatch):
+    responses, _ = net
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
+    responses["user-country-ipv4"] = user_csv(4)
+    responses["user-country-ipv6"] = user_csv(6)
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["geo"], geo_source="user")["geo"]["updated"]
+    swapped = user_csv(4).replace(",GB", ",XX").replace(",RU", ",GB").replace(",XX", ",RU")  # same ranges, swapped
+    with pytest.raises(lists.ChangeRefused, match="changed country") as refused:
+        lst.build_geo(swapped, min_ranges=10, previous=49, version="2026-12-10")
+    assert refused.value.digest == "2026-12-10" and lst.geo_nets("RU") == ["198.51.100.0/24"]
+    assert lst.build_geo(swapped, min_ranges=10, previous=49, accept_large_change=True) == (48, 2)

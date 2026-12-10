@@ -31,6 +31,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Config of the middleware.
@@ -94,7 +95,8 @@ var defaultStaticExtensions = []string{".css", ".js", ".mjs", ".map", ".png", ".
 // scriptExtensions: a path with one of these in an earlier segment runs a script (PATH_INFO), so it is never a
 // static file (testdata/static-files.json).
 var scriptExtensions = []string{"php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar", "pl", "py", "cgi",
-	"fcgi", "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm", "shtml"}
+	"fcgi", "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm", "shtml", "dll", "exe",
+	"cfc", "cfml", "asa", "cer", "rb"}
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
@@ -499,6 +501,11 @@ func isStatic(req *http.Request, static map[string]bool) bool {
 	if strings.ContainsAny(req.URL.Path, ";\\%") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") ||
 		strings.Contains(raw, ";") {
 		return false
+	}
+	for _, r := range req.URL.Path { // whitespace, ':' and control characters: Windows / IIS drop or interpret them
+		if r <= ' ' || r == 0x7f || r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
 	}
 	if scriptSegmentRe.MatchString(strings.ToLower(req.URL.Path)) {
 		return false
