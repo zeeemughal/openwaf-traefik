@@ -118,3 +118,101 @@ def test_needed():
     assert lists.needed(config.loads("countries: {mode: block, list: [XA]}")) == ["geo"]
     assert lists.needed(config.loads("countries: {sites: {a.example.com: {setting: own, own_list: [XA]}}}")) == ["geo"]
     assert lists.needed(config.Config()) == []
+
+
+# review PR #10, finding 3: downloaded lists are applied unattended every day - a broken or compromised upstream must
+# not be able to block everybody (0.0.0.0/0), Traefik's own network (172.16.0.0/12) or the LAN
+@pytest.mark.parametrize(
+    "entry",
+    ["0.0.0.0/0", "1.0.0.0/7", "10.0.0.0/8", "172.0.0.0/8", "192.168.1.7", "127.0.0.1", "169.254.1.1", "224.0.0.1",
+     "100.64.0.1", "2000::/3", "::1", "fe80::1", "fd00::/8", "ff02::1", "::ffff:10.0.0.1"],
+)  # fmt: skip
+def test_sane_rejects_wide_and_special_networks(entry):
+    assert lists.sane([entry]) == ([], [entry])
+
+
+def test_sane_keeps_real_world_widths():
+    ok = ["1.0.0.0/8", "203.0.113.7", "2001:db8::/20", "2a00:1450::/32"]
+    assert lists.sane(ok) == (ok, [])
+
+
+def test_update_anon_drops_and_logs_bad_entries(settings, net, caplog):
+    responses, _ = net
+    good = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = good + "\n0.0.0.0/0\n10.0.0.0/8\n172.17.0.0/16\n"
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["tor"])["tor"]["updated"]
+    text = lst.text("tor")
+    assert text and "0.0.0.0" not in text and "10.0.0.0" not in text and "172.17" not in text
+    assert "tor: 3 entries rejected" in caplog.text and "0.0.0.0/0" in caplog.text
+
+
+def test_exemption_lists_are_checked_too(settings, net):
+    """crawlers / relay exempt their networks from the VPN / datacenter rules: a wide entry would exempt everyone."""
+    responses, _ = net
+    prefixes = [{"ipv4Prefix": f"203.0.113.{i}/32"} for i in range(20)] + [{"ipv4Prefix": "0.0.0.0/1"}]
+    responses["googlebot.json"] = json.dumps({"prefixes": prefixes})
+    responses["bingbot.json"] = json.dumps({"prefixes": []})
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["crawlers"])["crawlers"]["updated"]
+    assert "0.0.0.0" not in (lst.text("crawlers") or "")
+
+
+def test_update_anon_refuses_a_list_that_changes_too_much(settings, net):
+    responses, _ = net
+    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["tor"])["tor"]["updated"]  # the first download has nothing to compare with
+    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 180))  # 20 of 199 gone: normal
+    assert lst.update(["tor"])["tor"]["updated"]
+    before = lst.text("tor")
+    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))  # a different list
+    result = lst.update(["tor"])["tor"]
+    assert "changes more than 50%" in result["error"] and "--force" in result["error"]
+    assert lst.text("tor") == before  # the list in use is kept
+    assert lst.update(["tor"], force=True)["tor"]["updated"]  # an admin can accept it
+    assert (lst.text("tor") or "").startswith("203.0.113.")
+
+
+def geo_csv_with(extra: str) -> str:
+    return user_csv(4) + extra
+
+
+def test_geo_drops_special_and_too_wide_rows(settings, net, monkeypatch, caplog):
+    responses, _ = net
+    responses["user-country-ipv4"] = geo_csv_with("0.0.0.0,255.255.255.255,US\n10.0.0.0,10.255.255.255,GB\n")
+    responses["user-country-ipv6"] = user_csv(6)
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["geo"], geo_source="user")["geo"]["updated"]
+    assert lst.geo_nets("US") == [] and "10.0.0.0/8" not in lst.geo_nets("GB")
+    assert lst.lookup("8.8.8.8") == "" and lst.lookup("10.1.2.3") == "LAN"
+    assert "geo: 2 entries rejected" in caplog.text
+
+
+def test_geo_refuses_a_database_of_a_very_different_size(settings, net, monkeypatch):
+    responses, _ = net
+    responses["user-country-ipv4"] = user_csv(4)
+    responses["user-country-ipv6"] = user_csv(6)
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
+    lst = lists.Lists(settings.data_dir)
+    first = lst.update(["geo"], geo_source="user")["geo"]
+    assert first["updated"] and lst.state()["geo"]["ranges"] == first["ranges"] == 49
+    lst.update(["geo"], geo_source="user")  # unchanged (HEAD only): the recorded size stays
+    assert lst.state()["geo"]["ranges"] == 49
+    shrunk = "\n".join(user_csv(4).splitlines()[:16]) + "\n"  # one network of three left
+    with pytest.raises(RuntimeError, match="16 ranges instead of 49"):
+        lst.build_geo(shrunk, min_ranges=10, previous=49)
+    assert lst.geo_nets("RU")  # the database in use is kept
+    assert lst.build_geo(shrunk, min_ranges=10, previous=49, force=True) == (16, 1)
+    assert not lst.geo_nets("RU")
+
+
+def test_too_different_counts_addresses_per_ip_version():
+    old = ["198.51.100.0/24", "2001:db8::/32"]
+    assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/25", "2001:db8::/32"])  # same coverage
+    assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/26", "2001:db8::/32"])  # 25% gone
+    assert lists.too_different(old, ["198.51.100.0/26", "2001:db8::/32"])  # 75% gone
+    assert lists.too_different(old, ["198.51.100.0/24", "198.51.101.0/24", "2001:db8::/32"])  # doubled
+    assert lists.too_different(old, ["198.51.100.0/24"])  # every IPv6 address gone
+    assert not lists.too_different([], ["0.0.0.0/0"])  # nothing to compare with (sane() handles width)
