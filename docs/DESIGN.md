@@ -41,6 +41,9 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `lint.py` | Structural checker for generated rules (the real check is `httpd -t` in the engine). |
 | `apply.py` | Swap files into the rules dir, compute the watcher's checksum, wait for `reload.json`, restore exactly on failure. |
 | `collector.py` | Audit log -> SQLite (incremental, rotation-safe, size cap), labels, queries. |
+| `suggest.py` | Narrow exclusion suggestions from an event (one per matched variable), matched variables of events. |
+| `remoteip.py` | Client-address check for `openwaf status` (wrong `REMOTEIP_INT_PROXY`). |
+| `mcp_check.py` | `openwaf mcp-check`: the MCP server over stdio, tools, annotations, `status` + `sites`. |
 | `lists.py` | Country database and Tor / VPN / datacenter / crawler / relay lists (download, merge, lookup). |
 | `discovery.py` | Read-only site discovery from the Traefik API. |
 | `audit.py` | Audit trail of changes (JSON lines). |
@@ -68,7 +71,13 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 
 ## Engine facts / gotchas (verified)
 - Real client IP: Traefik sets `X-Real-Ip` (and drops spoofed `X-Forwarded-For`/`X-Real-Ip` from clients);
-  the engine uses `REMOTEIP_HEADER=X-Real-Ip`, `REMOTEIP_INT_PROXY=<docker range>`.
+  the engine uses `REMOTEIP_HEADER=X-Real-Ip`, `REMOTEIP_INT_PROXY=<Traefik's network range>`. The range must contain
+  Traefik's address, or every event is logged as Traefik (verified on a 10.0.1.0/24 network like Dokploy's overlay with
+  the old fixed 172.16.0.0/12): `deploy/detect-network.sh` writes it to `deploy/.env`, `openwaf status` warns when
+  all recent events come from one internal address or from inside the trusted range.
+- Variable names in the audit log: CRS rules log `Matched Data: ... found within <VARIABLE>: ...`. This ModSecurity
+  2.9 build names JSON body fields `ARGS:<key>` (nested `ARGS:query.sql`, no `json.` prefix - recorded in the
+  fixtures). Exclusion suggestions take the name from that text, never build it.
 - **Site matching must use the Host header**, normalised once (lower-case, no port, no trailing dot - Traefik routes
   `example.com.` like `example.com`) into `TX:openwaf_host`. The image's vhost has `UseCanonicalName on`, so
   `SERVER_NAME` is the container's ServerName, not the site.
