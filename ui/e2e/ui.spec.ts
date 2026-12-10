@@ -206,8 +206,10 @@ test('a change made elsewhere after the preview: refused, previewed again', asyn
   await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(dialog).toContainText('openwaf.yml changed since this preview');
   await dialog.getByRole('button', { name: 'Preview again' }).click();
-  await expect(dialog.getByLabel('Changes to openwaf.yml')).not.toContainText('913100');
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  // the exclusion shown (913100) is no longer at that position: the new preview says so, nothing can be applied
+  await expect(dialog).toContainText('is not the expected one');
+  await expect(dialog.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close' }).click();
   await page.reload();
   await nav(page, 'Exclusions');
   await expect(page.getByRole('row').filter({ hasText: 'e2e-m1' })).toContainText('942100'); // never removed
