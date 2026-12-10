@@ -34,6 +34,8 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, NotRequired, TypedDict
 
+import yaml
+
 from . import apply as applymod
 from . import (
     audit,
@@ -159,6 +161,16 @@ class CanaryResult(CanaryTarget):
     message: str
 
 
+def _missing_collections(text: str) -> bool:
+    """Some rate limit in this openwaf.yml text has no `collection` yet."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return False
+    rules = data.get("rate_limits") if isinstance(data, dict) else None
+    return isinstance(rules, list) and any(isinstance(r, dict) and not r.get("collection") for r in rules)
+
+
 def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
     """SHA-256 of openwaf.yml as stored (None = no file, the same as an empty one: all defaults) - for apply also of
     the rule files generated from it (they depend on the lists and the engine key too)."""
@@ -239,6 +251,21 @@ class Service:
             return None
         with open(self.settings.config_file, encoding="utf-8") as f:
             return f.read()
+
+    def _load_for_apply(self) -> tuple[str | None, Config]:
+        """(Under the lock.) openwaf.yml for applying its rules. Rate limits without a stored `collection` (a config
+        edited by hand, or written by an older version) get one when the config is validated; it is saved right
+        away, so the next apply - after any further hand edit - finds it again and no counter moves. Assigning by a
+        hash of the name instead would need no write, but refuses names that fall into a full collection."""
+        text = self._read_config_text()
+        cfg = config.loads(text) if text is not None else Config()
+        self._save_collections(text, cfg)
+        return text, cfg
+
+    def _save_collections(self, text: str | None, cfg: Config) -> None:
+        if text is not None and _missing_collections(text):
+            config.save(cfg, self.settings.config_file)
+            log.info("rate limits: counter collections assigned and saved in %s", self.settings.config_file)
 
     def _check_expected(self, text: str | None, files: dict[str, str] | None = None) -> None:
         """Under the lock, before a real change: openwaf.yml (apply: and the rules generated from it, which also
@@ -682,8 +709,10 @@ class Service:
         try:
             with self._locked():
                 text = self._read_config_text()
-                files = self.generate(config.loads(text) if text is not None else Config())
-                self._check_expected(text, files)
+                cfg = config.loads(text) if text is not None else Config()
+                files = self.generate(cfg)
+                self._check_expected(text, files)  # what was previewed
+                self._save_collections(text, cfg)  # see _load_for_apply
                 outcome = self._apply_files(files)
             result = outcome.as_dict()
             if not outcome.ok:
@@ -990,7 +1019,7 @@ class Service:
         try:
             self._key_override = key  # generate the rules with the new key's digest
             try:
-                outcome = self._apply_files(self.generate(self.load()))
+                outcome = self._apply_files(self.generate(self._load_for_apply()[1]))
             finally:
                 self._key_override = None
         except (ConfigError, generator.GenerateError, OSError) as error:
@@ -1032,7 +1061,7 @@ class Service:
                 with self._locked():
                     # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
                     # in the meantime (CLI, MCP, REST API) is not replaced by the rules of the config read before
-                    current = self.load()
+                    current = self._load_for_apply()[1]
                     if lists.needed(current):
                         outcome = self._apply_files(self.generate(current))
                         result["apply"] = outcome.as_dict()

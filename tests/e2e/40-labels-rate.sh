@@ -232,6 +232,25 @@ check "four rules before it removed, one added" edit_others
 check "the ban survives the edits of other rules" test "$(from_traefik $A /rl-stable/x)" = 429
 check "no per-IP record was too large to store (after the edits)" \
   test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
+echo "== rate limits: a hand-edited openwaf.yml (review of #15, M1)"
+read -r -a hand <<< "$(names 12 "hand-$RANDOM")"
+hstable="hstable-$RANDOM"
+rules_yml /rl-hand/ "${hand[@]}" "$hstable"  # written by hand: no collections
+check "13 hand-written rules applied (collections assigned and saved)" ow apply
+check "openwaf.yml now holds every rule's collection" sh -c \
+  "docker compose exec -T backend grep -c 'collection: ' /data/openwaf.yml | grep -qx 13"
+codes=""
+for _ in 1 2 3; do codes="$codes $(from_traefik $A /rl-hand/x)"; done
+check "the client is banned:$codes" test "$codes" = " 200 200 429"
+hand_edit() { # remove the first four rules by hand (the rest stays as saved), then openwaf apply
+  dc exec -T backend python -c 'import yaml
+path = "/data/openwaf.yml"
+data = yaml.safe_load(open(path))
+data["rate_limits"] = data["rate_limits"][4:]
+open(path, "w").write(yaml.safe_dump(data, sort_keys=False))' && ow apply
+}
+check "four rules before it removed by hand, openwaf apply" hand_edit
+check "the ban survives the hand edit" test "$(from_traefik $A /rl-hand/x)" = 429
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
 

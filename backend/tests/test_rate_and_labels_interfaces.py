@@ -535,3 +535,29 @@ def test_status_line_without_a_key_names_relaxing_settings(basic_config, capsys)
     _code, out, _ = run(capsys, "status")
     assert "no engine key - per-app settings that relax protection are ignored" in out
     assert "no engine key - per-app settings are ignored" not in out
+
+
+# review of #15, M1: a hand-edited openwaf.yml (or one from an older version) applied with `openwaf apply` must keep
+# every rule's counter collection across later hand edits
+def test_apply_saves_the_assigned_collections_for_hand_edits(basic_config, watcher):
+    import yaml
+
+    names = [f"rule{i}" for i in range(1, 13)] + ["stable"]
+    with open(basic_config.config_file, "a") as f:  # written by hand: no collections
+        f.write(yaml.safe_dump({"rate_limits": [{"name": n, "limit": 5} for n in names]}))
+    svc(basic_config).apply()
+    with open(basic_config.config_file) as f:
+        saved = yaml.safe_load(f)["rate_limits"]
+    assert all(r["collection"] for r in saved)
+    stable = next(r["collection"] for r in saved if r["name"] == "stable")
+    # by hand again: four rules before it removed, one added without a collection
+    with open(basic_config.config_file) as f:
+        edited = {**yaml.safe_load(f), "rate_limits": [*saved[4:], {"name": "new", "limit": 3}]}
+    with open(basic_config.config_file, "w") as f:
+        f.write(yaml.safe_dump(edited))
+    svc(basic_config).apply()
+    with open(basic_config.config_file) as f:
+        after = {r["name"]: r["collection"] for r in yaml.safe_load(f)["rate_limits"]}
+    assert after["stable"] == stable and all(after[r["name"]] == r["collection"] for r in saved[4:])
+    assert after["new"]  # assigned once, saved
+    assert audit.tail(basic_config.audit_trail)[-1]["command"] == "apply"
