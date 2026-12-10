@@ -537,6 +537,46 @@ def query(
     return [_row(r) for r in rows]
 
 
+CANARY_UA = "openwaf-canary"  # `openwaf test` requests (sent from inside the Docker network)
+
+
+def recent_client_ips(db_path: str, since: int, limit: int) -> list[str]:
+    """Client addresses of the most recent events (all labels), without the canary's own requests."""
+    if not os.path.exists(db_path):
+        return []
+    with db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT ip FROM events WHERE ts>=? AND ua!=? ORDER BY ts DESC, id DESC LIMIT ?",
+            (int(since), CANARY_UA, int(limit)),
+        ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def event_messages(db_path: str, site: str, since: int, limit: int) -> list[tuple[str, list[Message]]]:
+    """(uri, parsed rule messages) of the most recent events of a host (`*.example.com` allowed; "" = all)."""
+    if not os.path.exists(db_path):
+        return []
+    where = "ts>=?"
+    params: list[Any] = [int(since)]
+    if site and not site.startswith("*."):
+        where += " AND site=?"
+        params.append(norm_host(site))
+    out: list[tuple[str, list[Message]]] = []
+    with db(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT site, uri, detail FROM events WHERE {where} ORDER BY ts DESC, id DESC LIMIT ?", [*params, limit]
+        ).fetchall()
+    for host, uri, blob in rows:
+        if site.startswith("*.") and not sites.matches(site, host):
+            continue
+        try:
+            stored = json.loads(zlib.decompress(blob).decode("utf-8", "replace"))
+        except (zlib.error, ValueError, TypeError):
+            continue
+        out.append((uri, parse_messages((stored.get("audit_data") or {}).get("messages") or [])))
+    return out
+
+
 def detail(db_path: str, unique_id: str = "", event_id: int | None = None) -> EventDetail | None:
     """One event with the request, parsed rule messages and candidate exclusion targets."""
     with db(db_path) as conn:

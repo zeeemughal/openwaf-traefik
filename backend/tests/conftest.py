@@ -113,3 +113,25 @@ def basic_config(settings):
     with open(settings.config_file, "w") as f:
         f.write(BASIC_YAML)
     return settings
+
+
+def write_audit_log(path, entries, now=True):
+    """Write audit log entries (one JSON object per line). now=True dates them now: the recorded fixtures would
+    otherwise fall out of time-limited checks ("last 7 days") as they age."""
+    from datetime import UTC, datetime
+
+    stamp = datetime.now(UTC).strftime("%d/%b/%Y:%H:%M:%S.%f +0000")
+    with open(path, "w") as f:
+        for entry in entries:
+            entry = json.loads(json.dumps(entry))
+            if now:
+                entry["transaction"]["time"] = stamp
+            f.write(json.dumps(entry) + "\n")
+
+
+def fixture_entry(events, marker):
+    """The recorded audit log entry whose request line contains `marker` (e.g. fx-sqlijson-block)."""
+    for event in events:
+        if marker in event["entry"]["request"]["request_line"]:
+            return event["entry"]
+    raise KeyError(marker)

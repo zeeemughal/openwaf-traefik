@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """MCP server (official `mcp` Python SDK): the CLI's operations as tools for AI assistants.
 
-Read-only tools are annotated readOnlyHint=true. Tools that change the WAF are annotated readOnlyHint=false and
-destructiveHint=true, so MCP clients ask the user before calling them. Every change is written to the audit trail
-with interface "mcp". Failures are returned as tool errors with the reason.
+Read-only tools are annotated read_only_hint=True. Tools that change the WAF are annotated read_only_hint=False and
+destructive_hint=True, so MCP clients ask the user before calling them (snake_case in the SDK 2.x; on the wire
+readOnlyHint / destructiveHint). The tool sets are READ_ONLY_TOOLS / CHANGING_TOOLS (`openwaf mcp-check`). Every
+change is written to the audit trail with interface "mcp". Failures are returned as tool errors with the reason.
 
 Transports:
   stdio            `openwaf mcp` (e.g. `docker exec -i openwaf-backend openwaf mcp`) - no network port
@@ -43,6 +44,24 @@ READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_h
 READ_NET = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 CHANGE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
 CHANGE_NET = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
+
+# every tool, by kind (`openwaf mcp-check` and the tests verify the annotations against these)
+READ_ONLY_TOOLS = frozenset(
+    {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection"}
+)
+CHANGING_TOOLS = frozenset(
+    {
+        "apply",
+        "site_set",
+        "site_remove",
+        "mode_set",
+        "ip_list",
+        "exclusion_add",
+        "exclusion_remove",
+        "custom_rules_set",
+        "lists_update",
+    }
+)
 
 INSTRUCTIONS = """OpenWAF for Traefik: a web application firewall (OWASP ModSecurity Core Rule Set) in front of the
 sites on a Traefik entrypoint. Sites are identified by their host name. Typical workflow for a false positive: `logs` ->
@@ -109,8 +128,10 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ)
     def explain(key: str) -> dict[str, Any]:
-        """Explain an event (ModSecurity unique id or event number from `logs`) - matched rules, matched data and a
-        suggested exclusion - or an IP address (country, list membership, recent events)."""
+        """Explain an event (ModSecurity unique id or event number from `logs`) - matched rules, matched data and
+        suggested_exclusions (the narrowest exclusions that would let it through: rules or CRS tag, site, exact path,
+        the matched variable; each with a ready-to-run CLI command) - or an IP address (country, list membership,
+        recent events)."""
         return _run(make().explain, key)
 
     @mcp.tool(annotations=READ)
@@ -120,7 +141,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_NET)
     def test_protection(url: str = "", host: str = "") -> dict[str, Any]:
-        """Canary: send a harmless fake SQL injection through Traefik; succeeds when it was blocked (HTTP 403)."""
+        """Canary: send a harmless fake SQL injection through Traefik; succeeds when it was blocked (HTTP 403).
+        url / host are optional: by default the settings (OPENWAF_TEST_URL, else Traefik's host on port 80) and a
+        site discovered from Traefik or configured (block mode first) are used; the result names the target."""
         return dict(_run(make().canary, url, host))
 
     # ---------------- changes ----------------
@@ -158,7 +181,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         rules: str, site: str = "", path: str = "", match: MatchType = "prefix", target: str = "", comment: str = ""
     ) -> dict[str, Any]:
         """Add a rule exclusion for a false positive. rules: ids, ranges or tag:..., comma separated. Narrow it down
-        with site (host), path and target (e.g. ARGS:comment) whenever possible. Applies immediately."""
+        with site (host), path and target (e.g. ARGS:comment) whenever possible - use the values from `explain`'s
+        suggested_exclusions (the target exactly as ModSecurity names it: a JSON body field is ARGS:<key>). Applies
+        immediately; `warnings` in the result means the target never matched in recent events (check the name)."""
         return dict(_run(make().exclusion_add, rules, site, path, match, target, comment))
 
     @mcp.tool(annotations=CHANGE)

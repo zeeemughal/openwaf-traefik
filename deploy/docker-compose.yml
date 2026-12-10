@@ -1,5 +1,7 @@
 # OpenWAF for Traefik – WAF engine (EARLY DEVELOPMENT – not ready for production yet).
-# Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy).
+# Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy):
+#   ./detect-network.sh [NETWORK]   writes TRAEFIK_NETWORK and REMOTEIP_INT_PROXY (its subnets) to .env
+# Dokploy: see docs/dokploy.md.
 services:
   openwaf-engine:
     image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011  # ModSecurity 2.9.15 + CRS 4.31.0
@@ -13,7 +15,9 @@ services:
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
       - MODSEC_RESP_BODY_ACCESS=Off        # the WAF never sees your app's responses in this design
       - REMOTEIP_HEADER=X-Real-Ip          # real visitor IP from Traefik
-      - REMOTEIP_INT_PROXY=172.16.0.0/12   # your Docker network range
+      # Traefik's network range(s), space separated - from .env (./detect-network.sh). Wrong range = every visitor
+      # is logged as Traefik's address (`openwaf status` warns about that).
+      - REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-172.16.0.0/12}
     volumes:
       - ./data/logs:/var/log/modsec
       - ./data/rules:/etc/modsecurity.d/owasp-crs/plugins   # needs openwaf-config/before/after.conf (see engine/rules)
@@ -39,6 +43,7 @@ services:
     restart: unless-stopped
     environment:
       - OPENWAF_TRAEFIK_API=${OPENWAF_TRAEFIK_API:-}   # e.g. http://traefik:8080 for site discovery (optional)
+      - OPENWAF_REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-172.16.0.0/12}   # same as the engine (status check)
       # - OPENWAF_API=on                               # REST API (needs OPENWAF_API_TOKEN, listens on 127.0.0.1
       # - OPENWAF_MCP_HTTP=on                          #   unless OPENWAF_LISTEN_HOST=0.0.0.0)
       # - OPENWAF_API_TOKEN_FILE=/run/secrets/openwaf_api_token

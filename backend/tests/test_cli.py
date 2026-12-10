@@ -106,10 +106,10 @@ def test_renderers():
         "unique_id": "u1",
         "request": {"request_line": "GET /x HTTP/1.1"},
         "messages": [{"id": "942100", "severity": "CRITICAL", "msg": "SQLi", "data": "Matched ARGS:id"}],
-        "suggested_exclusion": {"rules": ["942100"], "site": "a.example.com", "path": "/x", "target": "ARGS:id"},
+        "suggested_exclusions": [{"command": "openwaf exclusion add --rule 942100 --target ARGS:id"}],
     }
     text = cli.render_explain(event)
-    assert "--rule 942100 --site a.example.com --path /x --target ARGS:id" in text and "Matched ARGS:id" in text
+    assert "  openwaf exclusion add --rule 942100 --target ARGS:id" in text and "Matched ARGS:id" in text
 
 
 def test_lists_status_and_json_paths(basic_config, capsys):

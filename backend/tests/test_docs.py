@@ -2,8 +2,12 @@
 """Docs stay in sync with the code: README lists every CLI command, the example config loads, every config option
 and environment variable is documented."""
 
+import ipaddress
 import re
+import shlex
 from pathlib import Path
+
+import yaml
 
 from openwaf import cli, config, settings
 
@@ -50,3 +54,78 @@ def test_every_env_var_is_documented():
     names = set(re.findall(r"OPENWAF_[A-Z_]+", source))
     missing = sorted(n for n in names if n not in CONFIG_DOC)
     assert not missing, f"docs/configuration.md is missing: {missing}"
+
+
+# ------------------------------------------------------------------ Dokploy guide, Traefik snippet, MCP examples
+DOKPLOY = (ROOT / "docs" / "dokploy.md").read_text()
+LOCAL_PLUGIN_DIR = "/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin"
+
+
+def test_dokploy_guide_is_linked_and_complete():
+    assert "(docs/dokploy.md)" in README
+    for needed in (
+        "./detect-network.sh dokploy-network",
+        "--profile backend up -d",
+        "/etc/dokploy/traefik/traefik.yml",
+        "deploy/dynamic/openwaf.yml",
+        f"docker cp ../plugin dokploy-traefik:{LOCAL_PLUGIN_DIR}",
+        "docker restart dokploy-traefik",
+        "openwaf test",
+        "openwaf sites",
+        "moduleName: github.com/zeeemughal/traefik-openwaf",
+        "version: v0.1.0",
+    ):
+        assert needed in DOKPLOY, needed
+    # the risk is prominent (a warning box before the first step) and the recovery is documented
+    warning = DOKPLOY.index("> [!WARNING]")
+    assert warning < DOKPLOY.index("## 1.") and "404" in DOKPLOY[warning : DOKPLOY.index("## 1.")]
+    assert "## Recovery: all sites 404" in DOKPLOY
+
+
+def test_dokploy_guide_protects_both_entrypoints():
+    yaml_blocks = [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", DOKPLOY, re.S)]
+    entrypoints = next(b["entryPoints"] for b in yaml_blocks if "entryPoints" in b)
+    for name in ("web", "websecure"):
+        assert entrypoints[name]["http"]["middlewares"] == ["openwaf@file"]
+
+
+def test_dokploy_exclusion_example_is_a_valid_command():
+    command = next(line for line in DOKPLOY.splitlines() if line.strip().startswith("openwaf exclusion add"))
+    args = cli.build_parser().parse_args(shlex.split(command)[1:])
+    assert (args.rule, args.match, args.target) == ("tag:attack-sqli", "exact", "ARGS:sql")
+    config.Exclusion(rules=args.rule, site=args.site, path=args.path, match=args.match, target=args.target)
+
+
+def test_traefik_static_snippet():
+    static = yaml.safe_load((ROOT / "deploy" / "traefik-static.yml").read_text())
+    for name in ("web", "websecure"):
+        assert static["entryPoints"][name]["http"]["middlewares"] == ["openwaf@file"]
+    plugin_manifest = yaml.safe_load((ROOT / "plugin" / ".traefik.yml").read_text())
+    assert static["experimental"]["localPlugins"]["openwaf"]["moduleName"] == plugin_manifest["import"]
+    text = (ROOT / "deploy" / "traefik-static.yml").read_text()
+    lines = text.splitlines()
+    first = lines.index("  # plugins:")  # the commented-out alternative (b)
+    block = lines[first : first + 4]
+    catalog = yaml.safe_load("\n".join(line.replace("  # ", "", 1) for line in block))
+    assert catalog == {
+        "plugins": {"openwaf": {"moduleName": "github.com/zeeemughal/traefik-openwaf", "version": "v0.1.0"}}
+    }
+
+
+def test_docs_use_documentation_addresses_only():
+    """Dokploy's 10.0.1.0/24 is the one example subnet; 172.16.0.0/12 is the compose default."""
+    allowed = [
+        ipaddress.ip_network(n)
+        for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "10.0.1.0/24", "172.16.0.0/12")
+    ]
+    for text in (DOKPLOY, README, CONFIG_DOC, (ROOT / "deploy" / "traefik-static.yml").read_text()):
+        for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
+            address = ipaddress.ip_address(found)
+            assert address.is_loopback or address.is_unspecified or any(address in n for n in allowed), found
+
+
+def test_readme_mcp_example_uses_the_sdk_2_names():
+    example = re.search(r"```python\n(.*?)```", README, re.S).group(1)
+    compile(example, "README.md", "exec")
+    assert "read_only_hint" in example and "is_error" in example and "structured_content" in example
+    assert "readOnlyHint" not in example and "isError" not in example

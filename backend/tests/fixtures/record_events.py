@@ -19,6 +19,9 @@ EXPECTED = {  # marker -> (action, category)
     "rce": "Remote code execution",
     "scanner": "Scanner",
     "access": "Access rule",
+    "sqliform": "SQL injection",  # form body
+    "sqlijson": "SQL injection",  # JSON body
+    "sqlinested": "SQL injection",  # nested JSON body
 }
 CLIENT, SERVER = "203.0.113.7", "192.0.2.10"
 DOCUMENTATION = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]

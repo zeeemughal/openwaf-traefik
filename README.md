@@ -50,8 +50,10 @@ SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload,
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security reports: [SECURITY.md](SECURITY.md) ·
 changes: [CHANGELOG.md](CHANGELOG.md) · design: [docs/DESIGN.md](docs/DESIGN.md).
 
-`deploy/` contains an early example of running the engine next to an existing Traefik. The e2e compose file
-(`tests/e2e/docker-compose.yml`) shows the backend next to the engine.
+`deploy/` contains an early example of running the engine next to an existing Traefik
+(`deploy/detect-network.sh` finds Traefik's network range for the real client IP). **Dokploy:** step-by-step guide in
+[docs/dokploy.md](docs/dokploy.md). The e2e compose file (`tests/e2e/docker-compose.yml`) shows the backend next to
+the engine.
 
 ## Backend
 The backend container shares three things with the engine – and needs nothing else (no docker.sock):
@@ -71,7 +73,8 @@ It runs as uid/gid 999 (the engine's Apache user). `openwaf serve` (the default 
 | `OPENWAF_MCP_HTTP=on` | MCP over streamable HTTP at `/mcp` on port `OPENWAF_MCP_PORT` (default 8081) |
 | `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | bearer token, required for both |
 | `OPENWAF_TRAEFIK_API` | e.g. `http://traefik:8080` – read-only site discovery from `/api/http/routers` |
-| `OPENWAF_TEST_URL`, `OPENWAF_TEST_HOST` | target for the canary `openwaf test` |
+| `OPENWAF_TEST_URL`, `OPENWAF_TEST_HOST` | target for the canary `openwaf test` (default: Traefik's host from `OPENWAF_TRAEFIK_API` on port 80, and a discovered or configured site) |
+| `OPENWAF_REMOTEIP_INT_PROXY` | the engine's `REMOTEIP_INT_PROXY`: `openwaf status` warns if the logs show the proxy instead of the visitors |
 
 ### Config (`/data/openwaf.yml`)
 ```yaml
@@ -115,21 +118,25 @@ openwaf exclusion del <n>
 openwaf custom-rules show
 openwaf custom-rules set FILE|-
 openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|logged|all] [--hours N] [--limit N]
-openwaf explain <unique-id|event number|ip>
+openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
 openwaf lists status                 # state, sources and credits of the downloaded lists
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
+                                     # (defaults: settings, else Traefik's host + a discovered/configured site)
 openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)
 openwaf collect                      # read new audit log entries into the database now
 openwaf mcp [--transport stdio|http] # MCP server (stdio by default)
+openwaf mcp-check                    # start the MCP server over stdio, check tools + annotations, call status/sites
 openwaf serve [--api] [--mcp-http]   # the container's process: log collector (+ optional REST API / MCP over HTTP)
 ```
-`logs --action attacks` (the default) shows blocked and monitored requests. If the engine rejects new rules
+`logs --action attacks` (the default) shows blocked and monitored requests. `exclusion add --target` takes the variable
+exactly as ModSecurity names it - `explain` prints it; a JSON body field is `ARGS:<key>`, not `ARGS:json.<key>` - and
+warns (without failing) when that target never matched in the last 7 days of events for the site / path. If the engine rejects new rules
 (`httpd -t`), the previous rules **and** `openwaf.yml` are restored and the Apache message is shown (exit code 1).
 
 ### MCP server (AI assistants)
 Tools mirror the CLI. Read-only tools are marked `readOnlyHint`; changing tools are marked `destructiveHint`, so clients
-ask before calling them. Every change is written to the audit trail. Over stdio (no port), e.g. Claude Desktop /
+ask before calling them (on the wire; the Python SDK 2.x spells them `read_only_hint` / `destructive_hint`). Every change is written to the audit trail. Over stdio (no port), e.g. Claude Desktop /
 Claude Code / Cursor (`mcpServers` in `claude_desktop_config.json`, `.mcp.json` or `.cursor/mcp.json`):
 ```json
 {
@@ -140,6 +147,23 @@ Claude Code / Cursor (`mcpServers` in `claude_desktop_config.json`, `.mcp.json` 
     }
   }
 }
+```
+Check it on any install with `docker exec openwaf-backend openwaf mcp-check` (starts `openwaf mcp` over stdio, lists
+the tools, verifies the annotations, calls `status` and `sites`; changes nothing). Your own client with the official
+Python SDK (`mcp` 2.x, snake_case attributes):
+```python
+import anyio
+from mcp import Client, StdioServerParameters
+
+async def main():
+    server = StdioServerParameters(command="docker", args=["exec", "-i", "openwaf-backend", "openwaf", "mcp"])
+    async with Client(server) as client:
+        tools = (await client.list_tools()).tools
+        print({t.name: t.annotations.read_only_hint for t in tools})
+        result = await client.call_tool("status", {})
+        print("error" if result.is_error else result.structured_content["engine"])
+
+anyio.run(main)
 ```
 Over the network (only if enabled with `OPENWAF_MCP_HTTP=on`; keep it on an internal network or behind TLS):
 ```json

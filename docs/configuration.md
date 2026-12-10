@@ -60,13 +60,15 @@ Switch rules off for false positives - as narrowly as possible.
 | Field | Default | Meaning |
 |---|---|---|
 | `rules` | – | Rule ids (`942100`), ranges (`942100-942999`) or tags (`tag:attack-sqli`), list or comma-separated. |
-| `target` | `""` | Only for this variable, e.g. `ARGS:comment`, `REQUEST_COOKIES:session`. |
+| `target` | `""` | Only for this variable, e.g. `ARGS:comment`, `REQUEST_COOKIES:session` - named exactly as ModSecurity reports it (`openwaf explain` prints it). JSON body fields are `ARGS:<key>` (nested: `ARGS:query.sql`), **not** `ARGS:json.<key>`. `openwaf exclusion add` warns when the target never matched in the last 7 days of events for that site / path. |
 | `site` | `""` | Only for this host. |
 | `path` | `""` | Only for this path. |
 | `match` | `prefix` | `prefix`, `exact` or `regex` (for `path`). |
 | `comment` | `""` | Why (one line). |
 
-Without `site` and `path` an exclusion is global (applied at configuration time).
+Without `site` and `path` an exclusion is global (applied at configuration time). `openwaf explain <event>` prints
+the narrowest exclusion for a blocked request, ready to run (rules or the CRS tag of their family, site, exact path,
+matched variable).
 
 ## `countries`
 
@@ -124,7 +126,9 @@ Needs the lists: `openwaf lists update`.
 | `OPENWAF_COLLECT_INTERVAL` | `10` | Seconds between log collection rounds (`openwaf serve`). |
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |
-| `OPENWAF_TEST_URL` / `OPENWAF_TEST_HOST` | – | Target and Host header of the canary (`openwaf test`). |
+| `OPENWAF_TEST_URL` | `http://<host of OPENWAF_TRAEFIK_API>` | Where the canary (`openwaf test`) sends its fake attack: Traefik's entrypoint. Without it (and without `OPENWAF_TRAEFIK_API`), `--url` is required. |
+| `OPENWAF_TEST_HOST` | a discovered / configured site | Host header of the canary. Default: the first site discovered from Traefik (sites in `block` mode and on the `web` entrypoint first), else the first configured site. |
+| `OPENWAF_REMOTEIP_INT_PROXY` | – | The engine's `REMOTEIP_INT_PROXY` (space or comma separated), only for `openwaf status`: it warns when all recent events come from inside this range or from one internal address - the engine then logs Traefik instead of the visitors. `deploy/docker-compose.yml` passes the same value to both. |
 | `OPENWAF_API` | off | `on` enables the REST API. |
 | `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). |
 | `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both (REST: at least 16 characters). |
@@ -134,3 +138,12 @@ Needs the lists: `openwaf lists update`.
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+
+### Engine (`openwaf-engine` container)
+
+The engine is the official image, configured with its own variables (see `deploy/docker-compose.yml`). One of them
+must match your setup:
+
+| Variable | Default in `deploy/docker-compose.yml` | Meaning |
+|---|---|---|
+| `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Network range(s) of Traefik, space separated. The engine takes the visitor's address from `X-Real-Ip` only for requests from these addresses. `deploy/detect-network.sh` writes the right value to `deploy/.env` (e.g. `10.0.1.0/24` on Dokploy). |

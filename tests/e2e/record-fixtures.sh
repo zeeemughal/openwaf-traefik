@@ -29,5 +29,12 @@ for site in block:app.localhost monitor:monitor.localhost; do
   send "scanner-$label" "$host" "" -A "Nikto/2.5.0"
 done
 curl -s -o /dev/null -H "Host: app.localhost" "$U/admin/?fx=access-block"
+# request bodies (form, JSON, nested JSON): the explain suggestions take the variable name from these events
+sqli="1' UNION SELECT password FROM users--"
+send sqliform-block app.localhost "" --data-urlencode "sql=$sqli" --data-urlencode "limit=10"
+send sqlijson-block app.localhost "" -H "Content-Type: application/json" \
+  --data "$(jq -cn --arg s "$sqli" '{sql: $s, limit: 10}')"
+send sqlinested-block app.localhost "" -H "Content-Type: application/json" \
+  --data "$(jq -cn --arg s "$sqli" '{query: {sql: $s}, page: 1}')"
 sleep 2
 python3 ../../backend/tests/fixtures/record_events.py run/logs/audit.log ../../backend/tests/fixtures/events.json

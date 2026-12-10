@@ -54,7 +54,8 @@ def render_status(status: dict[str, Any]) -> str:
     engine = status["engine"]
     lines = [f"engine:     {engine.get('result')} ({str(engine.get('message', ''))[:120]})"]
     if status.get("config_error"):
-        return "\n".join([*lines, "config:     INVALID", status["config_error"]])
+        warnings = [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
+        return "\n".join([*lines, "config:     INVALID", status["config_error"], *warnings])
     lines.append(
         f"config:     {status['config_file']}  mode={status['mode']} paranoia={status['paranoia']} "
         f"threshold={status['inbound_threshold']}"
@@ -71,6 +72,7 @@ def render_status(status: dict[str, Any]) -> str:
     )
     collected = status["collector"]
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
+    lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 
 
@@ -94,15 +96,10 @@ def render_explain(event: dict[str, Any]) -> str:
         lines.append(f"  rule {message['id'] or '-':<8} {message['severity']:<9} {message['msg'][:90]}")
         if message["data"]:
             lines.append(f"           {message['data'][:140]}")
-    suggestion = event.get("suggested_exclusion")
-    if suggestion:
-        command = (
-            f"  openwaf exclusion add --rule {','.join(suggestion['rules'])} --site {suggestion['site']} "
-            f"--path {suggestion['path']}"
-        )
-        if suggestion["target"]:
-            command += f" --target {suggestion['target']}"
-        lines += ["if this was a false positive, an exclusion could be:", command]
+    suggestions = event.get("suggested_exclusions") or []
+    if suggestions:
+        lines.append("if this request was legitimate (a false positive), the narrowest exclusions that let it through:")
+        lines += [f"  {suggestion['command']}" for suggestion in suggestions]
     return "\n".join(lines)
 
 
@@ -112,6 +109,8 @@ def _changed(result: dict[str, Any], args: argparse.Namespace, text: str) -> int
     else:
         outcome = result.get("apply")
         print(text + (f" - rules {outcome['result']}" if outcome else " - saved (not applied)"))
+        for warning in result.get("warnings") or []:
+            print("WARNING: " + warning, file=sys.stderr)
     return 0
 
 
@@ -310,6 +309,18 @@ def cmd_mcp(service: Service, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp_check(service: Service, args: argparse.Namespace) -> int:
+    from .mcp_check import run
+
+    report = run()
+    if args.json:
+        emit(report)
+    else:
+        for check in report["checks"]:
+            print(f"{'OK  ' if check['ok'] else 'FAIL'} {check['name']:<7} {check['detail']}")
+    return 0 if report["ok"] else 1
+
+
 def cmd_serve(service: Service, args: argparse.Namespace) -> int:
     from .server import serve
 
@@ -427,8 +438,14 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 
     test = build.command("test", "canary: a fake attack through Traefik must be blocked", cmd_test)
-    test.add_argument("--url", help="Traefik entrypoint, e.g. http://traefik (default OPENWAF_TEST_URL)")
-    test.add_argument("--host", help="Host header of a protected site (default OPENWAF_TEST_HOST)")
+    test.add_argument(
+        "--url",
+        help="Traefik entrypoint, e.g. http://traefik (default OPENWAF_TEST_URL, else OPENWAF_TRAEFIK_API's host)",
+    )
+    test.add_argument(
+        "--host",
+        help="Host header of a protected site (default OPENWAF_TEST_HOST, else a discovered / configured site)",
+    )
     build.command("audit", "recent changes (audit trail)", cmd_audit).add_argument(
         "-n", type=int, default=DEFAULT_AUDIT_ENTRIES
     )
@@ -438,6 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     mcp.add_argument("--host", default=None, help="HTTP: listen address (default OPENWAF_MCP_HOST / 127.0.0.1)")
     mcp.add_argument("--port", type=int, default=None, help="HTTP: port (default OPENWAF_MCP_PORT / 8081)")
+    build.command(
+        "mcp-check",
+        "start the MCP server over stdio, check tools and annotations, call status + sites (changes nothing)",
+        cmd_mcp_check,
+    )
 
     serve = build.command(
         "serve", "background service: log collector; REST API / MCP over HTTP only when enabled", cmd_serve

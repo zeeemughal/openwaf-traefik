@@ -14,6 +14,7 @@ import http.client
 import ipaddress
 import logging
 import os
+import sqlite3
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -21,11 +22,12 @@ from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, collector, config, discovery, generator, lists, sites
+from . import audit, collector, config, discovery, generator, lists, remoteip, sites, suggest
 from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_AUDIT_ENTRIES, MAX_LOG_LIMIT
 from .config import Config, ConfigError
 from .lint import lint
 from .settings import Settings
+from .sites import SiteModes
 from .util import norm_host, norm_ip
 
 log = logging.getLogger(__name__)
@@ -33,6 +35,8 @@ log = logging.getLogger(__name__)
 CANARY_QUERY = "/?openwaf_canary=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 CANARY_TIMEOUT = 10.0
 EXPLAIN_IP_EVENTS = 20
+TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the events of the last N days
+TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
 
 
 class OpError(Exception):
@@ -51,6 +55,7 @@ class ChangeResult(TypedDict):
     ok: bool
     change: Any
     apply: NotRequired[dict[str, Any]]
+    warnings: NotRequired[list[str]]
 
 
 class ApplyOutcome(TypedDict):
@@ -75,6 +80,7 @@ class StatusResult(TypedDict, total=False):
     sites: dict[str, str]
     counts: dict[str, Any]
     rules_in_sync: bool
+    warnings: list[str]
 
 
 class ValidateResult(TypedDict):
@@ -89,12 +95,26 @@ class SitesResult(TypedDict):
     discovery: str
 
 
-class CanaryResult(TypedDict):
+class CanaryTarget(TypedDict):
+    url: str
+    url_source: str  # argument | OPENWAF_TEST_URL | OPENWAF_TRAEFIK_API
+    host: str
+    host_source: str  # argument | OPENWAF_TEST_HOST | Traefik | config | url
+    host_mode: str  # the host's mode (block | monitor | off), "" if the config is invalid
+
+
+class CanaryResult(CanaryTarget):
     ok: bool
     status: int
-    url: str
-    host: str
     message: str
+
+
+def traefik_entrypoint_url(traefik_api: str) -> str:
+    """http://traefik:8080 -> http://traefik (same host, plain HTTP on port 80), "" if it has no host."""
+    hostname = urllib.parse.urlsplit(traefik_api).hostname
+    if not hostname:
+        return ""
+    return f"http://[{hostname}]" if ":" in hostname else f"http://{hostname}"
 
 
 class Service:
@@ -224,6 +244,7 @@ class Service:
                 self.settings.audit_log, self.settings.db_file, self.settings.state_dir
             ).status(),
             "lists": self.lists.summary(),
+            "warnings": self._warnings(),
         }
         try:
             cfg = self.load()
@@ -253,6 +274,18 @@ class Service:
             log.info("rules_in_sync unknown: %s", error)
             out["rules_in_sync"] = False
         return out
+
+    def _warnings(self) -> list[str]:
+        """Problems worth a look that do not make the status fail."""
+        try:
+            ips = collector.recent_client_ips(
+                self.settings.db_file, int(time.time()) - remoteip.SAMPLE_HOURS * 3600, remoteip.SAMPLE
+            )
+        except (OSError, sqlite3.Error) as error:
+            log.info("client address check skipped: %s", error)
+            return []
+        warning = remoteip.client_ip_warning(ips, self.settings.trusted_proxies)
+        return [warning] if warning else []
 
     def validate(self, text: str | None = None) -> ValidateResult:
         """Validate openwaf.yml (or the given YAML text) and the rules generated from it. Raises OpError."""
@@ -341,56 +374,101 @@ class Service:
             event = collector.detail(self.settings.db_file, event_id=int(key))
         if event is None:
             raise OpError(f"no event {key!r} (unique id or number) and not an IP address", status=404)
-        crs = [
-            m
-            for m in event.get("messages", [])
-            if m["id"] and not m["id"].startswith("41") and m["id"] not in collector.SUMMARY_IDS
-        ]
-        suggestion = None
-        targets = event.get("targets", [])
-        if crs and event["action"] in ("blocked", "monitored"):
-            suggestion = {
-                "rules": sorted({m["id"] for m in crs}),
-                "site": event["site"],
-                "path": urllib.parse.urlsplit(event["uri"]).path or "/",
-                "target": targets[0] if len(targets) == 1 else "",
-                "note": "only if this request was legitimate (a false positive): "
-                "`openwaf exclusion add` with these values",
-            }
-        return {**event, "type": "event", "suggested_exclusion": suggestion}
+        return {**event, "type": "event", "suggested_exclusions": suggest.suggestions(dict(event))}
 
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
         """Recent changes (who, what, when, result), oldest first."""
         return audit.tail(self.settings.audit_trail, max(1, min(entries, MAX_AUDIT_ENTRIES)))
 
-    def canary(self, url: str = "", host: str = "", timeout: float = CANARY_TIMEOUT) -> CanaryResult:
-        """Send a harmless SQL-injection-looking request through Traefik; ok if it is blocked (403). Raises OpError
-        when it is not blocked or the request fails."""
-        url = url or self.settings.test_url
-        host = host or self.settings.test_host
+    def canary_target(self, url: str = "", host: str = "") -> CanaryTarget:
+        """Where the canary goes. URL: argument, OPENWAF_TEST_URL, else http://<host of OPENWAF_TRAEFIK_API> (port 80).
+        Host header: argument, OPENWAF_TEST_HOST, else a site discovered from Traefik, else a configured site
+        (sites in block mode first), else the host of an explicitly given URL. Raises OpError (400)."""
+        url_source = "argument" if url else ""
+        if not url and self.settings.test_url:
+            url, url_source = self.settings.test_url, "OPENWAF_TEST_URL"
+        if not url and self.settings.traefik_api:
+            url, url_source = traefik_entrypoint_url(self.settings.traefik_api), "OPENWAF_TRAEFIK_API"
         if not url:
-            raise OpError("no target: pass --url (and --host) or set OPENWAF_TEST_URL / OPENWAF_TEST_HOST", status=400)
+            raise OpError(
+                "no target: pass --url (and --host), or set OPENWAF_TEST_URL or OPENWAF_TRAEFIK_API "
+                "(the canary then uses http://<Traefik host>:80)",
+                status=400,
+            )
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise OpError("url must be http(s)://host[:port]", status=400)
-        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        connection = connection_class(parts.hostname, parts.port, timeout=timeout)
-        path = parts.path.rstrip("/") + CANARY_QUERY
+        host_source, mode = "argument" if host else "", ""
+        if not host and self.settings.test_host:
+            host, host_source = self.settings.test_host, "OPENWAF_TEST_HOST"
         try:
-            connection.request("GET", path, headers={"Host": host or parts.netloc, "User-Agent": "openwaf-canary"})
+            cfg: Config | None = self.load()
+        except ConfigError:
+            cfg = None
+        modes = sites.site_modes(cfg) if cfg else None
+        if not host:
+            host, host_source = self._canary_host(cfg, modes)
+        if not host and url_source != "OPENWAF_TRAEFIK_API":
+            host, host_source = parts.netloc, "url"
+        if not host:
+            raise OpError(
+                "no target host: pass --host or set OPENWAF_TEST_HOST (no site was discovered from Traefik "
+                "and none is configured)",
+                status=400,
+            )
+        if modes:
+            mode = sites.host_mode(modes, host)
+        return {"url": url, "url_source": url_source, "host": host, "host_source": host_source, "host_mode": mode}
+
+    def _canary_host(self, cfg: Config | None, modes: SiteModes | None) -> tuple[str, str]:
+        """A protected host for the canary: discovered from Traefik, else configured. Block mode first, and among
+        discovered hosts one on the `web` entrypoint (the canary's default URL is Traefik's port 80)."""
+        candidates: list[tuple[str, str, bool]] = []  # host, source, on the web entrypoint
+        if self.settings.traefik_api:
+            try:
+                for found in discovery.discover(self.settings.traefik_api, self.settings.traefik_api_auth):
+                    candidates.append((found["host"], "Traefik", "web" in found.get("entrypoints", [])))
+            except (OSError, ValueError) as error:  # fall back to the configured sites
+                log.warning("Traefik discovery failed: %s", error)
+        if cfg:
+            candidates += [(name, "config", False) for name in cfg.sites]
+        candidates = [c for c in candidates if "*" not in c[0] and config.HOST_RE.match(c[0])]
+        if not candidates:
+            return "", ""
+
+        def rank(candidate: tuple[str, str, bool]) -> tuple[bool, bool]:
+            blocking = modes is None or sites.host_mode(modes, candidate[0]) == "block"
+            return (not blocking, not candidate[2])
+
+        host, source, _web = min(candidates, key=rank)  # min() keeps the first of equals: discovery order
+        return host, source
+
+    def canary(self, url: str = "", host: str = "", timeout: float = CANARY_TIMEOUT) -> CanaryResult:
+        """Send a harmless SQL-injection-looking request through Traefik; ok if it is blocked (403). Raises OpError
+        when it is not blocked or the request fails. Without url / host the target comes from the settings and
+        the discovered or configured sites (see canary_target)."""
+        target = self.canary_target(url, host)
+        parts = urllib.parse.urlsplit(target["url"])
+        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        connection = connection_class(parts.hostname or "", parts.port, timeout=timeout)
+        path = parts.path.rstrip("/") + CANARY_QUERY
+        described = f"{target['url']} with Host {target['host']} (from {target['host_source']}"
+        described += f", mode {target['host_mode']})" if target["host_mode"] else ")"
+        try:
+            connection.request("GET", path, headers={"Host": target["host"], "User-Agent": collector.CANARY_UA})
             status = connection.getresponse().status
         except OSError as error:
-            raise OpError(f"canary request failed: {error}", status=502) from None
+            raise OpError(f"canary request to {described} failed: {error}", dict(target), status=502) from None
         finally:
             connection.close()
         result: CanaryResult = {
+            **target,
             "ok": status == 403,
             "status": status,
-            "url": url,
-            "host": host or parts.netloc,
-            "message": "attack blocked - protection is on"
+            "message": f"attack blocked - protection is on ({described})"
             if status == 403
-            else f"attack NOT blocked (HTTP {status}): the site is in monitor/off mode, or the WAF is not in the path",
+            else f"attack NOT blocked (HTTP {status}) at {described}: the site is in monitor/off mode, "
+            "or the WAF is not in the path",
         }
         if not result["ok"]:
             raise OpError(result["message"], dict(result))
@@ -492,14 +570,54 @@ class Service:
         comment: str = "",
         apply_now: bool = True,
     ) -> ChangeResult:
-        """Add a rule exclusion (false positive), as narrow as possible: site, path, target."""
+        """Add a rule exclusion (false positive), as narrow as possible: site, path, target. The result has
+        `warnings` when the target never appeared as a matched variable in the recent events of that site / path
+        (a misspelt target silently excludes nothing)."""
         exclusion = {"rules": rules, "site": site, "path": path, "match": match, "target": target, "comment": comment}
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             data["exclusions"].append(exclusion)
             return {"exclusion": exclusion, "index": len(data["exclusions"]) - 1}
 
-        return self._change("exclusion add", exclusion, mutate, apply_now)
+        result = self._change("exclusion add", exclusion, mutate, apply_now)
+        warning = self.target_warning(target, site, path, match)
+        if warning:
+            result["warnings"] = [warning]
+        return result
+
+    def target_warning(self, target: str, site: str = "", path: str = "", match: str = "prefix") -> str:
+        """A warning if `target` never appeared as a matched variable in the events of the last TARGET_CHECK_DAYS
+        days for this site / path, else ""."""
+        if not target:
+            return ""
+        self._collect_quietly()
+        since = int(time.time()) - TARGET_CHECK_DAYS * 86400
+        try:
+            events = collector.event_messages(self.settings.db_file, site, since, TARGET_CHECK_EVENTS)
+        except (OSError, sqlite3.Error) as error:
+            log.info("target check skipped: %s", error)
+            return ""
+        seen: set[str] = set()
+        count = 0
+        for uri, messages in events:
+            if suggest.path_matches(suggest.request_path(uri), path, match):
+                count += 1
+                seen |= suggest.seen_variables(messages)
+        if suggest.target_seen(target, seen):
+            return ""
+        scope = " ".join(x for x in (f"site {site}" if site else "all sites", f"path {path}" if path else "") if x)
+        if not count:
+            return (
+                f"no events for {scope} in the last {TARGET_CHECK_DAYS} days, so target {target} could not be "
+                "checked - make sure it is the name ModSecurity reports (`openwaf explain`), e.g. ARGS:sql, "
+                "not ARGS:json.sql"
+            )
+        return (
+            f"target {target} never seen - it was not a matched variable in {count} event{'s' if count != 1 else ''} "
+            f"for {scope} in the last "
+            f"{TARGET_CHECK_DAYS} days (seen: {', '.join(sorted(seen)) or 'none'}): check the name, e.g. ARGS:sql "
+            "not ARGS:json.sql (`openwaf explain <event>` prints the exact one)"
+        )
 
     def exclusion_remove(self, index: int, apply_now: bool = True) -> ChangeResult:
         """Remove exclusion number `index`."""
