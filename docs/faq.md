@@ -44,8 +44,9 @@ features behind a CDN. Check what the engine sees with
 
 ## Can I run more than one engine?
 
-Not yet. Running several engine copies at once (with health checks and the same client always on the same engine)
-is planned - see the [roadmap](roadmap.md). Today there is one engine container.
+Not yet: today there is one engine container. Running several copies at once is on the [roadmap](roadmap.md) for
+later - it mainly helps multi-node Traefik setups. Planned sooner: an engine health check with automatic restart and
+a documented engine upgrade path.
 
 ## Kubernetes? Coolify? Swarm?
 

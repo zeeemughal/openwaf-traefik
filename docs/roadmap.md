@@ -16,11 +16,11 @@ servers, in the order we plan to do it.
 
 | # | Item | What "done" means |
 |---|---|---|
-| 5 | **Engine down = sites still up (user's choice)** | `failOpen` documented per site type, and **multiple engine copies supported at once**: run 1, 2 or more engine containers (user decides). The plugin spreads requests over them (same client IP → same engine, so rate limits stay correct), skips an unhealthy one, and fails open/closed only when all are down. Rules are applied to every copy and `openwaf status` shows each one. Tested by stopping and restarting copies under load. |
+| 5 | **Engine health and upgrades** | Engine health check with automatic restart, `failOpen` documented per site type, and a documented engine upgrade path (a brief fail-open window or a few seconds of `502`, the user's choice). |
 | 6 | **Traffic types tested** | WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
 | 7 | **Operations runbook** | Install, upgrade, rollback to the previous version, turn the WAF off in seconds, backup/restore of `openwaf.yml` and keys. Every step tested on a real server. |
 | 8 | **Log rotation and retention** | Audit log rotated, events database size and age limits, disk usage shown in `openwaf status`. |
-| 9 | **Load test on real hardware** | Numbers with 1 and 2 engine copies on a real VPS, published in the docs. |
+| 9 | **Load test on real hardware** | Numbers on a real VPS, published in the docs. |
 
 Then: run it in **monitor mode** on a real server with real traffic for 1–2 weeks, review the false positives,
 add exclusions, and switch to block.
@@ -38,4 +38,5 @@ add exclusions, and switch to block.
 | # | Item | Notes |
 |---|---|---|
 | 13 | **Alerts** | Notify when the engine is down, rules fail to apply, list updates fail or disk fills (email / webhook). |
-| 14 | **Plugin keeper helper** | Only needed when the plugin is installed as a local copy and Dokploy re-creates Traefik; the catalog plugin makes it unnecessary for most users. |
+| 14 | **Multiple engine copies** | Run 2 or more engine containers at once: the plugin spreads requests over them (same client IP → same engine, so rate limits stay correct), skips an unhealthy one, and fails open/closed only when all are down; rules applied to every copy, each shown in `openwaf status`. Mainly useful for multi-node Traefik setups; with one Traefik per server it adds little. |
+| 15 | **Plugin keeper helper** | Only needed when the plugin is installed as a local copy and Dokploy re-creates Traefik; the catalog plugin makes it unnecessary for most users. |
