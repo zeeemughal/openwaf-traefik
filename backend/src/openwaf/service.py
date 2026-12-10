@@ -6,10 +6,15 @@ Error contract: operations return data; every failure raises `OpError` (its `.re
 transaction under the apply lock: if the engine rejects the new rules - or writing them fails - both the rule files
 and openwaf.yml are restored. Every change, successful or not, is appended to the audit trail with the interface
 it came from.
+
+Dry run (`Service(dry_run=True)`, REST `?dry_run=true`): a change is validated and the rules are generated and
+linted, but nothing is saved, applied or written to the audit trail; the result has the openwaf.yml `diff`. The
+engine's own check (`httpd -t`) only runs on the real change.
 """
 
 from __future__ import annotations
 
+import difflib
 import http.client
 import ipaddress
 import logging
@@ -44,6 +49,7 @@ CANARY_TIMEOUT = 10.0
 EXPLAIN_IP_EVENTS = 20
 TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the events of the last N days
 TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
+STATS_MAX_HOURS = 24 * 90
 
 
 class OpError(Exception):
@@ -63,6 +69,9 @@ class ChangeResult(TypedDict):
     change: Any
     apply: NotRequired[dict[str, Any]]
     warnings: NotRequired[list[str]]
+    dry_run: NotRequired[bool]  # only previewed: nothing saved or applied
+    diff: NotRequired[str]  # dry run: unified diff of openwaf.yml
+    files: NotRequired[dict[str, int]]  # dry run: generated rule files and their sizes
 
 
 class ApplyOutcome(TypedDict):
@@ -73,6 +82,12 @@ class ApplyOutcome(TypedDict):
     changed: list[str]
     rolled_back: bool
     rollback_result: str
+
+
+class ApplyPreview(TypedDict):
+    ok: bool
+    dry_run: bool
+    changed: list[str]  # rule files `apply` would write or remove
 
 
 class StatusResult(TypedDict, total=False):
@@ -129,10 +144,13 @@ def traefik_entrypoint_url(traefik_api: str) -> str:
 class Service:
     """All operations. One instance per request / command; `interface` and `actor` go into the audit trail."""
 
-    def __init__(self, settings: Settings | None = None, interface: str = "cli", actor: str = "") -> None:
+    def __init__(
+        self, settings: Settings | None = None, interface: str = "cli", actor: str = "", dry_run: bool = False
+    ) -> None:
         self.settings = settings or Settings.from_env()
         self.interface = interface
         self.actor = actor
+        self.dry_run = dry_run  # changes are only previewed (see the module docstring)
         self.lists = lists.Lists(self.settings.data_dir)
 
     # ------------------------------------------------------------------ helpers
@@ -199,10 +217,13 @@ class Service:
                 if os.path.exists(self.settings.config_file):
                     with open(self.settings.config_file, encoding="utf-8") as f:
                         old_text = f.read()
-                data = config.to_dict(self.load())
+                current = self.load()
+                data = config.to_dict(current)
                 summary = mutate(data)
                 new = config.parse(data)
                 files = self.generate(new)
+                if self.dry_run:
+                    return self._preview(current, new, summary, files)
                 config.save(new, self.settings.config_file)
                 result = {"ok": True, "change": summary}
                 if apply_now:
@@ -223,10 +244,28 @@ class Service:
             result = {"ok": False, "error": str(error)}
             if isinstance(error, ConfigError):
                 result["errors"] = error.errors
-        self._audit(command, arguments, result)
+        if not self.dry_run:
+            self._audit(command, arguments, result)
         if not result.get("ok"):
             raise OpError(result.get("error", "failed"), result)
         return result  # type: ignore[return-value]
+
+    @staticmethod
+    def _preview(old: Config, new: Config, summary: Any, files: dict[str, str]) -> ChangeResult:
+        """Dry run result: what would change in openwaf.yml (unified diff of the normalised files)."""
+        diff = difflib.unified_diff(
+            config.dumps(old).splitlines(keepends=True),
+            config.dumps(new).splitlines(keepends=True),
+            "openwaf.yml",
+            "openwaf.yml (new)",
+        )
+        return {
+            "ok": True,
+            "change": summary,
+            "dry_run": True,
+            "diff": "".join(diff),
+            "files": {name: len(content) for name, content in files.items()},
+        }
 
     def collect(self) -> int:
         """Read new audit log entries into the database now. Returns the number of stored events."""
@@ -400,6 +439,17 @@ class Service:
             raise OpError(f"no event {key!r} (unique id or number) and not an IP address", status=404)
         return {**event, "type": "event", "suggested_exclusions": suggest.suggestions(dict(event))}
 
+    def stats(self, hours: float = 24) -> collector.Stats:
+        """Event counts over time (per label) and the top rules / IPs / countries / sites of the attacks in the last
+        `hours` (collects new audit log entries first). Buckets: 5 minutes up to 6 h, 1 hour up to 7 days, else 1
+        day."""
+        if not 0 < hours <= STATS_MAX_HOURS:
+            raise OpError(f"hours must be more than 0 and at most {STATS_MAX_HOURS}", status=400)
+        self._collect_quietly()
+        bucket = 300 if hours <= 6 else 3600 if hours <= 24 * 7 else 86400
+        now = int(time.time())
+        return collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
+
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
         """Recent changes (who, what, when, result), oldest first."""
         return audit.tail(self.settings.audit_trail, max(1, min(entries, MAX_AUDIT_ENTRIES)))
@@ -501,6 +551,8 @@ class Service:
     # ------------------------------------------------------------------ changes
     def apply(self) -> ApplyOutcome:
         """Generate the rules from openwaf.yml and load them (previous rules restored on failure). Raises OpError."""
+        if self.dry_run:
+            raise OpError("apply has no dry run here: use apply_preview", status=400)
         result: dict[str, Any]
         try:
             with self._locked():
@@ -516,6 +568,19 @@ class Service:
         if not result["ok"]:
             raise OpError(result["error"], result)
         return result  # type: ignore[return-value]
+
+    def apply_preview(self) -> ApplyPreview:
+        """What `apply` would do: the rule files that would be written or removed (nothing is written). Raises
+        OpError for an invalid config."""
+        try:
+            expected = {k: v.encode() for k, v in self.generate(self.load()).items()}
+        except ConfigError as error:
+            raise OpError("invalid config", {"errors": error.errors}) from None
+        except generator.GenerateError as error:
+            raise OpError(str(error), {"errors": [str(error)]}) from None
+        current = applymod.managed_files(self.settings.rules_dir)
+        changed = sorted(name for name in expected.keys() | current.keys() if expected.get(name) != current.get(name))
+        return {"ok": True, "dry_run": True, "changed": changed}
 
     def site_set(
         self,

@@ -547,6 +547,86 @@ def query(
     return [_row(r) for r in rows]
 
 
+STATS_TOP = 10  # entries per top list
+
+
+class StatsBucket(TypedDict):
+    ts: int  # start of the bucket (unix time)
+    blocked: int
+    monitored: int
+    counted: int
+    logged: int
+
+
+class Stats(TypedDict):
+    since: int
+    until: int
+    bucket: int  # seconds per bucket
+    totals: dict[str, int]  # per label
+    series: list[StatsBucket]  # every bucket from `since` to `until`, empty ones as zeros
+    top_rules: list[dict[str, Any]]  # rule_id, rule_msg, count (attacks only)
+    top_ips: list[dict[str, Any]]  # ip, country, count
+    top_countries: list[dict[str, Any]]  # country, count
+    top_sites: list[dict[str, Any]]  # site, count
+    top_categories: list[dict[str, Any]]  # category, count
+
+
+def stats(db_path: str, since: int, until: int, bucket: int) -> Stats:
+    """Event counts per label in fixed time buckets, and the most frequent rules / IPs / countries / sites /
+    categories of the attacks (blocked + monitored + counted) since `since`. Only events are stored: requests no rule
+    matched are not counted anywhere."""
+    bucket = max(60, int(bucket))
+    first = int(since) // bucket * bucket
+    series: dict[int, StatsBucket] = {
+        ts: {"ts": ts, "blocked": 0, "monitored": 0, "counted": 0, "logged": 0}
+        for ts in range(first, int(until) + 1, bucket)
+    }
+    out: Stats = {
+        "since": int(since),
+        "until": int(until),
+        "bucket": bucket,
+        "totals": dict.fromkeys(STORED_ACTIONS, 0),
+        "series": [],
+        "top_rules": [],
+        "top_ips": [],
+        "top_countries": [],
+        "top_sites": [],
+        "top_categories": [],
+    }
+    if not os.path.exists(db_path):
+        out["series"] = list(series.values())
+        return out
+    attacks = f"action IN ({','.join('?' * len(ATTACK_ACTIONS))})"
+    window = "ts>=? AND ts<=?"
+    params: list[Any] = [int(since), int(until)]
+
+    def top(conn: sqlite3.Connection, column: str, extra: str = "") -> list[tuple[Any, ...]]:
+        return conn.execute(
+            f"SELECT {column}{extra}, COUNT(*) AS n FROM events WHERE {window} AND {attacks} AND {column}!='' "
+            f"GROUP BY {column} ORDER BY n DESC, {column} LIMIT ?",
+            [*params, *ATTACK_ACTIONS, STATS_TOP],
+        ).fetchall()
+
+    with db(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT (ts/?)*?, action, COUNT(*) FROM events WHERE {window} GROUP BY 1, 2", [bucket, bucket, *params]
+        ).fetchall()
+        for start, action, count in rows:
+            if action in out["totals"]:
+                out["totals"][action] += count
+                slot = series.setdefault(start, {"ts": start, "blocked": 0, "monitored": 0, "counted": 0, "logged": 0})
+                slot[action] += count  # type: ignore[literal-required]
+        out["top_rules"] = [
+            {"rule_id": r, "rule_msg": m, "count": n} for r, m, n in top(conn, "rule_id", ", MAX(rule_msg)")
+        ]
+        out["top_ips"] = [{"ip": ip, "country": c or "", "count": n} for ip, c, n in top(conn, "ip", ", MAX(country)")]
+        out["top_countries"] = [{"country": c, "count": n} for c, n in top(conn, "country")]
+        out["top_sites"] = [{"site": s, "count": n} for s, n in top(conn, "site")]
+        out["top_categories"] = [{"category": c, "count": n} for c, n in top(conn, "category")]
+    out["series"] = [series[ts] for ts in sorted(series)]
+    return out
+
+
 CANARY_UA = "openwaf-canary"  # `openwaf test` requests (sent from inside the Docker network)
 
 
