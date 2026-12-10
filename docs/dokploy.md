@@ -47,6 +47,9 @@ docker compose ps                              # openwaf-engine, openwaf-allow, 
 The containers join `dokploy-network` (from `TRAEFIK_NETWORK`), so Traefik reaches the engine as
 `openwaf-engine:8080`. Nothing is published on the host.
 
+Optional web UI: see [docs/ui.md](ui.md) (`--profile ui`; published on `127.0.0.1` only, reach it with an SSH
+tunnel).
+
 ## 3. Dynamic configuration: the middleware
 
 Copy [`deploy/dynamic/openwaf.yml`](../deploy/dynamic/openwaf.yml) into Traefik's dynamic configuration directory.

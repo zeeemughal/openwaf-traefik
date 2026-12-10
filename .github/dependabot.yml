@@ -10,8 +10,13 @@ updates:
     directory: /plugin
     schedule: {interval: weekly}
   - package-ecosystem: docker
-    directory: /backend
+    directories: [/backend, /ui]
     schedule: {interval: weekly}
+  - package-ecosystem: npm
+    directory: /ui
+    schedule: {interval: weekly}
+    groups:
+      ui: {patterns: ["*"]}
   - package-ecosystem: docker-compose
     directories: [/tests/e2e, /deploy]
     schedule: {interval: weekly}

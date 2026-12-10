@@ -1,0 +1,153 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Country and anonymous-network settings (read-only here: edit openwaf.yml) and the state of the downloaded lists. -->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api } from '../lib/api';
+  import type { ListName } from '../lib/api/types';
+  import type { PendingChange } from '../lib/change';
+  import Badge from '../lib/components/Badge.svelte';
+  import ChangeHost from '../lib/components/ChangeHost.svelte';
+  import ErrorNote from '../lib/components/ErrorNote.svelte';
+  import Notice from '../lib/components/Notice.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
+  import { fmtAgo, fmtDuration, fmtNumber, fmtTime } from '../lib/format';
+  import { Resource } from '../lib/resource.svelte';
+
+  const config = new Resource(() => api.config());
+  const status = new Resource(() => api.status());
+  let change = $state<PendingChange | null>(null);
+
+  onMount(() => {
+    config.reload();
+    status.reload();
+  });
+
+  function updateNow(force: boolean) {
+    change = {
+      title: force ? 'Download all lists again' : 'Update the lists now',
+      description:
+        'Downloads the lists the config uses (or all of them if it uses none) from their sources and re-applies the ' +
+        'rules if a list changed. A failed download keeps the list in use. This can take a minute.',
+      commit: () => api.updateLists(undefined, force),
+      confirmLabel: 'Update now',
+      successText: 'Lists updated',
+    };
+  }
+
+  const NAMES: ListName[] = ['geo', 'tor', 'vpn', 'datacenter', 'crawlers', 'relay'];
+</script>
+
+<PageHeader
+  title="Countries & networks"
+  description="Country rules, Tor / VPN / datacenter networks and their lists."
+>
+  {#snippet actions()}
+    <button type="button" class="primary" onclick={() => updateNow(false)}>Update lists now…</button>
+    <button type="button" onclick={() => updateNow(true)}>Force download…</button>
+  {/snippet}
+</PageHeader>
+
+{#if config.error}<ErrorNote message={config.error} />{/if}
+{#if status.error}<ErrorNote message={status.error} />{/if}
+
+<Notice>
+  These settings are read-only in the UI for now: edit <code>countries:</code> / <code>anon:</code> in openwaf.yml
+  and apply it (Settings).
+</Notice>
+
+{#if config.data}
+  {@const c = config.data}
+  <div class="grid top">
+    <section class="card">
+      <h2>Countries</h2>
+      <p>
+        Mode: <Badge text={c.countries.mode} tone={c.countries.mode === 'off' ? 'neutral' : 'info'} />
+        · database <code>{c.countries.database}</code>
+      </p>
+      <p>Countries: {c.countries.list.length ? c.countries.list.join(', ') : 'none'}</p>
+      <p class="muted">Exempt paths: {c.countries.exempt_paths.join(', ') || 'none'}</p>
+      {#if Object.keys(c.countries.sites).length}
+        <p class="muted">Per-site rules: {Object.keys(c.countries.sites).join(', ')}</p>
+      {/if}
+    </section>
+    <section class="card">
+      <h2>Anonymous networks</h2>
+      <ul class="plain">
+        <li>Tor: <Badge text={c.anon.tor} tone={c.anon.tor === 'block' ? 'danger' : 'neutral'} /></li>
+        <li>VPN: <Badge text={c.anon.vpn} tone={c.anon.vpn === 'block' ? 'danger' : 'neutral'} /></li>
+        <li>
+          Datacenter: <Badge
+            text={c.anon.datacenter}
+            tone={c.anon.datacenter === 'block' ? 'danger' : 'neutral'}
+          />
+        </li>
+        <li>Search engine crawlers always allowed: {c.anon.allow_crawlers ? 'yes' : 'no'}</li>
+        <li>iCloud Private Relay always allowed: {c.anon.allow_relay ? 'yes' : 'no'}</li>
+      </ul>
+    </section>
+  </div>
+{/if}
+
+{#if status.data}
+  {@const s = status.data}
+  <section class="card">
+    <h2>Lists</h2>
+    <p class="muted">
+      Automatic updates: {s.lists_auto.enabled ? `every ${fmtDuration(s.lists_auto.interval)}` : 'off'} · last round
+      {fmtAgo(s.lists_auto.last_run)}{s.lists_auto.next_run
+        ? ` · next ${fmtTime(s.lists_auto.next_run)}`
+        : ''}
+    </p>
+    {#if s.lists_auto.error}<ErrorNote message="Last automatic update: {s.lists_auto.error}" />{/if}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>List</th><th>Status</th><th>Entries</th><th>Updated</th><th>Source</th></tr></thead>
+        <tbody>
+          {#each NAMES as name (name)}
+            {@const item = s.lists[name] ?? {}}
+            <tr>
+              <td><code>{name}</code></td>
+              <td>
+                {#if item.error}<Badge text="error" tone="danger" /> <span class="wrap">{item.error}</span>
+                {:else if item.available}<Badge text="available" tone="ok" />
+                {:else}<Badge text="not downloaded" />{/if}
+              </td>
+              <td>{item.entries !== undefined ? fmtNumber(item.entries) : (item.version ?? '-')}</td>
+              <td>{fmtTime(item.updated)}</td>
+              <td class="wrap">
+                {#if item.source_info}{item.source_info.title} – {item.source_info.credit} ({item.source_info
+                    .license}){/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{/if}
+
+<ChangeHost
+  {change}
+  ondone={(changed) => {
+    change = null;
+    if (changed) status.reload();
+  }}
+/>
+
+<style>
+  .top {
+    margin-top: 16px;
+  }
+
+  .plain {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 4px;
+  }
+
+  p {
+    margin: 0 0 6px;
+  }
+</style>

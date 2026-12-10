@@ -7,6 +7,18 @@ once there is a first release.
 ## [Unreleased]
 
 ### Added
+- **Web UI** (`ui/`, optional container, compose profile `ui`, docs/ui.md): Svelte 5 + TypeScript, ECharts. Sign in
+  with the API token; overview (status, events over time, top rules / IPs / countries / sites, canary), sites (modes,
+  per-app label settings applied or ignored), logs + explain with one-click exclusion, IP lists, exclusions,
+  countries & network lists (update now), custom rules, rate limits + presets, settings (mode, label policy,
+  validate / test / apply, effective config), audit log. Every change is previewed (dry run + diff) and confirmed
+  in the page. nginx (unprivileged, read-only) serves it and proxies `/api/` on an internal network; strict CSP and
+  security headers. Unit tests (vitest), browser e2e (Playwright, `make e2e-ui`), CI jobs, image build (no push).
+- REST API: `?dry_run=true` on every change of `openwaf.yml` and on `POST /api/apply` (refused on `lists/update`) (validate + generate, return the `openwaf.yml`
+  diff / the rule files that would change; nothing saved, applied or audited), `GET /api/stats?hours=N` (event counts
+  over time, top rules / IPs / countries / sites / categories).
+- `deploy/docker-compose.yml`: the `openwaf-ui` service and network; `OPENWAF_API`, `OPENWAF_LISTEN_HOST`,
+  `OPENWAF_API_TOKEN_FILE` from `.env`.
 - Backend (`backend/`, Python 3.12, `openwaf` command): `openwaf.yml` with strict validation, rule generator for the
   official OWASP CRS image (CRS-plugin files + IP lists, sites matched by the normalised Host header), apply with
   exact rollback through the engine watcher, audit log collector (SQLite), country / Tor / VPN / datacenter /

@@ -1,8 +1,8 @@
 # OpenWAF for Traefik – design
 
 Status: early development, not production ready. Plugin, engine configuration and backend (core, CLI, MCP server,
-REST API) are implemented and tested (Go unit tests, pytest, end-to-end suite). Web UI: later, as a separate
-container. Measurements from the prototype: `docs/research-step1-2.md`.
+REST API) are implemented and tested (Go unit tests, pytest, end-to-end suite). Web UI: a separate optional
+container (`ui/`, docs/ui.md). Measurements from the prototype: `docs/research-step1-2.md`.
 
 ## Goal
 A free WAF for any Traefik v3 (plain Docker/Compose, Swarm, Dokploy, Coolify, Kubernetes later), with the same
@@ -17,9 +17,11 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> openwaf-engine (offi
                                                               v JSON audit log, reload.json
                                         openwaf-backend (optional, Python): openwaf.yml -> rules, logs -> SQLite,
                                         lists, CLI, MCP server, REST API (no UI)
+                                                              ^ REST API on the openwaf-ui network only
+                                        openwaf-ui (optional): nginx serving the Svelte app, /api/ proxied
 ```
 Layers - run only what you need: (1) plugin + engine work alone, rule files can be written by hand; (2) the
-backend container (CLI and log collector; REST API and MCP over HTTP off unless enabled); (3) a UI container later.
+backend container (CLI and log collector; REST API and MCP over HTTP off unless enabled); (3) the UI container.
 
 ### Repository
 | Path | What |
@@ -29,6 +31,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `backend/` | Python package `openwaf` + Dockerfile (below). |
 | `deploy/` | Example compose next to an existing Traefik, Traefik static/dynamic snippets, example `openwaf.yml`. |
 | `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`). |
+| `ui/` | Optional web UI: Svelte 5 + TypeScript + Vite, ECharts; nginx image (static files + `/api/` proxy). docs/ui.md. |
 | `tools/` | `yaegi-check/` (the plugin in Traefik's interpreter), `sync-plugin-repo.sh` (tree of the catalog repo `traefik-openwaf`). |
 
 ### Backend modules (`backend/src/openwaf/`)
@@ -55,7 +58,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `settings.py` | Environment variables -> `Settings` (all documented in `docs/configuration.md`). |
 
 ## Decisions (fixed)
-- **One repo** (`plugin/`, `engine/`, `backend/`, `ui/` later, `deploy/`, `tests/`, `docs/`).
+- **One repo** (`plugin/`, `engine/`, `backend/`, `ui/`, `deploy/`, `tests/`, `docs/`).
 - **Engine = official images, unchanged, pinned by digest** (`owasp/modsecurity-crs:apache` = ModSecurity 2.9.15 +
   CRS 4.31.0, `nginx`, `traefik`, `traefik/whoami` for tests; the backend's Python base too). Ours is env vars +
   mounted files only. The **backend** is the one image we build ourselves (published to GHCR later).
@@ -107,7 +110,7 @@ Made while building the backend (simplest secure option where the spec left a ch
   written by hand (the watcher reloads them). (2) The backend container has **no web UI**; it runs the log collector,
   and the REST API and the network MCP server (streamable HTTP) are **off unless enabled** (`OPENWAF_API=on`,
   `OPENWAF_MCP_HTTP=on`). A CLI-only install opens no ports; MCP over stdio via `docker exec -i ... openwaf mcp` needs
-  none. (3) The UI will be a separate optional container calling the REST API (compose profile `ui`), not built yet.
+  none. (3) The UI is a separate optional container calling the REST API (compose profile `ui`, see "Web UI" below).
 - **Default mode `block`** (YAML `mode: block|monitor`; `detect`, the ModSecurity term, is accepted as `monitor`). The engine
   already blocks without the backend, so installing the backend does not silently weaken protection.
 - **Config model**: pydantic models with `extra=forbid`; errors name the field (`sites.app.example.com.mode: ...`).
@@ -204,6 +207,34 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
   pull requests (no push) and pushes `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN`
   (`packages: write` only in that job); actions pinned by commit SHA.
+
+## Web UI decisions
+- **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +
+  TypeScript + Vite, ECharts (tree-shaken, loaded on demand) for the chart; no router or component library. Few
+  dependencies, exact versions + lock file, `npm ci` without install scripts (`ui/.npmrc`); dependabot (npm, docker).
+- **Same origin**: nginx (`nginxinc/nginx-unprivileged`, pinned by digest) serves the built files and proxies `/api/`
+  (URI passed unchanged, Docker DNS per request so the UI starts without the backend, 180 s read timeout for list
+  updates). The backend API needs no CORS and no published port. It listens on `OPENWAF_LISTEN_HOST=openwaf-api`,
+  the backend's alias on the `openwaf-ui` network, so only the UI container can connect (verified in the UI e2e:
+  refused from the Traefik network).
+- **Login = the API token** (no user database), kept in `sessionStorage` only, sent as a bearer token; 401 signs out.
+- **Preview before every change**: REST changes take `?dry_run=true` (`Service(dry_run=True)`): mutate, validate,
+  generate and lint, return the `openwaf.yml` diff - nothing saved, applied or audited. `POST /api/apply?dry_run=true`
+  lists the rule files that would change. The engine's `httpd -t` only runs on the real change, so the UI also
+  shows a rejected apply and its rollback. Destructive or relaxing changes have an in-page confirm (no `alert()` /
+  `confirm()`, banned by the linter together with `{@html}` / `innerHTML`).
+- **Strict headers on every answer** (shared include, `always`): CSP `default-src 'self'` without `unsafe-inline`
+  (Svelte compiles CSS to a file; ECharts draws on a canvas with rich-text tooltips, so no HTML is built from data),
+  `frame-ancestors 'none'` + `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, COOP/CORP,
+  `Cache-Control: no-store` on `/api/`. Trusted Types are not enforced: Svelte 5 builds templates with `innerHTML`
+  from compiled (not user) strings.
+- **Statistics**: `GET /api/stats?hours=N` (time buckets per label, top rules / IPs / countries / sites /
+  categories). Only events are stored, so "allowed" means "not recorded" - the chart shows blocked, monitored,
+  counted and logged events, never a count of clean requests.
+- **Tests**: vitest + Testing Library (API client, session, router, change dialog, pages, an XSS test rendering
+  `<script>` / `<img onerror>` payloads from every log field); Playwright (chromium) against Traefik + plugin +
+  engine + backend + the hardened UI container (`tests/e2e/ui-test.sh`), failing on any CSP violation or page error.
+  Screenshots in `docs/img/ui/` come from a mocked API with documentation addresses.
 
 ## Quality bar
 Small commits, tests with every feature (pytest with coverage >= 85%, Go tests with -race, the e2e suite), CI green

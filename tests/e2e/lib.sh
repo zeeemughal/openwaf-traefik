@@ -52,3 +52,20 @@ client_ip() { # the IP the engine sees for requests from this host
   sleep 1
   audit_ip "$marker"
 }
+
+stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an attack through Traefik
+  rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
+  cp ../../engine/rules/*.conf run/rules/ && cp dynamic/*.yml run/dynamic/
+  chmod -R a+rwX run
+  local out
+  out=$(dc up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; dc logs --tail 50; exit 1; }
+  local _
+  for _ in $(seq 1 60); do # ready = the WAF answers through Traefik (attack blocked)
+    [ "$(http_code -H "Host: app.localhost" "$U/?id=1%27%20OR%201=1--")" = 403 ] && return 0
+    sleep 2
+  done
+  echo "stack did not become ready"
+  dc logs --tail 50
+  exit 1
+}
+stack_down() { [ "${KEEP:-0}" = 1 ] || dc down -v >/dev/null 2>&1; }
