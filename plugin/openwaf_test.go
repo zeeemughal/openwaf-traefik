@@ -1,8 +1,10 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +22,7 @@ type fakeWAF struct {
 	lastHdr  http.Header
 	lastHost string
 	lastBody string
+	relax    bool // answer with X-OpenWAF-Labels-Relax: 1
 }
 
 func (f *fakeWAF) count() int {
@@ -47,7 +50,11 @@ func newFakeWAF(delay time.Duration) *fakeWAF {
 		f.mu.Lock()
 		f.calls++
 		f.lastHdr, f.lastHost, f.lastBody = r.Header.Clone(), r.Host, string(b)
+		relax := f.relax
 		f.mu.Unlock()
+		if relax {
+			w.Header().Set("X-OpenWAF-Labels-Relax", "1")
+		}
 		time.Sleep(delay)
 		if strings.Contains(r.URL.RequestURI(), "attack") || strings.Contains(string(b), "attack") {
 			w.Header().Set("Content-Type", "text/html")
@@ -293,5 +300,209 @@ func TestSkipStaticFilesIsOptIn(t *testing.T) {
 	do(h, httptest.NewRequest("GET", "http://site.test/a.css", nil))
 	if f.count() != n+1 {
 		t.Fatalf("custom list: wafCalls=%d (want 1: the .css)", f.count()-n)
+	}
+}
+
+func (f *fakeWAF) setRelax(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.relax = v
+}
+
+func TestClientCannotSendOpenWAFHeaders(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	var appHdr http.Header
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { appHdr = r.Header.Clone() })
+	r := httptest.NewRequest("GET", "http://site.test/", nil)
+	r.Header.Set("X-OpenWAF-Mode", "off")
+	r.Header.Set("x-openwaf-exclude", ",942100,")
+	r.Header.Set("X-OPENWAF-PARANOIA", "1")
+	r.Header["x-openwaf-raw"] = []string{"not canonical"}
+	do(mw(t, cfg, next), r)
+	for k := range f.hdr() {
+		if strings.HasPrefix(strings.ToLower(k), "x-openwaf-") {
+			t.Fatalf("client header %s reached the engine", k)
+		}
+	}
+	for k := range appHdr {
+		if strings.HasPrefix(strings.ToLower(k), "x-openwaf-") {
+			t.Fatalf("client header %s reached the app", k)
+		}
+	}
+	// a client header cannot replace the plugin's own settings either
+	cfg.Mode = "block"
+	r = httptest.NewRequest("GET", "http://site.test/", nil)
+	r.Header.Set("X-OpenWAF-Mode", "off")
+	do(mw(t, cfg, &app{}), r)
+	if got := f.hdr().Values("X-Openwaf-Mode"); len(got) != 1 || got[0] != "block" {
+		t.Fatalf("mode header %v", got)
+	}
+}
+
+func TestPerAppSettingsSentToEngine(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	cfg.Mode = "Detect"
+	cfg.Paranoia = 3
+	cfg.ExcludeRules = []string{"942100, tag:attack-sqli", "920350-920359"}
+	do(mw(t, cfg, &app{}), httptest.NewRequest("GET", "http://site.test/", nil))
+	h := f.hdr()
+	if h.Get("X-Openwaf-Mode") != "monitor" || h.Get("X-Openwaf-Paranoia") != "3" ||
+		h.Get("X-Openwaf-Exclude") != ",942100,tag:attack-sqli,920350-920359," {
+		t.Fatalf("headers: %v", h)
+	}
+	// without settings: no headers (the engine uses openwaf.yml)
+	cfg2 := CreateConfig()
+	cfg2.WafURL = f.srv.URL
+	do(mw(t, cfg2, &app{}), httptest.NewRequest("GET", "http://site.test/", nil))
+	if h := f.hdr(); h.Get("X-Openwaf-Mode")+h.Get("X-Openwaf-Paranoia")+h.Get("X-Openwaf-Exclude") != "" {
+		t.Fatalf("unexpected headers: %v", h)
+	}
+}
+
+func TestSettingsValidation(t *testing.T) {
+	bad := []func(*Config){
+		func(c *Config) { c.Mode = "allow" },
+		func(c *Config) { c.Paranoia = 5 },
+		func(c *Config) { c.Paranoia = -1 },
+		func(c *Config) { c.ExcludeRules = []string{"942100;ctl:ruleEngine=Off"} },
+		func(c *Config) { c.ExcludeRules = []string{"tag:a b"} },
+	}
+	for i, change := range bad {
+		cfg := CreateConfig()
+		cfg.WafURL = "http://waf"
+		change(cfg)
+		if _, err := New(context.Background(), &app{}, cfg, "x"); err == nil {
+			t.Fatalf("case %d must fail", i)
+		}
+	}
+	cfg := CreateConfig() // a settings-only instance needs no wafUrl
+	cfg.SettingsOnly = true
+	cfg.Mode = "monitor"
+	if _, err := New(context.Background(), &app{}, cfg, "x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// order 1: settings instance (app) -> inspecting instance: one engine call with the app's settings
+func TestSettingsOnlyThenInspector(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	insp := CreateConfig()
+	insp.WafURL = f.srv.URL
+	insp.Paranoia = 1
+	appCfg := CreateConfig()
+	appCfg.SettingsOnly = true
+	appCfg.Mode = "monitor"
+	appCfg.Paranoia = 2
+	a := &app{}
+	chain := mw(t, appCfg, mw(t, insp, a))
+	r := httptest.NewRequest("GET", "http://site.test/", nil)
+	r.Header.Set("X-OpenWAF-Mode", "off") // spoofed: removed before the settings instance adds its own
+	if rec := do(chain, r); rec.Code != 200 || !a.called {
+		t.Fatalf("code=%d called=%v", rec.Code, a.called)
+	}
+	h := f.hdr()
+	if f.count() != 1 || h.Get("X-Openwaf-Mode") != "monitor" || h.Get("X-Openwaf-Paranoia") != "2" {
+		t.Fatalf("calls=%d headers=%v", f.count(), h)
+	}
+	if rec := do(chain, httptest.NewRequest("GET", "http://site.test/?q=attack", nil)); rec.Code != 403 {
+		t.Fatalf("the engine still decides: code=%d", rec.Code)
+	}
+}
+
+// order 2: inspecting instance (entrypoint) -> app instance: still one engine call; the app's settings come too
+// late and are not applied (logged once)
+func TestInspectorThenAppInstanceInspectsOnce(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	entry := CreateConfig()
+	entry.WafURL = f.srv.URL
+	for _, only := range []bool{true, false} {
+		appCfg := CreateConfig()
+		appCfg.WafURL = f.srv.URL
+		appCfg.SettingsOnly = only
+		appCfg.Mode = "monitor"
+		a := &app{}
+		var buf bytes.Buffer
+		appMw := mw(t, appCfg, a)
+		appMw.(*OpenWAF).logger = log.New(&buf, "", 0)
+		chain := mw(t, entry, appMw)
+		n := f.count()
+		for i := 0; i < 2; i++ {
+			if rec := do(chain, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || !a.called {
+				t.Fatalf("settingsOnly=%v code=%d", only, rec.Code)
+			}
+		}
+		if f.count() != n+2 || f.hdr().Get("X-Openwaf-Mode") != "" {
+			t.Fatalf("settingsOnly=%v: calls=%d headers=%v", only, f.count()-n, f.hdr())
+		}
+		if strings.Count(buf.String(), "not applied") != 1 {
+			t.Fatalf("settingsOnly=%v: warning %q", only, buf.String())
+		}
+	}
+	// two plain inspecting instances: the second never asks the engine again, and blocks are final
+	chain := mw(t, entry, mw(t, entry, &app{}))
+	n := f.count()
+	do(chain, httptest.NewRequest("GET", "http://site.test/", nil))
+	if rec := do(chain, httptest.NewRequest("GET", "http://site.test/?q=attack", nil)); rec.Code != 403 || f.count() != n+2 {
+		t.Fatalf("code=%d calls=%d", rec.Code, f.count()-n)
+	}
+}
+
+// the inspected mark lives in the request context: a header cannot fake it
+func TestInspectedMarkCannotBeForged(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	r := httptest.NewRequest("GET", "http://site.test/?q=attack", nil)
+	r.Header.Set("X-OpenWAF-Inspected", "1")
+	r.Header.Set("Openwaf-State", "i=1")
+	a := &app{}
+	if rec := do(mw(t, cfg, a), r); rec.Code != 403 || a.called {
+		t.Fatalf("forged mark: code=%d called=%v", rec.Code, a.called)
+	}
+}
+
+// failOpen / skipStaticFiles from a settings instance relax protection: only after the engine said openwaf.yml
+// allows it (X-OpenWAF-Labels-Relax: 1); the inspecting instance's own options always apply
+func TestRelaxingSettingsNeedEngineConsent(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	insp := CreateConfig()
+	insp.WafURL = f.srv.URL
+	appCfg := CreateConfig()
+	appCfg.SettingsOnly = true
+	appCfg.SkipStaticFiles = true
+	appCfg.FailOpen = true
+	inner := mw(t, insp, &app{})
+	chain := mw(t, appCfg, inner)
+	do(chain, httptest.NewRequest("GET", "http://site.test/a.css", nil))
+	if f.count() != 1 {
+		t.Fatalf("static skip without consent: calls=%d", f.count())
+	}
+	f.setRelax(true)
+	do(chain, httptest.NewRequest("GET", "http://site.test/", nil)) // learns the consent
+	n := f.count()
+	do(chain, httptest.NewRequest("GET", "http://site.test/a.css", nil))
+	if f.count() != n {
+		t.Fatal("static file should skip the engine after consent")
+	}
+	inner.(*OpenWAF).waf = "http://127.0.0.1:1" // engine down
+	if rec := do(chain, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 {
+		t.Fatalf("failOpen with consent: code=%d", rec.Code)
+	}
+	inner.(*OpenWAF).waf = f.srv.URL
+	f.setRelax(false)
+	do(chain, httptest.NewRequest("GET", "http://site.test/", nil)) // consent withdrawn
+	inner.(*OpenWAF).waf = "http://127.0.0.1:1"
+	if rec := do(chain, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 502 {
+		t.Fatalf("failOpen without consent: code=%d", rec.Code)
 	}
 }
