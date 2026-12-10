@@ -82,13 +82,19 @@ var ruleRefRe = regexp.MustCompile(`^(?:[0-9]{1,9}(?:-[0-9]{1,9})?|tag:[A-Za-z0-
 // engineKeyRe: the format the backend generates and accepts (openwaf/enginekey.py)
 var engineKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
 
-// scriptSegmentRe: a script with a path after it (/wp-login.php/x.css runs wp-login.php - PATH_INFO) is never a
-// static file. The same list as the backend's rate-limit check (generator.SCRIPT_SEGMENT_RX).
-var scriptSegmentRe = regexp.MustCompile(`\.(?:php[0-9]?|phtml|phar|pl|py|cgi|fcgi|asp|aspx|jsp|shtml)/`)
+// scriptSegmentRe: a script with a path after it (/wp-login.php/x.css runs wp-login.php - PATH_INFO; Windows drops
+// trailing dots: /default.aspx./x.css) is never a static file. The backend's rate limits use the same pattern.
+var scriptSegmentRe = regexp.MustCompile(`\.(?:` + strings.Join(scriptExtensions, "|") + `)\.*/`)
 
-// defaultStaticExtensions is used when skipStaticFiles is on and staticExtensions is empty.
+// defaultStaticExtensions is used when skipStaticFiles is on and staticExtensions is empty (the same list as the
+// backend's rate limits: testdata/static-files.json, checked by tests on both sides).
 var defaultStaticExtensions = []string{".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
 	".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".webm", ".mp3", ".ogg", ".wav"}
+
+// scriptExtensions: a path with one of these in an earlier segment runs a script (PATH_INFO), so it is never a
+// static file (testdata/static-files.json).
+var scriptExtensions = []string{"php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar", "pl", "py", "cgi",
+	"fcgi", "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm", "shtml"}
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
@@ -476,8 +482,11 @@ func stripOwnHeaders(h http.Header) {
 
 // isStatic: GET/HEAD, no query string, no body, and the last path segment ends in a configured extension - and
 // nothing a backend could route to a script: no `;` (Tomcat / Spring drop path parameters: /api/x;.js is /api/x),
-// no backslash, no encoded `/` or `\` (the backend may decode them into a path separator), and no script extension
-// in an earlier segment (/wp-login.php/x.css runs wp-login.php).
+// no backslash, no encoded `/` or `\` (the backend may decode them into a path separator), no `%` left after
+// decoding, and no script extension in an earlier segment (/wp-login.php/x.css runs wp-login.php). By design it
+// cannot know the app: a front controller (WordPress, Laravel, a single-page app's catch-all) or a format suffix
+// (/users/1.js in Rails / Spring) routes such a path to app code - skipStaticFiles is for apps that serve these
+// extensions as files only (docs/configuration.md).
 func isStatic(req *http.Request, static map[string]bool) bool {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		return false
@@ -486,7 +495,8 @@ func isStatic(req *http.Request, static map[string]bool) bool {
 		return false
 	}
 	raw := strings.ToLower(req.URL.EscapedPath())
-	if strings.ContainsAny(req.URL.Path, ";\\") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") ||
+	// a '%' left after decoding = encoded twice (a backend that decodes again may find a '/' or '..' in it)
+	if strings.ContainsAny(req.URL.Path, ";\\%") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") ||
 		strings.Contains(raw, ";") {
 		return false
 	}

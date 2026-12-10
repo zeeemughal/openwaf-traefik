@@ -70,6 +70,15 @@ to_engine() { # KEY-HEADER... - status of an SQLi with X-OpenWAF-Mode: off sent 
 check "no key: X-OpenWAF-Mode: off ignored, SQLi blocked" test "$(to_engine)" = 403
 check "wrong key: ignored, SQLi blocked" test "$(to_engine --header "X-OpenWAF-Key: wrong-key-0123456789abcdefghijklmno")" = 403
 check "the right key (positive control): mode=off applies" test "$(to_engine --header "X-OpenWAF-Key: $ENGINE_KEY")" = 200
+# review of #13, M1: tightening needs no key (it only affects the sender's own request) - after an upgrade or a key
+# rotation an app's mode=block must not silently fall back to monitor
+tighten() { # MODE - status of an SQLi on the monitor-mode site, straight to the engine, with X-OpenWAF-Mode: MODE
+  dc exec -T traefik wget -q -S -O /dev/null --header "Host: $MON" ${1:+--header "X-OpenWAF-Mode: $1"} \
+    "http://waf:8080/?t=$RANDOM&q=1%27%20UNION%20SELECT%20password%20FROM%20users--" 2>&1 |
+    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+check "control: the monitor-mode site lets an SQLi through" test "$(tighten)" = 200
+check "label mode=block without any key: blocked" test "$(tighten block)" = 403
 expect "keyed request through the plugin, blocked (key in the audit log entry?)" 403 $L -A "keycheck" "$U/$SQLI_QS"
 key_nowhere() {
   ow collect >/dev/null
@@ -175,20 +184,49 @@ check "rate del (all)" sh -c 'docker compose exec -T backend openwaf rate del e2
 check "back to the e2e config" ow apply
 
 echo "== rate limits: every rule counts one client (per-IP records stay small enough to be stored)"
-many_rules() { # all rules on one path, limit 2: one IP trips all of them at once
-  local n=$1 i
+balanced_names() { # N PER-COLLECTION PREFIX - rule names that fill every counter collection equally (the backend's hash)
+  dc exec -T backend python -c "
+from openwaf.ruleids import RATE_COLLECTIONS, rate_collection
+count, names, i = dict.fromkeys(RATE_COLLECTIONS, 0), [], 0
+while len(names) < $1:
+    name, i = f'$3-{i}', i + 1
+    if count[rate_collection(name)] < $2:
+        count[rate_collection(name)] += 1
+        names.append(name)
+print(' '.join(names))"
+}
+rules_yml() { # PATH NAME... - a config with these rules on PATH (limit 2 per 60 s, 600 s ban)
+  local path=$1 name
+  shift
   { echo "mode: block"; echo "sites: {app.localhost: {mode: block}}"; echo "rate_limits:"
-    for i in $(seq 1 "$n"); do echo "  - {name: many-$RANDOM-$i, limit: 2, window: 60, path: /rl-many/, penalty: 600}"; done
+    for name in "$@"; do echo "  - {name: $name, limit: 2, window: 60, path: $path, penalty: 600}"; done
   } > run/many.yml
   backend_config run/many.yml
 }
-many_rules 40
-check "40 rate limits on one path (the maximum) applied" ow apply
+# shellcheck disable=SC2046  # word splitting of the names is intended
+rules_yml /rl-many/ $(balanced_names 30 10 "many-$RANDOM")
+check "30 rate limits on one path (the maximum) applied" ow apply
 before_errors=$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")
 codes=""
 for _ in 1 2 3 4; do codes="$codes $(from_traefik $A /rl-many/x)"; done
-check "all 40 count the same client: 3rd request blocked:$codes" test "$codes" = " 200 200 429 429"
+check "all 30 count the same client: 3rd request blocked:$codes" test "$codes" = " 200 200 429 429"
 check "no per-IP record was too large to store" \
+  test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
+
+echo "== rate limits: editing other rules within a window keeps a rule's counter and its ban"
+# 13 rules, the stable one last: a collection chosen by position (as before) would move it to another collection when
+# four rules before it are removed - resetting its counter and lifting the ban
+read -r -a others <<< "$(balanced_names 12 4 "other-$RANDOM")"
+stable="stable-$RANDOM"
+rules_yml /rl-stable/ "${others[@]}" "$stable"
+check "13 rules applied" ow apply
+codes=""
+for _ in 1 2 3; do codes="$codes $(from_traefik $A /rl-stable/x)"; done
+check "the client is banned:$codes" test "$codes" = " 200 200 429"
+rules_yml /rl-stable/ "${others[@]:4}" "added-$RANDOM" "$stable"  # 4 removed before it, 1 added
+check "other rules removed and added" ow apply
+check "the ban survives the edits of other rules" test "$(from_traefik $A /rl-stable/x)" = 429
+check "no per-IP record was too large to store (after the edits)" \
   test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
 backend_config openwaf.yml
 check "back to the e2e config" ow apply

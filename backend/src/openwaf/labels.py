@@ -16,8 +16,8 @@ from . import enginekey
 from .config import Labels
 
 NO_KEY = (
-    "no engine key: the engine ignores per-app settings - run `openwaf labels key` in the backend and set the key as "
-    "engineKey on the inspecting middleware"
+    "no engine key: the engine ignores per-app settings that relax protection - run `openwaf labels key` in the "
+    "backend and set the key as engineKey on the inspecting middleware"
 )
 
 
@@ -88,9 +88,15 @@ def key_problem(options: dict[str, Any], name: str, key_sha1: str | None) -> str
         return NO_KEY
     sent = str(_option(options, "engineKey") or "")
     if not sent:
-        return f"{name} has no engineKey: the engine ignores per-app settings (`openwaf labels key` prints the key)"
+        return (
+            f"{name} has no engineKey: the engine ignores per-app settings that relax protection "
+            "(`openwaf labels key` prints the key)"
+        )
     if enginekey.digest(sent) != key_sha1:
-        return f"the engineKey of {name} is not the backend's engine key (rotated?): per-app settings are ignored"
+        return (
+            f"the engineKey of {name} is not the backend's engine key (rotated?): per-app settings that relax "
+            "protection are ignored"
+        )
     return ""
 
 
@@ -139,8 +145,11 @@ def analyse(
         out["settings_from"] = [*pending, *([name] if own else [])]
         out["requested"] = merged
         problem = key_problem(options, name, key_sha1)
-        if problem:  # without the key the engine applies nothing and never allows relaxing settings
-            out["applied"], out["ignored"] = _without_key(merged, relaxed_by_settings, problem)
+        if problem and policy.allowed and not policy.stricter_only:
+            # without the right key only what tightens protection applies (as with stricter_only)
+            out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
+            out["ignored"] = [{**item, "reason": problem} for item in ignored if "only where" not in item["reason"]]
+            out["ignored"] += [item for item in ignored if "only where" in item["reason"]]
         else:
             out["applied"], out["ignored"] = _apply_policy(merged, relaxed_by_settings, policy)
     if not out["inspected_by"] and pending:
@@ -154,18 +163,6 @@ def analyse(
             }
         )
     return out
-
-
-def _without_key(requested: Settings, from_settings: set[str], reason: str) -> tuple[Settings, list[Ignored]]:
-    """Only the inspecting instance's own plugin-side options apply."""
-    applied: Settings = {}
-    ignored: list[Ignored] = []
-    for key, value in requested.items():
-        if key in ("fail_open", "skip_static_files") and key not in from_settings:
-            applied[key] = value  # type: ignore[literal-required]
-        else:
-            ignored.append({"setting": key, "value": value, "reason": reason})
-    return applied, ignored
 
 
 def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) -> tuple[Settings, list[Ignored]]:

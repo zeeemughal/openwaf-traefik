@@ -31,47 +31,55 @@ def rule(text, rule_id):
     return "\n".join(out)
 
 
-def label_ids():
-    ids = [ruleids.LABEL_RELAX, *ruleids.LABEL_MODE.values(), *ruleids.LABEL_PARANOIA.values()]
-    ids += [*ruleids.LABEL_DETECTION.values(), *(ruleids.BLOCKS["label_exclusions"].id(n) for n in (1, 2, 3))]
-    return ids
-
-
 def test_defaults_allow_stricter_settings_only():
     labels = config.parse({}).labels
     assert (labels.allowed, labels.stricter_only, labels.exclude_rules) == (True, True, [])
     text = before()
-    block = rule(text, ruleids.LABEL_MODE["block"])
-    assert 'X-OpenWAF-Mode "@streq block"' in block and "setvar:tx.openwaf_monitor=0" in block
+    assert rule(text, ruleids.LABEL_MODE["block"]).endswith(',phase:1,t:none,pass,nolog,setvar:tx.openwaf_monitor=0"')
     for relaxing in ("monitor", "off"):
         assert f"id:{ruleids.LABEL_MODE[relaxing]}," not in text
-    assert f"id:{ruleids.LABEL_PARANOIA[1]}," not in text  # level 1 is never stricter
-    raise_rule = rule(text, ruleids.LABEL_PARANOIA[3]).splitlines()
-    assert '"@streq 3"' in raise_rule[1] and 'TX:BLOCKING_PARANOIA_LEVEL "@lt 3"' in raise_rule[2]
-    assert "setvar:tx.blocking_paranoia_level=3" in raise_rule[2]  # side effects on the last link
+    assert all(f"id:{rule_id}," not in text for rule_id in ruleids.LABEL_PARANOIA.values())  # no "set" rules
+    raise_rule = rule(text, ruleids.LABEL_RAISE[3]).splitlines()
+    assert '"@streq 3"' in raise_rule[0] and 'TX:BLOCKING_PARANOIA_LEVEL "@lt 3"' in raise_rule[1]
+    assert "setvar:tx.blocking_paranoia_level=3" in raise_rule[1]  # side effects on the last link
     assert "X-OpenWAF-Exclude" not in text and "OPENWAF_LABELS_RELAX" not in text
+    assert "tx.openwaf_labels" not in text  # stricter only: no key check needed at all
+
+
+RELAXING = {"stricter_only": False, "exclude_rules": "942100, tag:attack-sqli,920350-920359"}
+
+
+def relaxing_ids():
+    excl = [ruleids.BLOCKS["label_exclusions"].id(n) for n in (1, 2, 3)]
+    return [ruleids.LABEL_RELAX, ruleids.LABEL_MODE["monitor"], ruleids.LABEL_MODE["off"],
+            *ruleids.LABEL_PARANOIA.values(), *excl]  # fmt: skip
 
 
 # review of #10, finding 1: the engine took X-OpenWAF-* headers from anybody
-def test_every_label_rule_needs_the_engine_key():
-    text = before({"stricter_only": False, "exclude_rules": "942100, tag:attack-sqli,920350-920359"})
+def test_every_relaxing_label_rule_needs_the_engine_key():
+    text = before(RELAXING)
     key_rule = rule(text, ruleids.LABEL_KEY)
     assert key_rule == (
         f'SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq {DIGEST}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,'
         't:hexEncode,pass,nolog,setvar:tx.openwaf_labels=1"'
     )
     assert KEY not in text  # only its SHA-1 is in the rules
-    for rule_id in label_ids():
-        if rule_id in ruleids.LABEL_DETECTION.values():
-            continue  # stricter_only only
-        chain = rule(text, rule_id).splitlines()
-        assert chain[0].startswith('SecRule TX:OPENWAF_LABELS "@eq 1"'), rule_id
-    for rule_id in (ruleids.LABEL_DETECTION[2], ruleids.LABEL_PARANOIA[2]):
-        assert rule(before(), rule_id).startswith('SecRule TX:OPENWAF_LABELS "@eq 1"')
+    for rule_id in relaxing_ids():
+        assert rule(text, rule_id).startswith('SecRule TX:OPENWAF_LABELS "@eq 1"'), rule_id
+
+
+# review of #13, M1: settings that only tighten protection must not depend on the key (upgrade, key rotation)
+@pytest.mark.parametrize("labels", [{}, RELAXING])
+@pytest.mark.parametrize("key", [KEY, ""])
+def test_tightening_label_rules_need_no_key(labels, key):
+    text = before(labels, key=key)
+    tightening = [ruleids.LABEL_MODE["block"], *ruleids.LABEL_RAISE.values(), *ruleids.LABEL_DETECTION.values()]
+    for rule_id in tightening:
+        assert "OPENWAF_LABELS" not in rule(text, rule_id), rule_id
 
 
 def test_key_check_and_masking_come_before_anything_that_allows():
-    text = before({"stricter_only": False}, ip_allow=["192.0.2.1"], url_allow=[{"path": "/health"}])
+    text = before(RELAXING, ip_allow=["192.0.2.1"], url_allow=[{"path": "/health"}])
     sanitise = text.index(f"id:{ruleids.LABEL_KEY_SANITISE},")
     key = text.index(f"id:{ruleids.LABEL_KEY},")
     relax = text.index(f"id:{ruleids.LABEL_RELAX},")
@@ -80,12 +88,13 @@ def test_key_check_and_masking_come_before_anything_that_allows():
 
 
 @pytest.mark.parametrize("labels", [{}, {"stricter_only": False, "exclude_rules": [942100]}])
-def test_without_an_engine_key_label_headers_are_ignored(labels):
-    """Fail safe: no key file = no label rule at all (and no relax announcement); the key header is still masked."""
+def test_without_an_engine_key_only_tightening_settings_apply(labels):
+    """Fail safe: no key file = no relaxing label rule (and no relax announcement); the key header is still masked."""
     text = before(labels, key="")
-    assert "X-OpenWAF-Mode" not in text and "X-OpenWAF-Exclude" not in text and "X-OpenWAF-Paranoia" not in text
+    assert "X-OpenWAF-Exclude" not in text and "@streq monitor" not in text and "@streq off" not in text
     assert "OPENWAF_LABELS" not in text and "OPENWAF_LABELS_RELAX" not in text
     assert "sanitiseRequestHeader:X-OpenWAF-Key" in text
+    assert 'X-OpenWAF-Mode "@streq block"' in text and f"id:{ruleids.LABEL_RAISE[2]}," in text
 
 
 def test_labels_not_allowed_generate_nothing():
@@ -111,7 +120,7 @@ def test_relaxing_settings_when_allowed():
 def test_stricter_only_never_lowers_the_detection_level():
     text = before()
     for level in (2, 3, 4):
-        blocking = rule(text, ruleids.LABEL_PARANOIA[level])
+        blocking = rule(text, ruleids.LABEL_RAISE[level])
         detection = rule(text, ruleids.LABEL_DETECTION[level])
         assert f'TX:BLOCKING_PARANOIA_LEVEL "@lt {level}"' in blocking
         assert "detection_paranoia_level" not in blocking

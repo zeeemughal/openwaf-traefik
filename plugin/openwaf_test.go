@@ -695,3 +695,46 @@ func TestLabelChainFixture(t *testing.T) {
 		})
 	}
 }
+
+// review of #13, L1: the static-file lists are shared with the backend (testdata/static-files.json)
+func TestStaticFileFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/static-files.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		StaticExtensions []string `json:"static_extensions"`
+		ScriptExtensions []string `json:"script_extensions"`
+		NotStatic        []string `json:"not_static"`
+		Static           []string `json:"static"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fixture.ScriptExtensions, ",") != strings.Join(scriptExtensions, ",") {
+		t.Fatalf("scriptExtensions differ from the fixture: %v", scriptExtensions)
+	}
+	exts := make([]string, len(fixture.StaticExtensions))
+	static := map[string]bool{}
+	for i, e := range fixture.StaticExtensions {
+		exts[i] = "." + e
+		static["."+e] = true
+	}
+	if strings.Join(exts, ",") != strings.Join(defaultStaticExtensions, ",") {
+		t.Fatalf("defaultStaticExtensions differ from the fixture: %v", defaultStaticExtensions)
+	}
+	for _, p := range fixture.NotStatic {
+		if isStatic(httptest.NewRequest("GET", "http://site.test"+p, nil), static) {
+			t.Errorf("%s must not be static", p)
+		}
+	}
+	for _, p := range fixture.Static {
+		if !isStatic(httptest.NewRequest("GET", "http://site.test"+p, nil), static) {
+			t.Errorf("%s must be static", p)
+		}
+	}
+	// double encoding: a '%' left after decoding (a backend that decodes twice)
+	if isStatic(httptest.NewRequest("GET", "http://site.test/api/x%252f..%252fadmin.css", nil), static) {
+		t.Error("a double-encoded path must not be static")
+	}
+}

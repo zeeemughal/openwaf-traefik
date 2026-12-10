@@ -30,7 +30,7 @@ from .choices import (
     RATE_WINDOWS,
     SITE_MODES,
 )
-from .ruleids import LIMITS
+from .ruleids import LIMITS, RATE_RULES_PER_COLLECTION, rate_collection
 from .util import norm_host, norm_ip
 
 # Validation patterns: ASCII only and anchored with \A ... \Z (`$` would also match before a trailing newline, which
@@ -542,6 +542,16 @@ class Config(Strict):
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"rate_limits: names must be unique (case-insensitive): {', '.join(duplicates)}")
+        groups: dict[str, list[str]] = {}
+        for rule in self.rate_limits:
+            if rule.enabled:
+                groups.setdefault(rate_collection(rule.name), []).append(rule.name)
+        for names_in_group in groups.values():
+            if len(names_in_group) > RATE_RULES_PER_COLLECTION:
+                raise ValueError(
+                    f"rate_limits: {', '.join(names_in_group)} share one counter record of the engine (at most "
+                    f"{RATE_RULES_PER_COLLECTION} enabled rules each, chosen by the name) - rename or disable one"
+                )
         hosts: set[str] = set()
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:

@@ -8,6 +8,7 @@ overlap.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 
@@ -48,17 +49,30 @@ RATE_SHARED = (4104002, 4104003)  # static flag reset, static flag (same ids as 
 # Rate limit counters are stored per client IP in ModSecurity persistent collections. One SDBM record holds about
 # 1 KB: measured in the e2e engine, 13 counters fit next to the built-in fields with an IPv6 key and 7-digit values,
 # 14 do not - and an oversized record is silently not stored (the IP is never counted). So the rules are spread over
-# the four collections ModSecurity 2 can key by IP (`ip`, `resource`, `session`, `user`), at most
-# RATE_RULES_PER_COLLECTION each (headroom for longer keys / counters), which also bounds the number of rules.
-RATE_COLLECTIONS = {"ip": 4104001, "resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
+# three collections that can be keyed by the client IP, at most RATE_RULES_PER_COLLECTION enabled rules each (headroom
+# for longer keys, counters and variables of a removed rule until they expire). `ip` is left to the CRS (its default
+# collections, DoS plugins: if OpenWAF opened `ip` first, their initcol would be ignored and their variables would
+# land in OpenWAF's record). A rule's collection depends on its name only (rate_collection), so editing, disabling or
+# removing other rules never moves its counter (and never lifts a ban).
+RATE_COLLECTIONS = {"resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
 RATE_RULES_PER_COLLECTION = 10
+
+
+def rate_collection(name: str) -> str:
+    """The collection of the rate limit rule called `name` (case-insensitive; stable while the name stays)."""
+    digest = int(hashlib.sha256(("collection:" + name.lower()).encode()).hexdigest(), 16)
+    return list(RATE_COLLECTIONS)[digest % len(RATE_COLLECTIONS)]
+
+
 RATE_IDS_PER_RULE = 5  # rule n: BLOCKS["rate_limits"].id(n) + 0..4 (scope, start window, count, first hit, repeats)
 LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
 LABEL_KEY_SANITISE = 4108005  # mask X-OpenWAF-Key in the audit log (always)
 LABEL_KEY = 4108006  # the request carries the engine key: tx.openwaf_labels = 1
 LABEL_MODE = {"block": 4108002, "monitor": 4108003, "off": 4108004}
-LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}
-LABEL_DETECTION = {2: 4108022, 3: 4108023, 4: 4108024}  # stricter_only: raise the detection level too (never lower)
+LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}  # stricter_only: false - set (needs the key)
+# raise-only paranoia (no engine key needed: it only tightens the client's own request): blocking, then detection
+LABEL_RAISE = {2: 4108032, 3: 4108033, 4: 4108034}
+LABEL_DETECTION = {2: 4108022, 3: 4108023, 4: 4108024}
 
 # growing blocks
 BLOCKS = {
@@ -71,7 +85,7 @@ BLOCKS = {
     "country_groups": Block(4105600, 299),
     "access_rules": Block(4106000, 199, step=5),
     "anon_skips": Block(4107000, 49),
-    "rate_limits": Block(4104000, 40, step=10),  # RATE_IDS_PER_RULE ids per rule; 40 = 4 collections x 10
+    "rate_limits": Block(4104000, 30, step=10),  # RATE_IDS_PER_RULE ids per rule; 30 = 3 collections x 10
     "label_exclusions": Block(4108100, 499),
 }
 
