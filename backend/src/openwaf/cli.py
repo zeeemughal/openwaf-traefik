@@ -429,8 +429,14 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 
     test = build.command("test", "canary: a fake attack through Traefik must be blocked", cmd_test)
-    test.add_argument("--url", help="Traefik entrypoint, e.g. http://traefik (default OPENWAF_TEST_URL)")
-    test.add_argument("--host", help="Host header of a protected site (default OPENWAF_TEST_HOST)")
+    test.add_argument(
+        "--url",
+        help="Traefik entrypoint, e.g. http://traefik (default OPENWAF_TEST_URL, else OPENWAF_TRAEFIK_API's host)",
+    )
+    test.add_argument(
+        "--host",
+        help="Host header of a protected site (default OPENWAF_TEST_HOST, else a discovered / configured site)",
+    )
     build.command("audit", "recent changes (audit trail)", cmd_audit).add_argument(
         "-n", type=int, default=DEFAULT_AUDIT_ENTRIES
     )

@@ -120,7 +120,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_NET)
     def test_protection(url: str = "", host: str = "") -> dict[str, Any]:
-        """Canary: send a harmless fake SQL injection through Traefik; succeeds when it was blocked (HTTP 403)."""
+        """Canary: send a harmless fake SQL injection through Traefik; succeeds when it was blocked (HTTP 403).
+        url / host are optional: by default the settings (OPENWAF_TEST_URL, else Traefik's host on port 80) and a
+        site discovered from Traefik or configured (block mode first) are used; the result names the target."""
         return dict(_run(make().canary, url, host))
 
     # ---------------- changes ----------------

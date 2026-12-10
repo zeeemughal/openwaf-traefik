@@ -27,6 +27,7 @@ from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_
 from .config import Config, ConfigError
 from .lint import lint
 from .settings import Settings
+from .sites import SiteModes
 from .util import norm_host, norm_ip
 
 log = logging.getLogger(__name__)
@@ -91,12 +92,26 @@ class SitesResult(TypedDict):
     discovery: str
 
 
-class CanaryResult(TypedDict):
+class CanaryTarget(TypedDict):
+    url: str
+    url_source: str  # argument | OPENWAF_TEST_URL | OPENWAF_TRAEFIK_API
+    host: str
+    host_source: str  # argument | OPENWAF_TEST_HOST | Traefik | config | url
+    host_mode: str  # the host's mode (block | monitor | off), "" if the config is invalid
+
+
+class CanaryResult(CanaryTarget):
     ok: bool
     status: int
-    url: str
-    host: str
     message: str
+
+
+def traefik_entrypoint_url(traefik_api: str) -> str:
+    """http://traefik:8080 -> http://traefik (same host, plain HTTP on port 80), "" if it has no host."""
+    hostname = urllib.parse.urlsplit(traefik_api).hostname
+    if not hostname:
+        return ""
+    return f"http://[{hostname}]" if ":" in hostname else f"http://{hostname}"
 
 
 class Service:
@@ -378,34 +393,95 @@ class Service:
         """Recent changes (who, what, when, result), oldest first."""
         return audit.tail(self.settings.audit_trail, max(1, min(entries, MAX_AUDIT_ENTRIES)))
 
-    def canary(self, url: str = "", host: str = "", timeout: float = CANARY_TIMEOUT) -> CanaryResult:
-        """Send a harmless SQL-injection-looking request through Traefik; ok if it is blocked (403). Raises OpError
-        when it is not blocked or the request fails."""
-        url = url or self.settings.test_url
-        host = host or self.settings.test_host
+    def canary_target(self, url: str = "", host: str = "") -> CanaryTarget:
+        """Where the canary goes. URL: argument, OPENWAF_TEST_URL, else http://<host of OPENWAF_TRAEFIK_API> (port 80).
+        Host header: argument, OPENWAF_TEST_HOST, else a site discovered from Traefik, else a configured site
+        (sites in block mode first), else the host of an explicitly given URL. Raises OpError (400)."""
+        url_source = "argument" if url else ""
+        if not url and self.settings.test_url:
+            url, url_source = self.settings.test_url, "OPENWAF_TEST_URL"
+        if not url and self.settings.traefik_api:
+            url, url_source = traefik_entrypoint_url(self.settings.traefik_api), "OPENWAF_TRAEFIK_API"
         if not url:
-            raise OpError("no target: pass --url (and --host) or set OPENWAF_TEST_URL / OPENWAF_TEST_HOST", status=400)
+            raise OpError(
+                "no target: pass --url (and --host), or set OPENWAF_TEST_URL or OPENWAF_TRAEFIK_API "
+                "(the canary then uses http://<Traefik host>:80)",
+                status=400,
+            )
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise OpError("url must be http(s)://host[:port]", status=400)
-        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        connection = connection_class(parts.hostname, parts.port, timeout=timeout)
-        path = parts.path.rstrip("/") + CANARY_QUERY
+        host_source, mode = "argument" if host else "", ""
+        if not host and self.settings.test_host:
+            host, host_source = self.settings.test_host, "OPENWAF_TEST_HOST"
         try:
-            connection.request("GET", path, headers={"Host": host or parts.netloc, "User-Agent": "openwaf-canary"})
+            cfg: Config | None = self.load()
+        except ConfigError:
+            cfg = None
+        modes = sites.site_modes(cfg) if cfg else None
+        if not host:
+            host, host_source = self._canary_host(cfg, modes)
+        if not host and url_source != "OPENWAF_TRAEFIK_API":
+            host, host_source = parts.netloc, "url"
+        if not host:
+            raise OpError(
+                "no target host: pass --host or set OPENWAF_TEST_HOST (no site was discovered from Traefik "
+                "and none is configured)",
+                status=400,
+            )
+        if modes:
+            mode = sites.host_mode(modes, host)
+        return {"url": url, "url_source": url_source, "host": host, "host_source": host_source, "host_mode": mode}
+
+    def _canary_host(self, cfg: Config | None, modes: SiteModes | None) -> tuple[str, str]:
+        """A protected host for the canary: discovered from Traefik, else configured. Block mode first, and among
+        discovered hosts one on the `web` entrypoint (the canary's default URL is Traefik's port 80)."""
+        candidates: list[tuple[str, str, bool]] = []  # host, source, on the web entrypoint
+        if self.settings.traefik_api:
+            try:
+                for found in discovery.discover(self.settings.traefik_api, self.settings.traefik_api_auth):
+                    candidates.append((found["host"], "Traefik", "web" in found.get("entrypoints", [])))
+            except (OSError, ValueError) as error:  # fall back to the configured sites
+                log.warning("Traefik discovery failed: %s", error)
+        if cfg:
+            candidates += [(name, "config", False) for name in cfg.sites]
+        candidates = [c for c in candidates if "*" not in c[0] and config.HOST_RE.match(c[0])]
+        if not candidates:
+            return "", ""
+
+        def rank(candidate: tuple[str, str, bool]) -> tuple[bool, bool]:
+            blocking = modes is None or sites.host_mode(modes, candidate[0]) == "block"
+            return (not blocking, not candidate[2])
+
+        host, source, _web = min(candidates, key=rank)  # min() keeps the first of equals: discovery order
+        return host, source
+
+    def canary(self, url: str = "", host: str = "", timeout: float = CANARY_TIMEOUT) -> CanaryResult:
+        """Send a harmless SQL-injection-looking request through Traefik; ok if it is blocked (403). Raises OpError
+        when it is not blocked or the request fails. Without url / host the target comes from the settings and
+        the discovered or configured sites (see canary_target)."""
+        target = self.canary_target(url, host)
+        parts = urllib.parse.urlsplit(target["url"])
+        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        connection = connection_class(parts.hostname or "", parts.port, timeout=timeout)
+        path = parts.path.rstrip("/") + CANARY_QUERY
+        described = f"{target['url']} with Host {target['host']} (from {target['host_source']}"
+        described += f", mode {target['host_mode']})" if target["host_mode"] else ")"
+        try:
+            connection.request("GET", path, headers={"Host": target["host"], "User-Agent": collector.CANARY_UA})
             status = connection.getresponse().status
         except OSError as error:
-            raise OpError(f"canary request failed: {error}", status=502) from None
+            raise OpError(f"canary request to {described} failed: {error}", dict(target), status=502) from None
         finally:
             connection.close()
         result: CanaryResult = {
+            **target,
             "ok": status == 403,
             "status": status,
-            "url": url,
-            "host": host or parts.netloc,
-            "message": "attack blocked - protection is on"
+            "message": f"attack blocked - protection is on ({described})"
             if status == 403
-            else f"attack NOT blocked (HTTP {status}): the site is in monitor/off mode, or the WAF is not in the path",
+            else f"attack NOT blocked (HTTP {status}) at {described}: the site is in monitor/off mode, "
+            "or the WAF is not in the path",
         }
         if not result["ok"]:
             raise OpError(result["message"], dict(result))
