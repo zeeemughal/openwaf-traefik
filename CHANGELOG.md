@@ -20,6 +20,13 @@ First release.
   default everywhere). `deploy/docker-compose.mcp.yml` enables MCP over HTTP for an AI client through an SSH tunnel
   (published on 127.0.0.1:8091, only that Host accepted). MCP over HTTP needs a token of at least 16 characters,
   like the REST API.
+- Request bodies without files (JSON, forms, text) up to **1 MiB** are inspected (the engine image's default, 128 KiB,
+  answered 413 to a 300 KB JSON): `MODSEC_REQ_BODY_NOFILES_LIMIT` / `MODSEC_REQ_BODY_LIMIT` can be set in `.env`
+  (defaults 1048576 / 13107200). Larger bodies without files get 413 from the engine; any body over the plugin's
+  `maxBodyBytes` (10 MiB) gets 413 from the plugin. The engine rejects over-limit bodies (ModSecurity 2.9's
+  ProcessPartial does not apply to the no-files limit - tested); inspecting the first part and passing the rest is
+  planned. e2e covers 300 KB / exactly 1 MiB / 1 MiB + 1 byte JSON, a 5 MB multipart upload, WebSocket echo both ways
+  (frames after the upgrade are not inspected - only the handshake) and server-sent events through the plugin.
 
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8

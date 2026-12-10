@@ -529,3 +529,9 @@ def test_ignored_kinds_without_the_key():
     assert kinds[("mode", "monitor")] == "key" and kinds[("exclude_rules", "['913100']")] == "key"
     assert kinds[("exclude_rules", "['942100']")] == "policy"  # not listed: ignored with the key too
     assert chain["applied"] == {"paranoia": 3} and kinds[("paranoia", "3")] == "note"
+
+
+def test_status_line_without_a_key_names_relaxing_settings(basic_config, capsys):
+    _code, out, _ = run(capsys, "status")
+    assert "no engine key - per-app settings that relax protection are ignored" in out
+    assert "no engine key - per-app settings are ignored" not in out

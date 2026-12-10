@@ -89,7 +89,7 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
-    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = per-app settings are ignored
+    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = relaxing per-app settings are ignored
 
 
 @dataclass

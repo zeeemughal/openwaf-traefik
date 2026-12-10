@@ -14,6 +14,11 @@ services:
       - MODSEC_AUDIT_LOG_FORMAT=JSON
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
       - MODSEC_RESP_BODY_ACCESS=Off        # the WAF never sees your app's responses in this design
+      # Request body limits (bytes). Bodies without files (JSON, forms, text) larger than NOFILES get 413 from the
+      # engine (the image's default, 128 KiB, refused ordinary API / editor saves); any body larger than LIMIT gets 413.
+      # LIMIT stays above the plugin's maxBodyBytes (10 MiB), so for uploads the plugin's limit is the one that applies.
+      - MODSEC_REQ_BODY_NOFILES_LIMIT=${MODSEC_REQ_BODY_NOFILES_LIMIT:-1048576}
+      - MODSEC_REQ_BODY_LIMIT=${MODSEC_REQ_BODY_LIMIT:-13107200}
       - REMOTEIP_HEADER=X-Real-Ip          # real visitor IP from Traefik
       # Traefik's network range(s), space separated - from .env (./detect-network.sh). Wrong range = every visitor
       # is logged as Traefik's address (`openwaf status` warns about that).
