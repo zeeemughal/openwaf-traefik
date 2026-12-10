@@ -119,6 +119,15 @@ address, not one from `10.0.1.0/24`.
 Start carefully: `openwaf mode set monitor` logs attacks without blocking them; switch single sites to block with
 `openwaf site set <host> --mode block`, or everything with `openwaf mode set block` once the logs look clean.
 
+## Per-app settings (labels) on Dokploy
+
+Here the OpenWAF middleware is on the entrypoints, and Traefik runs entrypoint middlewares before an app's own
+middlewares: an app's label settings (`traefik.http.middlewares.<name>.plugin.openwaf.mode=...`) are **not applied**
+(the request is inspected once, by the entrypoint middleware; the plugin logs it and `openwaf sites` shows it as
+ignored). Tune single apps in `openwaf.yml` instead: `openwaf site set <host> --mode monitor`, exclusions, rate
+limits. Label settings work when an app's router has a settings-only instance in front of an inspecting one and its
+entrypoint has no OpenWAF middleware (see [configuration](configuration.md#plugin-options-traefik-middleware)).
+
 ## False positives: exclusions (example: a database UI)
 
 Database tools such as dbgate send SQL in their requests - exactly what the SQL injection rules block. Find the

@@ -30,3 +30,8 @@ sites:
   monitor.localhost: {mode: monitor}
   off.localhost: {mode: "off"}
   "*.wild.localhost": {inbound_threshold: 10}
+rate_limits:
+  - {name: Login brute force, site: app.localhost, path: "^/(?:wp-login\\.php|.*log-?in.*)", match: regex, methods: [POST], limit: 20, window: 300, penalty: 900}
+  - {name: API, path: /api/, limit: 300, window: 60, count_static: true}
+  - {name: Count all, limit: 1000, window: 10, action: count, status: 503}
+labels: {allowed: true, stricter_only: false, exclude_rules: [913100, 942100-942199, "tag:attack-sqli"]}

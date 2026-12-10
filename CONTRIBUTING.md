@@ -7,7 +7,7 @@ Requirements: Python 3.12, Docker with Compose (e2e and, without a local Go tool
 `jq`, `shellcheck`.
 ```
 make setup        # .venv with the backend + dev tools, pre-commit hooks
-make test         # backend pytest (coverage >= 85%) + plugin go test -race
+make test         # backend pytest (coverage >= 85%) + plugin go test -race + the plugin in Yaegi
 make lint         # ruff, ruff format --check, mypy, shellcheck, gofmt
 make e2e          # Traefik + plugin + engine + backend in Docker (SECTIONS="10 30" for parts)
 make all          # lint + test + e2e
@@ -16,8 +16,8 @@ make all          # lint + test + e2e
   (`requirements*.lock`); after changing `pyproject.toml` run `make lock`.
 - **Plugin** (`plugin/`, Go, standard library only - it runs in Traefik's Yaegi interpreter: no method values,
   wrap them in closures): `cd plugin && go test -race ./...`.
-- **End-to-end** (`tests/e2e/`): `lib.sh` has the helpers, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh` the
-  checks. New checks use `check NAME COMMAND...` or `expect NAME STATUS HOST CURL_ARGS...`.
+- **End-to-end** (`tests/e2e/`): `lib.sh` has the helpers, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`,
+  `40-labels-rate.sh` the checks. New checks use `check NAME COMMAND...` or `expect NAME STATUS HOST CURL_ARGS...`.
 - Collector fixtures are recorded from the e2e stack: `tests/e2e/record-fixtures.sh`.
 
 ## Rules for changes

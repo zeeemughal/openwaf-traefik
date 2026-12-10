@@ -8,6 +8,7 @@ fully read and big, keeps the database under a size cap and deletes events older
 Labels (events.action):
   blocked    stopped by the engine (intercepted)
   monitored  over the anomaly threshold or an OpenWAF rule matched, but let through (monitor mode)
+  counted    a rate limit in `count` mode was exceeded (log only, by design)
   logged     rules matched below the threshold (stored only with logs.low_score)
 """
 
@@ -27,7 +28,7 @@ from datetime import datetime
 from typing import Any, TypedDict
 
 from . import sites
-from .choices import MAX_LOG_LIMIT, STORED_ACTIONS
+from .choices import ATTACK_ACTIONS, MAX_LOG_LIMIT, STORED_ACTIONS
 from .config import Config
 from .util import norm_host
 
@@ -51,6 +52,7 @@ SEVERITY_NUM = {
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
+    ("openwaf/ratelimit", "Rate limit"),
     ("openwaf/ip-block", "IP block list"),
     ("openwaf/country", "Country block"),
     ("openwaf/direct-ip", "Direct IP access"),
@@ -91,6 +93,7 @@ CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
 CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 """
 
+RATE_REPEAT_RE = re.compile(r"\bIP:rl[0-9a-f]+_(?:c|ban)\b", re.I)  # a repeat hit of a rate limit (no rule message)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -246,6 +249,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     intercepted = bool(action.get("intercepted"))
     real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
     own_hit = any(m["id"].startswith("41") for m in real)
+    rate_hit = any("openwaf/ratelimit" in m["tags"] for m in real)
     score = 0
     for message in real:
         try:
@@ -257,6 +261,8 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     host = norm_host(header((entry.get("request") or {}).get("headers"), "host"))
     if intercepted:
         label = "blocked"
+    elif rate_hit:
+        label = "counted"
     elif score >= sites.host_threshold(modes, host) or own_hit:
         label = "monitored"
     else:
@@ -284,6 +290,8 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     category = categorize([top]) if top.get("tags") else ""  # type: ignore[list-item]
     if not category or category == "Other":
         category = categorize(pool or messages)
+    if category == "Other" and RATE_REPEAT_RE.search(action.get("message") or ""):
+        category = "Rate limit"
     ids: list[str] = []
     for message in real:
         if message["id"] not in ids:
@@ -512,11 +520,13 @@ def query(
     since: int = 0,
     limit: int = 50,
 ) -> list[Event]:
-    """Recent events, newest first. action: attacks (blocked + monitored) | blocked | monitored | logged | all."""
+    """Recent events, newest first. action: attacks (blocked + monitored + counted) | blocked | monitored | counted |
+    logged | all."""
     where: list[str] = ["ts>=?"]
     params: list[Any] = [int(since)]
     if action == "attacks":
-        where.append("action IN ('blocked','monitored')")
+        where.append(f"action IN ({','.join('?' * len(ATTACK_ACTIONS))})")
+        params.extend(ATTACK_ACTIONS)
     elif action in STORED_ACTIONS:
         where.append("action=?")
         params.append(action)

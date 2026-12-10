@@ -1,0 +1,114 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Per-app settings from Docker labels (both middleware orders, admin locks, spoofed headers) and rate limits.
+# shellcheck source-path=SCRIPTDIR
+. ./lib.sh
+A=app.localhost
+MON=monitor.localhost
+L=labels.localhost
+X=excl.localhost
+PL=pl.localhost
+ST=static.localhost
+# 13 quotes in one parameter: CRS 942430 (paranoia level 2) - 200 at paranoia 1, 403 at paranoia 2
+PL2_QS="?q=a%27b%27c%27d%27e%27f%27g%27h%27i%27j%27k%27l%27m%27n"
+
+engine_calls() { # MARKER - requests with MARKER the engine allowed (its allow backend logs them)
+  sleep 1
+  dc logs allow 2>/dev/null | grep -c -- "$1"
+}
+no_spoofed_header_reaches_app() { # whoami echoes the request headers it received
+  local echo
+  echo=$(curl -s -H "Host: $A" -H "X-OpenWAF-Mode: off" -H "X-OpenWAF-Exclude: ,942100," "$U/")
+  grep -q "^Host: $A" <<< "$echo" && ! grep -qi "^X-Openwaf-" <<< "$echo"
+}
+sites_show() { ow sites | grep -q -- "$1"; }
+static_engine_calls() { # engine calls for a static file on static.localhost, after one request that teaches the
+  local m="st-$RANDOM" # plugin whether the engine allows relaxing settings (X-OpenWAF-Labels-Relax)
+  http_code -H "Host: $ST" "$BARE/" >/dev/null
+  http_code -H "Host: $ST" "$BARE/$m.css" >/dev/null
+  engine_calls "$m"
+}
+from_traefik() { # HOST PATH - HTTP status of a request sent from inside the Traefik container (another client IP)
+  dc exec -T traefik wget -q -S -O /dev/null --header "Host: $1" "http://127.0.0.1:80$2" 2>&1 |
+    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+
+echo "== per-app settings (Docker labels): settings instance first, then the inspecting instance"
+backend_config labels.yml
+check "labels policy applied (stricter_only: false, exclude_rules: [913100])" ow apply
+expect "label mode=monitor: SQLi let through"          200 $L "$BARE/$SQLI_QS"
+m="lbl1-$RANDOM"
+expect "label site: normal page"                        200 $L "$BARE/?$m=1"
+check "one engine call for the request" test "$(engine_calls "$m")" = 1
+expect "label excludeRules=913100: scanner UA allowed"  200 $X -A "Nikto/2.5.0" "$BARE/"
+expect "label excludeRules: other attacks still blocked" 403 $X "$BARE/$SQLI_QS"
+expect "paranoia 1 site: CRS 942430 (PL2) not active"   200 $A "$U/$PL2_QS"
+expect "label paranoia=2: CRS 942430 blocks"            403 $PL "$BARE/$PL2_QS"
+check "label skipStaticFiles with the engine's consent: static file skips the engine" \
+  test "$(static_engine_calls)" = 0
+
+echo "== per-app settings: OpenWAF on the entrypoint, the app's instance after it"
+expect "entrypoint inspects with the site's settings: SQLi blocked" 403 $L "$U/$SQLI_QS"
+m="lbl2-$RANDOM"
+expect "normal page"                                    200 $L "$U/?$m=1"
+check "one engine call, never two" test "$(engine_calls "$m")" = 1
+check "plugin logged that the app's settings were not applied" \
+  sh -c 'docker compose logs traefik 2>&1 | grep -q "\[waf-labels@docker\] per-app settings not applied"'
+check "openwaf sites: applied settings (settings instance first)" \
+  sites_show "labels: inspected by waf@file; applied: mode=monitor paranoia=2 exclude_rules=913100"
+check "openwaf sites: ignored settings (entrypoint first)" sites_show "already inspected by waf@file"
+
+echo "== per-app settings: spoofed headers and admin locks"
+expect "client X-OpenWAF-Mode: off does not switch the WAF off" 403 $A -H "X-OpenWAF-Mode: off" "$U/$SQLI_QS"
+expect "client X-OpenWAF-Exclude does not exclude"      403 $A -H "X-OpenWAF-Exclude: ,913100," -A "Nikto/2.5.0" "$U/"
+check "X-OpenWAF-* headers from clients never reach the app" no_spoofed_header_reaches_app
+check "labels set --stricter-only on" ow labels set --stricter-only on
+expect "stricter_only: label mode=monitor ignored"      403 $L "$BARE/$SQLI_QS"
+expect "stricter_only: label exclusion ignored"          403 $X -A "Nikto/2.5.0" "$BARE/"
+expect "stricter_only: label paranoia=2 (stricter) applies" 403 $PL "$BARE/$PL2_QS"
+check "stricter_only: label skipStaticFiles (relaxing) ignored - static file inspected" \
+  test "$(static_engine_calls)" = 1
+check "labels set --allowed off --stricter-only off" ow labels set --allowed off --stricter-only off
+expect "labels not allowed: mode=monitor ignored"        403 $L "$BARE/$SQLI_QS"
+expect "labels not allowed: paranoia=2 ignored"          200 $PL "$BARE/$PL2_QS"
+check "labels set --allowed on" ow labels set --allowed on
+expect "allowed again: mode=monitor applies"             200 $L "$BARE/$SQLI_QS"
+check "labels set --exclude-rules ''" ow labels set --exclude-rules ''
+expect "exclusion not in labels.exclude_rules: ignored"  403 $X -A "Nikto/2.5.0" "$BARE/"
+
+echo "== rate limits"
+backend_config openwaf.yml
+check "rate add (3 per 10 s, /rl-e2e/, app.localhost)" \
+  ow rate add --name e2e-block --limit 3 --window 10 --site $A --path /rl-e2e/
+codes=""
+for _ in 1 2 3 4 5 6; do codes="$codes $(http_code -H "Host: $A" "$U/rl-e2e/x")"; done
+check "3 allowed, then 429:$codes" test "$codes" = " 200 200 200 429 429 429"
+retry=$(curl -s -D - -o /dev/null -H "Host: $A" "$U/rl-e2e/x" | tr -d '\r' | awk -F': ' 'tolower($1)=="retry-after"{print $2}')
+check "Retry-After from the engine, passed on by the plugin ($retry)" test "$retry" = 10
+check "per client IP: another client is not limited" test "$(from_traefik $A /rl-e2e/x)" = 200
+expect "other paths are not limited"                    200 $A "$U/other"
+expect "static files are not counted"                   200 $A "$U/rl-e2e/a.css"
+expect "the limit is per site"                          200 $MON "$U/rl-e2e/x"
+one_event() {
+  ow collect >/dev/null
+  test "$(ow --json logs --site $A --action blocked --hours 1 --limit 100 | jq '[.[] | select(.category == "Rate limit")] | length')" = 1
+}
+check "one log event per episode (category Rate limit)" one_event
+sleep 11
+expect "released after the window"                      200 $A "$U/rl-e2e/x"
+check "rate add count rule (1 per 10 s, /rl-count/)" \
+  ow rate add --name e2e-count --limit 1 --window 10 --path /rl-count/ --action count
+codes=""
+for _ in 1 2 3; do codes="$codes $(http_code -H "Host: $A" "$U/rl-count/x")"; done
+check "count mode never blocks:$codes" test "$codes" = " 200 200 200"
+counted() { ow collect >/dev/null; test "$(ow --json logs --action counted --hours 1 | jq length)" -ge 1; }
+check "count mode is logged as counted" counted
+check "rate preset login" ow rate preset login --site $A
+check "rate list shows 3 rules" test "$(ow --json rate list | jq length)" = 3
+check "rate del (all)" sh -c 'docker compose exec -T backend openwaf rate del e2e-block >/dev/null &&
+  docker compose exec -T backend openwaf rate del e2e-count >/dev/null &&
+  docker compose exec -T backend openwaf rate del 0 >/dev/null'
+check "back to the e2e config" ow apply
+
+echo "== automatic list updates"
+check "openwaf status shows the list update schedule" sh -c 'docker compose exec -T backend openwaf status | grep -q "lists:      automatic updates every 24 h"'

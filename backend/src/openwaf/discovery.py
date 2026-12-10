@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Optional, read-only site discovery from the Traefik API (`/api/http/routers`): hosts from `Host(...)` rules.
+"""Optional, read-only site discovery from the Traefik API (`/api/http/routers`): hosts from `Host(...)` rules, and
+the OpenWAF plugin middlewares (`/api/http/middlewares`) with their per-app settings (Traefik / Docker labels).
 
 The backend never talks to Docker; Traefik's API (e.g. http://traefik:8080 with `--api.insecure` on an internal
 network, or behind basic auth) is enough.
@@ -26,7 +27,9 @@ class Discovered(TypedDict, total=False):
     entrypoints: list[str]
     provider: str
     status: str
+    middlewares: list[str]  # the router's middleware chain in order (entrypoint middlewares first)
     mode: str  # filled in by the service
+    labels: dict[str, Any]  # per-app settings of OpenWAF middlewares in the chain (filled in by the service)
 
 
 Fetch = Callable[..., Any]
@@ -70,8 +73,34 @@ def discover(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[D
                         "entrypoints": router.get("entryPoints") or [],
                         "provider": router.get("provider", ""),
                         "status": router.get("status", ""),
+                        "middlewares": [str(m) for m in router.get("middlewares") or []],
                     }
                 )
         if len(routers) < PAGE_SIZE:
             break
     return sorted(out, key=lambda found: (found["host"], found["router"]))
+
+
+# options that identify an OpenWAF plugin instance, whatever name the plugin has in Traefik's static configuration
+OPENWAF_KEYS = {"wafurl", "settingsonly"}
+
+
+def openwaf_middlewares(api_url: str, auth: str = "", fetch: Fetch | None = None) -> dict[str, dict[str, Any]]:
+    """{middleware name: plugin options} of every OpenWAF plugin instance (recognised by its wafUrl / settingsOnly
+    option). Values are as Traefik reports them (label values are strings). Raises OSError / ValueError."""
+    fetch = fetch or http_get_json
+    out: dict[str, dict[str, Any]] = {}
+    for page in range(1, MAX_PAGES + 1):
+        items = fetch(f"{api_url.rstrip('/')}/api/http/middlewares?per_page={PAGE_SIZE}&page={page}", auth=auth)
+        if not isinstance(items, list) or not items:
+            break
+        for item in items:
+            plugin = item.get("plugin") if isinstance(item, dict) else None
+            if not isinstance(plugin, dict):
+                continue
+            for options in plugin.values():
+                if isinstance(options, dict) and OPENWAF_KEYS & {str(k).lower() for k in options}:
+                    out[str(item.get("name", ""))] = options
+        if len(items) < PAGE_SIZE:
+            break
+    return out

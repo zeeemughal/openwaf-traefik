@@ -16,10 +16,13 @@ jobs:
         with:
           go-version-file: plugin/go.mod   # one Go version: the one in go.mod
       - name: gofmt
-        run: test -z "$(gofmt -l plugin)" || (gofmt -l plugin; exit 1)
+        run: test -z "$(gofmt -l plugin tools)" || (gofmt -l plugin tools; exit 1)
       - name: vet + tests (race detector)
         working-directory: plugin
         run: go vet ./... && go test -race -count=1 -v ./...
+      - name: the plugin in Yaegi (Traefik's interpreter)
+        working-directory: tools/yaegi-check
+        run: go vet . && ./run.sh
   backend:
     runs-on: ubuntu-latest
     defaults:
@@ -47,7 +50,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh
+        run: shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh tools/*.sh tools/*/*.sh
+  plugin-catalog:
+    # The plugin catalog repo (github.com/zeeemughal/traefik-openwaf) is built from plugin/ by
+    # tools/sync-plugin-repo.sh. Fails when the generated tree is broken; differences to the published repo are a
+    # warning (plugin/ changes land here first; a maintainer copies them over - this job never pushes).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Public clone of the catalog repo (read-only)
+        run: git clone --depth 1 https://github.com/zeeemughal/traefik-openwaf.git .catalog
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: .catalog/go.mod   # the catalog's Go version (the tree keeps it)
+      - name: Build the catalog tree
+        run: tools/sync-plugin-repo.sh "$RUNNER_TEMP/tree" .catalog
+      - name: The generated tree builds and passes its tests
+        working-directory: ${{ runner.temp }}/tree
+        run: test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
+      - name: Drift against the published catalog repo
+        run: |
+          if diff -r -x .git .catalog "$RUNNER_TEMP/tree" > "$RUNNER_TEMP/drift.txt"; then
+            echo "catalog repo is in sync with plugin/" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=Plugin catalog drift::traefik-openwaf differs from plugin/ - copy the tree from tools/sync-plugin-repo.sh into it"
+            { echo '### traefik-openwaf differs from plugin/'; echo '```diff'; head -c 60000 "$RUNNER_TEMP/drift.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
   e2e:
     runs-on: ubuntu-latest
     steps:

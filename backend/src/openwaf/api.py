@@ -28,6 +28,8 @@ from .choices import (
     ListName,
     LogAction,
     MatchType,
+    RateAction,
+    RatePreset,
     SiteMode,
 )
 from .config import ConfigError
@@ -78,6 +80,34 @@ class ValidateBody(StrictBody):
 class ListsBody(StrictBody):
     names: list[ListName] | None = None
     force: bool = False
+
+
+class RateBody(StrictBody):
+    name: str
+    limit: int
+    window: int = 60
+    site: str = ""
+    path: str = ""
+    match: MatchType = "prefix"
+    methods: list[str] = []
+    count_static: bool = False
+    action: RateAction = "block"
+    penalty: int = 0
+    status: int = 429
+    enabled: bool = True
+    replace: bool = False
+
+
+class PresetBody(StrictBody):
+    site: str = ""
+    name: str = ""
+    replace: bool = False
+
+
+class LabelsBody(StrictBody):
+    allowed: bool | None = None
+    stricter_only: bool | None = None
+    exclude_rules: list[str] | None = None
 
 
 class TestBody(StrictBody):
@@ -202,6 +232,28 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     @app.put("/api/custom-rules")
     def custom_rules(body: CustomRulesBody, svc: Service = Depends(service)) -> Any:
         return svc.custom_rules_set(body.rules)
+
+    @app.get("/api/rate-limits")
+    def rate_limits(svc: Service = Depends(service)) -> Any:
+        return {"rules": svc.rate_list()}
+
+    @app.post("/api/rate-limits")
+    def rate_add(body: RateBody, svc: Service = Depends(service)) -> Any:
+        rule = body.model_dump(exclude={"replace"})
+        return svc.rate_add(rule, replace=body.replace)
+
+    @app.post("/api/rate-limits/presets/{preset}")
+    def rate_preset(preset: RatePreset, body: PresetBody | None = None, svc: Service = Depends(service)) -> Any:
+        body = body or PresetBody()
+        return svc.rate_preset(preset, body.site, body.name, replace=body.replace)
+
+    @app.delete("/api/rate-limits/{name:path}")  # names may contain "/"
+    def rate_remove(name: str, svc: Service = Depends(service)) -> Any:
+        return svc.rate_remove(name)
+
+    @app.put("/api/labels")
+    def labels_set(body: LabelsBody, svc: Service = Depends(service)) -> Any:
+        return svc.labels_set(body.allowed, body.stricter_only, body.exclude_rules)
 
     @app.post("/api/lists/update")
     def lists_update(body: ListsBody | None = None, svc: Service = Depends(service)) -> Any:

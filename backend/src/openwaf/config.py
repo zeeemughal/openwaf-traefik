@@ -18,7 +18,18 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .choices import ACCESS_ACTIONS, CATEGORY_MODES, COUNTRY_MODES, GEO_DATABASES, GLOBAL_MODES, MATCH_TYPES, SITE_MODES
+from .choices import (
+    ACCESS_ACTIONS,
+    CATEGORY_MODES,
+    COUNTRY_MODES,
+    GEO_DATABASES,
+    GLOBAL_MODES,
+    MATCH_TYPES,
+    RATE_ACTIONS,
+    RATE_METHODS,
+    RATE_WINDOWS,
+    SITE_MODES,
+)
 from .ruleids import LIMITS
 from .util import norm_host, norm_ip
 
@@ -390,6 +401,86 @@ class Anon(Strict):
         return [check_host(x) for x in value]
 
 
+class RateLimit(Strict):
+    """A rate limit rule (AWS WAF style): per client IP, fixed window; over the limit the IP is blocked (or only
+    counted) until the window ends, or for `penalty` seconds."""
+
+    name: str
+    enabled: bool = True
+    site: str = ""
+    path: str = ""
+    match: Match = "prefix"
+    methods: list[str] = Field(default_factory=list, description="empty = all methods")
+    count_static: bool = False
+    limit: int = Field(ge=1, le=1000000)
+    window: int = 60
+    action: Literal[RATE_ACTIONS] = "block"  # type: ignore[valid-type]
+    # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
+    # and a banned IP causes no writes - a longer ban would silently end after an hour
+    penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
+    status: int = Field(429, ge=400, le=599)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: Any) -> Any:
+        if not NAME_RE.match(value):
+            raise ValueError("name: 1-60 letters, digits, spaces and _-.()/")
+        return value
+
+    @field_validator("methods", mode="before")
+    @classmethod
+    def _methods(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [x for x in re.split(r"[\s,]+", value) if x]
+        out: list[str] = []
+        for method in value or []:
+            method = str(method).strip().upper()
+            if method not in RATE_METHODS:
+                raise ValueError(f"unknown method {method!r} (one of {', '.join(RATE_METHODS)})")
+            if method not in out:
+                out.append(method)
+        return out
+
+    @field_validator("window")
+    @classmethod
+    def _window(cls, value: Any) -> Any:
+        if value not in RATE_WINDOWS:
+            raise ValueError(f"window must be one of {', '.join(str(w) for w in RATE_WINDOWS)} seconds")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> Any:
+        if self.site:
+            self.__dict__["site"] = check_host(self.site)
+        if self.path:
+            check_path(self.path, self.match)
+        if self.action == "count":
+            self.__dict__["penalty"] = 0  # counting never bans
+        return self
+
+
+class Labels(Strict):
+    """What per-app settings from Traefik / Docker labels (plugin options mode, paranoia, excludeRules, failOpen,
+    skipStaticFiles) may do. Enforced by the generated engine rules."""
+
+    allowed: bool = True
+    stricter_only: bool = True
+    exclude_rules: list[str] = Field(default_factory=list, description="rule refs apps may exclude (excludeRules)")
+
+    @field_validator("exclude_rules", mode="before")
+    @classmethod
+    def _refs(cls, value: Any) -> Any:
+        if isinstance(value, (str, int)):
+            value = [x for x in re.split(r"[\s,]+", str(value)) if x]
+        out: list[str] = []
+        for ref in value or []:
+            ref = check_rule_ref(ref)
+            if ref not in out:
+                out.append(ref)
+        _limit("labels.exclude_rules", out, LIMITS["label_exclusions"])
+        return out
+
+
 class Logs(Strict):
     days: int = Field(30, ge=1, le=3650)
     max_mb: int = Field(1024, ge=10, le=1024 * 1024)
@@ -411,6 +502,8 @@ class Config(Strict):
     exclusions: list[Exclusion] = Field(default_factory=list)
     custom_rules: str = ""
     sites: dict[str, SiteConfig] = Field(default_factory=dict)
+    rate_limits: list[RateLimit] = Field(default_factory=list)
+    labels: Labels = Field(default_factory=Labels)
     logs: Logs = Field(default_factory=Logs)
 
     @field_validator("sites", mode="before")
@@ -429,8 +522,12 @@ class Config(Strict):
 
     @model_validator(mode="after")
     def _cross(self) -> Config:
-        for key in ("access_rules", "url_allow", "exclusions", "sites"):
+        for key in ("access_rules", "url_allow", "exclusions", "sites", "rate_limits"):
             _limit(key, getattr(self, key), LIMITS[key])
+        names = [rule.name.lower() for rule in self.rate_limits]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"rate_limits: names must be unique (case-insensitive): {', '.join(duplicates)}")
         hosts: set[str] = set()
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:

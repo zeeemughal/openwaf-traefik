@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Rate limits and the labels policy through every interface (service, CLI, MCP, REST API), and the per-app label
+settings `openwaf sites` reports from the Traefik API."""
+
+import json
+import os
+
+import anyio
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+
+from openwaf import audit, cli, discovery, labels, mcp_server
+from openwaf.api import create_app
+from openwaf.config import Labels
+from openwaf.service import OpError, Service
+
+TOKEN = "test-token-0123456789abcdef"
+H = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def svc(settings):
+    return Service(settings, interface="cli", actor="tester")
+
+
+def before(settings):
+    with open(os.path.join(settings.rules_dir, "openwaf-before.conf")) as f:
+        return f.read()
+
+
+def run(capsys, *args):
+    code = cli.main(list(args))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+# ---------------------------------------------------------------- service
+def test_rate_add_replace_remove(basic_config, watcher):
+    s = svc(basic_config)
+    r = s.rate_add({"name": "Login", "limit": 5, "path": "/login", "methods": ["POST"], "penalty": 60})
+    assert r["ok"] and r["apply"]["result"] == "reloaded" and "Rate limit exceeded [Login]" in before(basic_config)
+    with pytest.raises(OpError, match="exists"):
+        s.rate_add({"name": "login", "limit": 9})
+    r = s.rate_add({"name": "LOGIN", "limit": 9, "window": 30, "penalty": None}, replace=True)
+    assert r["change"]["replaced"] and s.rate_list()[0]["limit"] == 9 and len(s.rate_list()) == 1
+    with pytest.raises(OpError, match="window must be one of"):
+        s.rate_add({"name": "x", "limit": 9, "window": 7})
+    assert s.rate_remove("login")["change"]["removed"]["name"] == "LOGIN"
+    with pytest.raises(OpError, match="no rate limit"):
+        s.rate_remove("login")
+    assert "OPENWAF_RATE_BEGIN" not in before(basic_config)
+    commands = [t["command"] for t in audit.tail(basic_config.audit_trail)]
+    assert commands == ["rate add", "rate add", "rate add", "rate add", "rate remove", "rate remove"]
+
+
+def test_rate_presets(basic_config, watcher):
+    s = svc(basic_config)
+    s.rate_preset("login", site="App.Example.com")
+    s.rate_preset("api")
+    rules = {rule["name"]: rule for rule in s.rate_list()}
+    login = rules["Login brute force app.example.com"]
+    assert (login["site"], login["methods"], login["penalty"], login["limit"]) == ("app.example.com", ["POST"], 900, 20)
+    assert rules["API"]["count_static"] is True
+    with pytest.raises(OpError, match="exists"):
+        s.rate_preset("api")
+    assert s.rate_preset("api", name="API 2")["ok"]
+    with pytest.raises(OpError, match="unknown preset") as error:
+        s.rate_preset("ddos")
+    assert error.value.status == 400
+    assert s.rate_remove("0")["change"]["removed"]["name"] == "Login brute force app.example.com"
+
+
+def test_labels_set(basic_config, watcher):
+    s = svc(basic_config)
+    r = s.labels_set(stricter_only=False, exclude_rules="942100,tag:attack-sqli")
+    assert r["change"] == {"allowed": True, "stricter_only": False, "exclude_rules": "942100,tag:attack-sqli"}
+    assert s.show_config()["labels"]["exclude_rules"] == ["942100", "tag:attack-sqli"]
+    assert "ctl:ruleRemoveByTag=attack-sqli" in before(basic_config)
+    with pytest.raises(OpError, match="invalid rule"):
+        s.labels_set(exclude_rules=["942100;x"])
+    s.labels_set(allowed=False)
+    assert "X-OpenWAF" not in before(basic_config)
+
+
+# ---------------------------------------------------------------- CLI
+def test_cli_rate_and_labels(basic_config, watcher, capsys):
+    code, out, _ = run(capsys, "rate", "add", "--name", "Login", "--limit", "5", "--path", "/login", "--methods",
+                       "post", "--penalty", "300")  # fmt: skip
+    assert code == 0 and "added - rules reloaded" in out
+    code, out, _ = run(capsys, "rate", "preset", "api", "--site", "app.example.com")
+    assert code == 0 and "API app.example.com" in out
+    code, out, _ = run(capsys, "rate", "list")
+    assert "#0: Login [on] 5 per 60 s -> block 429 ban 300 s path=/login (prefix) methods=POST" in out
+    assert "#1: API app.example.com" in out and "static files counted" in out
+    code, out, _ = run(capsys, "--json", "rate", "list")
+    assert [r["name"] for r in json.loads(out)] == ["Login", "API app.example.com"]
+    code, _, err = run(capsys, "rate", "add", "--name", "x", "--limit", "5", "--methods", "TRACE")
+    assert code == 1 and "unknown method" in err
+    code, out, _ = run(capsys, "rate", "del", "Login")
+    assert code == 0 and "'Login' removed" in out
+    code, out, _ = run(capsys, "rate", "add", "--name", "Count", "--limit", "5", "--action", "count", "--disabled",
+                       "--replace", "--no-apply")  # fmt: skip
+    assert code == 0 and "not applied" in out
+    code, _, err = run(capsys, "labels", "set")
+    assert code == 2 and "nothing to change" in err
+    code, out, _ = run(capsys, "labels", "set", "--stricter-only", "off", "--exclude-rules", "913100")
+    assert code == 0 and "stricter_only=False" in out
+    code, out, _ = run(capsys, "labels", "show")
+    assert "stricter_only: false" in out and "913100" in out
+    code, out, _ = run(capsys, "--json", "labels", "show")
+    assert json.loads(out)["exclude_rules"] == ["913100"]
+
+
+def test_cli_status_and_lists_status_show_automatic_updates(basic_config, capsys, monkeypatch):
+    code, out, _ = run(capsys, "status")
+    assert "automatic updates every 24 h, last never" in out
+    monkeypatch.setenv("OPENWAF_LISTS_UPDATE_INTERVAL", "0")
+    code, out, _ = run(capsys, "lists", "status")
+    assert "auto:       automatic updates off" in out
+    code, out, _ = run(capsys, "--json", "lists", "status")
+    assert code == 0 and json.loads(out)["auto"]["enabled"] is False
+
+
+def test_render_lists_auto():
+    assert "off" in cli.render_lists_auto({"enabled": False})
+    text = cli.render_lists_auto(
+        {"enabled": True, "interval": 43200, "last_run": 1, "ok": False, "error": "tor: down", "next_run": 2}
+    )
+    assert "every 12 h" in text and "ERROR: tor: down" in text and "next" in text
+    text = cli.render_lists_auto({"enabled": True, "interval": 86400, "last_run": 1, "ok": True, "changed": ["tor"]})
+    assert "ok (changed: tor)" in text
+
+
+# ---------------------------------------------------------------- MCP and REST API
+def test_mcp_rate_and_labels_tools(basic_config, watcher):
+    async def main():
+        async with Client(mcp_server.build(lambda: Service(basic_config, interface="mcp"))) as c:
+            added = await c.call_tool("rate_add", {"name": "Login", "limit": 5, "methods": ["POST"]})
+            preset = await c.call_tool("rate_preset", {"preset": "login"})
+            listed = await c.call_tool("rate_limits", {})
+            bad = await c.call_tool("rate_add", {"name": "Login", "limit": 5})
+            removed = await c.call_tool("rate_remove", {"name": "Login"})
+            policy = await c.call_tool("labels_set", {"stricter_only": False, "exclude_rules": ["913100"]})
+            return added, preset, listed, bad, removed, policy
+
+    added, preset, listed, bad, removed, policy = anyio.run(main)
+    assert not added.is_error and added.structured_content["apply"]["result"] == "reloaded"
+    assert not preset.is_error
+    assert [r["name"] for r in listed.structured_content["rules"]] == ["Login", "Login brute force"]
+    assert bad.is_error and "exists" in bad.content[0].text
+    assert removed.structured_content["change"]["removed"]["name"] == "Login"
+    assert policy.structured_content["change"]["exclude_rules"] == ["913100"]
+    trail = audit.tail(basic_config.audit_trail)
+    assert {t["interface"] for t in trail} == {"mcp"} and trail[-1]["command"] == "labels set"
+
+
+def test_rest_rate_and_labels(basic_config, watcher):
+    client = TestClient(create_app(TOKEN, basic_config))
+    r = client.post("/api/rate-limits", headers=H, json={"name": "Login", "limit": 5, "path": "/login"})
+    assert r.status_code == 200 and r.json()["apply"]["result"] == "reloaded"
+    assert client.post("/api/rate-limits", headers=H, json={"name": "login", "limit": 5}).status_code == 409
+    assert client.post("/api/rate-limits", headers=H, json={"name": "x", "limit": 5, "evil": 1}).status_code == 422
+    assert client.post("/api/rate-limits/presets/api", headers=H, json={"site": "app.example.com"}).status_code == 200
+    assert client.post("/api/rate-limits/presets/login", headers=H).status_code == 200
+    assert client.post("/api/rate-limits/presets/nope", headers=H).status_code == 422
+    names = [rule["name"] for rule in client.get("/api/rate-limits", headers=H).json()["rules"]]
+    assert names == ["Login", "API app.example.com", "Login brute force"]
+    assert client.post("/api/rate-limits", headers=H, json={"name": "Admin /wp-admin/", "limit": 5}).status_code == 200
+    assert client.delete("/api/rate-limits/Admin /wp-admin/", headers=H).status_code == 200  # "/" in the name
+    assert client.delete("/api/rate-limits/Login", headers=H).status_code == 200
+    assert client.delete("/api/rate-limits/Login", headers=H).status_code == 409
+    r = client.put("/api/labels", headers=H, json={"allowed": False})
+    assert r.status_code == 200 and r.json()["change"]["allowed"] is False
+    assert client.get("/api/rate-limits").status_code == 401
+
+
+# ---------------------------------------------------------------- per-app settings seen through the Traefik API
+ENTRY = {"wafUrl": "http://openwaf-engine:8080", "failOpen": "false"}
+SETTINGS = {"settingsOnly": "true", "mode": "monitor", "paranoia": "2", "excludeRules": "913100,942100"}
+
+
+def test_settings_of_reads_label_strings_and_lists():
+    assert labels.settings_of(SETTINGS) == {"mode": "monitor", "paranoia": 2, "exclude_rules": ["913100", "942100"]}
+    assert labels.settings_of({"Mode": "Detect", "excludeRules": ["tag:a", "1"], "skipStaticFiles": True}) == {
+        "mode": "monitor",
+        "exclude_rules": ["tag:a", "1"],
+        "skip_static_files": True,
+    }
+    assert labels.settings_of({"paranoia": "x", "failOpen": "on"}) == {"fail_open": True}
+
+
+def test_analyse_orders_and_policy():
+    mws = {"waf@file": ENTRY, "app-waf@docker": SETTINGS}
+    permissive = Labels(stricter_only=False, exclude_rules=["913100"])
+    # settings instance before the inspector: the app's settings reach the engine
+    chain = labels.analyse(["app-waf@docker", "other@file", "waf@file"], mws, permissive)
+    assert chain["inspected_by"] == "waf@file" and chain["settings_from"] == ["app-waf@docker"]
+    assert chain["applied"] == {"mode": "monitor", "paranoia": 2, "exclude_rules": ["913100"]}
+    assert chain["ignored"] == [
+        {"setting": "exclude_rules", "value": ["942100"], "reason": "not listed in labels.exclude_rules"}
+    ]
+    # entrypoint inspector first: the app's instance comes too late
+    chain = labels.analyse(["waf@file", "app-waf@docker"], mws, permissive)
+    assert chain["inspected_by"] == "waf@file" and chain["applied"] == {}
+    assert "already inspected by waf@file" in chain["ignored"][0]["reason"]
+    # stricter only (default): monitor, paranoia 1 and exclusions are ignored, block and a higher level apply
+    strict = labels.analyse(["app-waf@docker", "waf@file"], mws, Labels())
+    assert strict["applied"] == {"paranoia": 2}
+    assert {i["setting"] for i in strict["ignored"]} == {"mode", "exclude_rules", "paranoia"}  # paranoia: a note
+    assert any("only where the site's level is lower" in i["reason"] for i in strict["ignored"])
+    mws["block@docker"] = {"settingsOnly": "true", "mode": "block", "paranoia": "1", "failOpen": "true"}
+    strict = labels.analyse(["block@docker", "waf@file"], mws, Labels())
+    assert strict["applied"] == {"mode": "block"}
+    assert {i["setting"] for i in strict["ignored"]} == {"paranoia", "fail_open"}
+    assert labels.analyse(["block@docker", "waf@file"], mws, permissive)["applied"]["fail_open"] is True
+    # labels not allowed at all
+    off = labels.analyse(["app-waf@docker", "waf@file"], mws, Labels(allowed=False))
+    assert off["applied"] == {} and all(i["reason"] == "labels.allowed is false" for i in off["ignored"])
+    # an inspecting instance's own failOpen is its own configuration: always applies
+    mws["own@docker"] = {"wafUrl": "http://e", "failOpen": "true", "mode": "monitor"}
+    own = labels.analyse(["own@docker"], mws, Labels())
+    assert own["applied"] == {"fail_open": True} and own["settings_from"] == ["own@docker"]
+    # no inspector after a settings instance: nothing is inspected
+    alone = labels.analyse(["app-waf@docker"], mws, permissive)
+    assert alone["inspected_by"] == "" and "not inspected" in alone["ignored"][0]["reason"]
+    assert labels.analyse(["other@file"], mws, permissive) is None
+
+
+def test_effective_mode():
+    assert labels.effective_mode("block", {"mode": "monitor"}) == "monitor"
+    assert labels.effective_mode("off", {"mode": "block"}) == "off"
+    assert labels.effective_mode("monitor", {}) == "monitor"
+
+
+def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
+    routers = [
+        {"name": "late@docker", "rule": "Host(`late.example.com`)", "entryPoints": ["web"],
+         "middlewares": ["waf@file", "app-waf@docker"]},
+        {"name": "early@docker", "rule": "Host(`early.example.com`)", "entryPoints": ["bare"],
+         "middlewares": ["app-waf@docker", "waf@file"]},
+        {"name": "none@docker", "rule": "Host(`none.example.com`)", "entryPoints": ["web"]},
+    ]  # fmt: skip
+    middlewares = [
+        {"name": "waf@file", "plugin": {"openwaf": ENTRY}},
+        {"name": "app-waf@docker", "plugin": {"openwaf": SETTINGS}},
+        {"name": "headers@file", "headers": {"customRequestHeaders": {}}},
+        {"name": "other@docker", "plugin": {"someplugin": {"key": "value"}}},
+    ]
+
+    def fetch(url, timeout=5.0, auth=""):
+        return middlewares if "/middlewares" in url else routers
+
+    monkeypatch.setattr(discovery, "http_get_json", fetch)
+    basic_config.traefik_api = "http://traefik:8080"
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false, exclude_rules: [913100]}\n")
+    result = svc(basic_config).sites()
+    found = {d["host"]: d for d in result["discovered"]}
+    assert found["early.example.com"]["mode"] == "monitor"
+    assert found["early.example.com"]["labels"]["applied"]["exclude_rules"] == ["913100"]
+    assert found["late.example.com"]["mode"] == "block" and found["late.example.com"]["labels"]["applied"] == {}
+    assert "labels" not in found["none.example.com"]
+    assert result["labels_policy"]["exclude_rules"] == ["913100"]
+    assert discovery.openwaf_middlewares("http://traefik:8080", fetch=lambda url, auth="": middlewares) == {
+        "waf@file": ENTRY,
+        "app-waf@docker": SETTINGS,
+    }
+    monkeypatch.setenv("OPENWAF_TRAEFIK_API", "http://traefik:8080")
+    code, out, _ = run(capsys, "sites")
+    assert code == 0
+    assert "labels: inspected by waf@file; applied: mode=monitor paranoia=2 exclude_rules=913100" in out
+    assert "labels: ignored exclude_rules=['942100']: not listed in labels.exclude_rules" in out
+    assert "already inspected by waf@file" in out
+    assert "labels policy: allowed=True stricter_only=False exclude_rules=913100" in out

@@ -49,6 +49,21 @@ anon:                     # anonymous networks; needs `openwaf lists update`
   allow_crawlers: true    # Google / Bing crawlers are never blocked as datacenter traffic
   allow_relay: true       # Apple iCloud Private Relay is never blocked as VPN traffic
 
+rate_limits:              # per client IP, fixed window: 429 + Retry-After while over the limit (see docs)
+  - name: Login brute force
+    path: "^/(?:wp-login\\.php|.*log-?in.*|.*sign-?in.*)"
+    match: regex
+    methods: [POST]
+    limit: 20             # requests per window and IP
+    window: 300           # 10 | 30 | 60 | 120 | 300 | 600 seconds
+    action: block         # block | count (log only)
+    penalty: 900          # ban seconds once over the limit (0 = until the window ends)
+
+labels:                   # per-app settings from Traefik / Docker labels (plugin options mode, paranoia, ...)
+  allowed: true
+  stricter_only: true     # apps may only tighten protection (set false if you trust everybody who sets labels)
+  exclude_rules: []       # rule ids / tags apps may exclude with excludeRules, e.g. [942100, "tag:attack-sqli"]
+
 logs:
   days: 30
   max_mb: 1024
