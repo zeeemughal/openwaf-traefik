@@ -36,7 +36,7 @@ from .choices import (
     RatePreset,
     SiteMode,
 )
-from .config import ConfigError
+from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import STATS_MAX_HOURS, OpError, Service
 from .settings import Settings
@@ -87,18 +87,20 @@ class ListsBody(StrictBody):
 
 
 class RateBody(StrictBody):
+    """A rate limit rule (config.RateLimit validates it; defaults from there) plus `replace`."""
+
     name: str
     limit: int
-    window: int = 60
-    site: str = ""
-    path: str = ""
-    match: MatchType = "prefix"
-    methods: list[str] = []
-    count_static: bool = False
-    action: RateAction = "block"
-    penalty: int = 0
-    status: int = 429
-    enabled: bool = True
+    window: int = RATE_DEFAULTS["window"]
+    site: str = RATE_DEFAULTS["site"]
+    path: str = RATE_DEFAULTS["path"]
+    match: MatchType = RATE_DEFAULTS["match"]
+    methods: list[str] = RATE_DEFAULTS["methods"]
+    count_static: bool = RATE_DEFAULTS["count_static"]
+    action: RateAction = RATE_DEFAULTS["action"]
+    penalty: int = RATE_DEFAULTS["penalty"]
+    status: int = RATE_DEFAULTS["status"]
+    enabled: bool = RATE_DEFAULTS["enabled"]
     replace: bool = False
 
 

@@ -37,7 +37,7 @@ from .choices import (
     RatePreset,
     SiteMode,
 )
-from .config import ConfigError
+from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import OpError, Service
 from .settings import Settings
@@ -214,16 +214,16 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
     def rate_add(
         name: str,
         limit: int,
-        window: int = 60,
-        site: str = "",
-        path: str = "",
-        match: MatchType = "prefix",
+        window: int = RATE_DEFAULTS["window"],
+        site: str = RATE_DEFAULTS["site"],
+        path: str = RATE_DEFAULTS["path"],
+        match: MatchType = RATE_DEFAULTS["match"],
         methods: list[str] | None = None,
-        count_static: bool = False,
-        action: RateAction = "block",
-        penalty: int = 0,
-        status: int = 429,
-        enabled: bool = True,
+        count_static: bool = RATE_DEFAULTS["count_static"],
+        action: RateAction = RATE_DEFAULTS["action"],
+        penalty: int = RATE_DEFAULTS["penalty"],
+        status: int = RATE_DEFAULTS["status"],
+        enabled: bool = RATE_DEFAULTS["enabled"],
         replace: bool = False,
     ) -> dict[str, Any]:
         """Add a rate limit: more than `limit` requests per `window` seconds (10, 30, 60, 120, 300 or 600) from one
@@ -254,7 +254,8 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=CHANGE)
     def rate_remove(name: str) -> dict[str, Any]:
-        """Remove a rate limit by name (or number from rate_limits). Applies immediately."""
+        """Remove a rate limit by name, or by its number from rate_limits when no rule has that name. Applies
+        immediately."""
         return dict(_run(make().rate_remove, name))
 
     @mcp.tool(annotations=CHANGE)

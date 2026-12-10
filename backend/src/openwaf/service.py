@@ -767,13 +767,17 @@ class Service:
         return self.rate_add(rule, replace=replace, apply_now=apply_now)
 
     def rate_remove(self, name: str, apply_now: bool = True) -> ChangeResult:
-        """Remove a rate limit rule by name (case-insensitive) or position."""
+        """Remove a rate limit rule by name (case-insensitive); a number is a position (`rate_list` index) only when
+        no rule has that name - names may be digits."""
+        wanted = name.strip()
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             rules = data["rate_limits"]
             for n, rule in enumerate(rules):
-                if rule["name"].lower() == name.strip().lower() or name.strip() == str(n):
+                if rule["name"].lower() == wanted.lower():
                     return {"removed": rules.pop(n)}
+            if wanted.isascii() and wanted.isdigit() and int(wanted) < len(rules):
+                return {"removed": rules.pop(int(wanted))}
             raise ValueError(f"no rate limit named {name!r}")
 
         return self._change("rate remove", {"name": name}, mutate, apply_now)

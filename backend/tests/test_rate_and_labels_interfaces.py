@@ -272,3 +272,47 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     assert "labels: ignored exclude_rules=['942100']: not listed in labels.exclude_rules" in out
     assert "already inspected by waf@file" in out
     assert "labels policy: allowed=True stricter_only=False exclude_rules=913100" in out
+
+
+# review PR #10, finding 9: a digit-only name is a name first; a position only when no rule has that name
+def test_rate_remove_prefers_names_over_positions(basic_config, watcher):
+    s = svc(basic_config)
+    for name in ("A", "B", "1"):
+        s.rate_add({"name": name, "limit": 5})
+    assert s.rate_remove("1")["change"]["removed"]["name"] == "1"  # not B (position 1)
+    assert [r["name"] for r in s.rate_list()] == ["A", "B"]
+    assert s.rate_remove("1")["change"]["removed"]["name"] == "B"  # no rule named "1" left: position 1
+    with pytest.raises(OpError, match="no rate limit named '7'"):
+        s.rate_remove("7")
+
+
+# review PR #10, finding 17: the rate limit fields are listed by the REST body, the MCP tool and the CLI - their
+# defaults come from config.RateLimit (one source)
+def test_rate_defaults_have_one_source():
+    import inspect
+
+    from openwaf import api
+    from openwaf.config import RATE_DEFAULTS, RateLimit
+
+    fields = set(RateLimit.model_fields)
+    assert RATE_DEFAULTS["window"] == 60 and RATE_DEFAULTS["status"] == 429 and RATE_DEFAULTS["methods"] == []
+    body = api.RateBody.model_fields
+    assert set(body) == fields | {"replace"}
+    for name, value in RATE_DEFAULTS.items():
+        assert body[name].get_default(call_default_factory=True) == value, name
+    tool = inspect.signature(_mcp_tool("rate_add"))
+    assert set(tool.parameters) == fields | {"replace"}
+    for name, value in RATE_DEFAULTS.items():
+        expected = None if name == "methods" else value  # None = [] (a mutable default in a signature)
+        assert tool.parameters[name].default == expected, name
+    parser = cli.build_parser()
+    args = parser.parse_args(["rate", "add", "--name", "x", "--limit", "1"])
+    for name in ("window", "site", "path", "match", "action", "penalty", "status"):
+        assert getattr(args, name) == RATE_DEFAULTS[name], name
+
+
+def _mcp_tool(name):
+    """The Python function behind an MCP tool."""
+    server = mcp_server.build(lambda: None)
+    tool = server._tool_manager.get_tool(name)
+    return tool.fn

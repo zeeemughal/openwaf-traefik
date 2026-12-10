@@ -464,6 +464,15 @@ class RateLimit(Strict):
         return self
 
 
+# The defaults of a rate limit rule, for the interfaces that list the fields themselves (REST body, MCP tool, CLI
+# options): one source, checked by tests/test_rate_and_labels_interfaces.py.
+RATE_DEFAULTS: dict[str, Any] = {
+    name: info.get_default(call_default_factory=True)
+    for name, info in RateLimit.model_fields.items()
+    if not info.is_required()
+}
+
+
 class Labels(Strict):
     """What per-app settings from Traefik / Docker labels (plugin options mode, paranoia, excludeRules, failOpen,
     skipStaticFiles) may do. Enforced by the generated engine rules."""

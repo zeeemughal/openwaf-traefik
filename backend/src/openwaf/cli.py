@@ -559,15 +559,18 @@ def build_parser() -> argparse.ArgumentParser:
     rate_add = _sub(rate, "add", "add a rate limit (--replace: change the one with that name)", cmd_rate_add, True)
     rate_add.add_argument("--name", required=True)
     rate_add.add_argument("--limit", type=int, required=True, help="requests per window and client IP")
-    rate_add.add_argument("--window", type=int, default=60, choices=RATE_WINDOWS, help="seconds (default 60)")
-    rate_add.add_argument("--site", default="", help="host (default: all sites)")
-    rate_add.add_argument("--path", default="")
-    rate_add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
+    defaults = configmod.RATE_DEFAULTS
+    rate_add.add_argument("--window", type=int, default=defaults["window"], choices=RATE_WINDOWS,
+                          help=f"seconds (default {defaults['window']})")  # fmt: skip
+    rate_add.add_argument("--site", default=defaults["site"], help="host (default: all sites)")
+    rate_add.add_argument("--path", default=defaults["path"])
+    rate_add.add_argument("--match", choices=MATCH_TYPES, default=defaults["match"])
     rate_add.add_argument("--methods", default="", help="e.g. POST or GET,POST (default: all)")
     rate_add.add_argument("--count-static", action="store_true", help="also count static files (css, js, images)")
-    rate_add.add_argument("--action", choices=RATE_ACTIONS, default="block", help="count = log only")
-    rate_add.add_argument("--penalty", type=int, default=0, help="ban seconds once over the limit (block only)")
-    rate_add.add_argument("--status", type=int, default=429)
+    rate_add.add_argument("--action", choices=RATE_ACTIONS, default=defaults["action"], help="count = log only")
+    rate_add.add_argument("--penalty", type=int, default=defaults["penalty"],
+                          help="ban seconds once over the limit (block only)")  # fmt: skip
+    rate_add.add_argument("--status", type=int, default=defaults["status"])
     rate_add.add_argument("--disabled", action="store_true")
     rate_add.add_argument("--replace", action="store_true")
     preset = _sub(rate, "preset", "add a preset: login (brute force, with a ban) or api", cmd_rate_preset, True)
@@ -575,7 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     preset.add_argument("--site", default="", help="only for this host")
     preset.add_argument("--name", default="")
     preset.add_argument("--replace", action="store_true")
-    _sub(rate, "del", "remove a rate limit (name or number)", cmd_rate_del, no_apply=True).add_argument("name")
+    _sub(rate, "del", "remove a rate limit by name (or number, if no rule has that name)", cmd_rate_del,
+         no_apply=True).add_argument("name")  # fmt: skip
 
     labels = build.group("labels", "what per-app settings from Traefik / Docker labels may do")
     _sub(labels, "show", "print the labels policy (openwaf.yml labels:)", cmd_labels_show)
