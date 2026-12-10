@@ -121,10 +121,12 @@ def test_mcp_over_http_needs_a_token_of_16_characters(basic_config, monkeypatch)
     assert serve_module.serve(basic_config) == serve_module.EXIT_USAGE  # refuses to start (logged)
 
 
-# deploy/docker-compose.mcp.yml: the documented MCP-over-HTTP setup is reachable through its published port (the
-# Host of the SSH tunnel) and refused for the address other containers would use
+# deploy/docker-compose.mcp.yml (review of #15, L3): MCP over HTTP listens on the UI network only, like the REST API,
+# and is reached through the UI container's /mcp; the Host check is only DNS-rebinding protection. Reachability from
+# the Traefik network is checked in tests/e2e/ui-test.sh.
 def test_the_documented_mcp_http_setup(basic_config):
     import os
+    import re
 
     import uvicorn
     import yaml
@@ -133,20 +135,20 @@ def test_the_documented_mcp_http_setup(basic_config):
     with open(os.path.join(root, "deploy", "docker-compose.mcp.yml")) as f:
         backend = yaml.safe_load(f)["services"]["openwaf-backend"]
     env = dict(item.split("=", 1) for item in backend["environment"])
-    published, _, container = backend["ports"][0].replace("${OPENWAF_MCP_PUBLISHED_PORT:-8091}", "8091").rpartition(":")
-    assert published == "127.0.0.1:8091" and container == env["OPENWAF_MCP_PORT"]
-    assert env["OPENWAF_MCP_HOST"] == "0.0.0.0"  # inside the container: so the published port reaches it
-    basic_config.mcp_host = env["OPENWAF_MCP_HOST"]
-    basic_config.mcp_allowed_hosts = (
-        env["OPENWAF_MCP_ALLOWED_HOSTS"].replace("${OPENWAF_MCP_PUBLISHED_PORT:-8091}", "8091").split(",")
-    )
+    assert "ports" not in backend and env["OPENWAF_MCP_HOST"] == "openwaf-api"  # never on the Traefik network
+    with open(os.path.join(root, "ui", "nginx", "default.conf")) as f:
+        nginx = f.read()
+    mcp = nginx[nginx.index("location = /mcp {") :]
+    mcp = mcp[: mcp.index("}")]
+    assert f"http://openwaf-backend:{env['OPENWAF_MCP_PORT']};" in mcp and "proxy_set_header Host $http_host;" in mcp
+    allowed = re.sub(r"\$\{OPENWAF_UI_PORT:-(\d+)\}", r"\1", env["OPENWAF_MCP_ALLOWED_HOSTS"]).split(",")
+    assert allowed == ["127.0.0.1:8090", "localhost:8090"]  # the UI's port (the SSH tunnel)
+    basic_config.mcp_host = "127.0.0.1"
+    basic_config.mcp_allowed_hosts = allowed
     token = "t" * 32
     port = free_port()
-    srv = uvicorn.Server(
-        uvicorn.Config(
-            mcp_server.http_app(token, basic_config, server(basic_config)), host="0.0.0.0", port=port, log_level="error"
-        )
-    )
+    app = mcp_server.http_app(token, basic_config, server(basic_config))
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
     try:
@@ -159,10 +161,10 @@ def test_the_documented_mcp_http_setup(basic_config):
                            "clientInfo": {"name": "t", "version": "1"}}}  # fmt: skip
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
         url = f"http://127.0.0.1:{port}/mcp"
-        tunnel = httpx.post(url, json=init, headers={**headers, "Host": "127.0.0.1:8091"})
+        tunnel = httpx.post(url, json=init, headers={**headers, "Host": "127.0.0.1:8090"})
         assert tunnel.status_code == 200, tunnel.text
-        other = httpx.post(url, json=init, headers={**headers, "Host": "openwaf-backend:8081"})
-        assert other.status_code in (400, 403, 421), other.status_code  # another container: refused
+        rebound = httpx.post(url, json=init, headers={**headers, "Host": "attacker.example:8090"})
+        assert rebound.status_code in (400, 403, 421), rebound.status_code  # a DNS-rebinding page
     finally:
         srv.should_exit = True
         t.join(5)

@@ -33,6 +33,17 @@ check "API not reachable from the Traefik network: backend:8080 refused" \
   sh -c "docker compose exec -T traefik wget -q -T 3 -O /dev/null http://backend:8080/healthz 2>&1 | grep -q 'refused'"
 check "API not reachable from the Traefik network: its UI-network address $ui_ip" \
   sh -c "! docker compose exec -T traefik wget -q -T 3 -O /dev/null http://$ui_ip:8080/healthz"
+mcp_init() { # TOKEN URL [HOST] - HTTP status of an MCP initialize request
+  curl -s -o /dev/null -w '%{http_code}' -m 5 -H "Authorization: Bearer $1" ${3:+-H "Host: $3"} \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}' "$2"
+}
+check "control: MCP over HTTP through the UI's /mcp (the tunnel's URL) answers" test "$(mcp_init "$TOKEN" "$UI/mcp")" = 200
+check "MCP over HTTP needs the token" test "$(mcp_init wrong-token-0123456789 "$UI/mcp")" = 401
+check "MCP not reachable from the Traefik network: backend:8081 refused" \
+  sh -c "docker compose exec -T traefik wget -q -T 3 -O /dev/null http://backend:8081/mcp 2>&1 | grep -q 'refused'"
+check "MCP not reachable from the Traefik network: its UI-network address $ui_ip" \
+  sh -c "! docker compose exec -T traefik wget -q -T 3 -O /dev/null http://$ui_ip:8081/mcp"
 check "UI container has a read-only root file system" \
   test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$(dc ps -q ui)")" = true
 check "control: the UI user can write its tmpfs" dc exec -T ui touch /tmp/openwaf-e2e

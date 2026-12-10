@@ -6,6 +6,10 @@ services:
   backend:
     environment:
       - OPENWAF_LISTEN_HOST=openwaf-api
+      # MCP over HTTP like deploy/docker-compose.mcp.yml: on the UI network only, reached through the UI's /mcp
+      - OPENWAF_MCP_HTTP=on
+      - OPENWAF_MCP_HOST=openwaf-api
+      - OPENWAF_MCP_ALLOWED_HOSTS=127.0.0.1:${OPENWAF_E2E_UI_PORT:-8090},localhost:${OPENWAF_E2E_UI_PORT:-8090}
     networks:
       default: {}
       ui:

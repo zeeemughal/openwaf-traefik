@@ -1,16 +1,16 @@
-# MCP over HTTP for an AI client on your computer, through an SSH tunnel (like the web UI):
-#   docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend up -d
-#   ssh -N -L 8091:127.0.0.1:8091 user@your-server      then the client uses http://127.0.0.1:8091/mcp
-#   (Authorization: Bearer <the API token>; OPENWAF_API_TOKEN_FILE in .env, at least 16 characters)
-# The server listens on all of the container's addresses so the published port reaches it, but it accepts only the
-# Host values of the tunnel (DNS-rebinding protection): requests from other containers on the Traefik network
-# (Host: openwaf-backend:8081) are refused even with the token. Published on 127.0.0.1 only.
-# MCP over stdio needs none of this: docker exec -i openwaf-backend openwaf mcp
+# MCP over HTTP for an AI client on your computer, through the same SSH tunnel as the web UI:
+#   docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend --profile ui up -d
+#   ssh -N -L 8090:127.0.0.1:8090 user@your-server      then the client uses http://127.0.0.1:8090/mcp
+#   (Authorization: Bearer <the API token>: OPENWAF_API_TOKEN_FILE in .env, at least 16 characters)
+# Like the REST API, MCP listens on the backend's address on the openwaf-ui network only (openwaf-api); the UI
+# container passes /mcp on. Nothing on the Traefik network can connect to it (tests/e2e/ui-test.sh checks this). The
+# Host check (OPENWAF_MCP_ALLOWED_HOSTS) is DNS-rebinding protection for browsers, not access control.
+# OPENWAF_UI_PORT in .env changes the port: keep OPENWAF_MCP_ALLOWED_HOSTS in step (127.0.0.1:<port>,localhost:<port>).
+# MCP over stdio needs none of this: ssh user@your-server docker exec -i openwaf-backend openwaf mcp
 services:
   openwaf-backend:
     environment:
       - OPENWAF_MCP_HTTP=on
-      - OPENWAF_MCP_HOST=0.0.0.0
+      - OPENWAF_MCP_HOST=openwaf-api
       - OPENWAF_MCP_PORT=8081
-      - OPENWAF_MCP_ALLOWED_HOSTS=127.0.0.1:${OPENWAF_MCP_PUBLISHED_PORT:-8091},localhost:${OPENWAF_MCP_PUBLISHED_PORT:-8091}
-    ports: ["127.0.0.1:${OPENWAF_MCP_PUBLISHED_PORT:-8091}:8081"]
+      - OPENWAF_MCP_ALLOWED_HOSTS=127.0.0.1:${OPENWAF_UI_PORT:-8090},localhost:${OPENWAF_UI_PORT:-8090}
