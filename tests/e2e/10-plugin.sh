@@ -22,7 +22,7 @@ expect "5 MB upload (curl sends Expect)" 200 $H -X POST -F "file=@run/5mb.bin" "
 expect "12 MB upload capped"         413 $H -X POST -F "file=@run/12mb.bin" "$U/upload"
 expect "bare entrypoint (no WAF)"    200 $H "$BARE/$SQLI_QS"
 
-echo "== request body limits (engine: MODSEC_REQ_BODY_NOFILES_LIMIT 1 MiB for bodies without files, plugin: 10 MiB)"
+echo "== request body limits (the engine image's defaults: 128 KiB for bodies without files; plugin: 10 MiB)"
 json_body() { # BYTES FILE - a JSON document of exactly BYTES bytes with a few keys (an article / editor save)
   python3 -c 'import json, sys
 n = int(sys.argv[1]); words = "an ordinary article with nothing special in it "
@@ -30,16 +30,17 @@ doc = {"title": "e2e", "content": ""}
 doc["content"] = (words * (n // len(words) + 1))[: n - len(json.dumps(doc))]
 open(sys.argv[2], "w").write(json.dumps(doc))' "$1" "$2"
 }
+json_body 131072 run/128k.json
+json_body 131073 run/128k-plus-1.json
 json_body 300000 run/300k.json
-json_body 1048576 run/1m.json
-json_body 1048577 run/1m-plus-1.json
 JSON=(-X POST -H "Content-Type: application/json")
-expect "300 KB JSON (the image's 128 KiB default answered 413)" 200 $H "${JSON[@]}" --data-binary @run/300k.json "$U/api/save"
-expect "JSON of exactly 1 MiB (the no-files limit)" 200 $H "${JSON[@]}" --data-binary @run/1m.json "$U/api/save"
-expect "JSON of 1 MiB + 1 byte: 413 from the engine" 413 $H "${JSON[@]}" --data-binary @run/1m-plus-1.json "$U/api/save"
+expect "JSON of exactly 128 KiB (the no-files limit)" 200 $H "${JSON[@]}" --data-binary @run/128k.json "$U/api/save"
+expect "JSON of 128 KiB + 1 byte: 413 from the engine" 413 $H "${JSON[@]}" --data-binary @run/128k-plus-1.json "$U/api/save"
+# KNOWN LIMITATION (until the body handling is designed): a 300 KB JSON is refused, not inspected in part
+expect "300 KB JSON: 413 today (known limitation)" 413 $H "${JSON[@]}" --data-binary @run/300k.json "$U/api/save"
 expect "a 5 MB file (multipart) is above the no-files limit: fine" 200 $H -X POST -F "file=@run/5mb.bin" "$U/upload"
-python3 -c 'import json; json.dump({"pad": "x" * 200000, "q": "<script>alert(document.cookie)</script>"}, open("run/attack.json", "w"))'
-expect "an attack in a large JSON body is still blocked" 403 $H "${JSON[@]}" --data-binary @run/attack.json "$U/api/save"
+python3 -c 'import json; json.dump({"pad": "x" * 100000, "q": "<script>alert(document.cookie)</script>"}, open("run/attack.json", "w"))'
+expect "an attack in a 100 KB JSON body is blocked" 403 $H "${JSON[@]}" --data-binary @run/attack.json "$U/api/save"
 
 echo "== WebSocket and server-sent events through the plugin (jmalloc/echo-server)"
 check "WebSocket: handshake 101, messages echo both ways" \

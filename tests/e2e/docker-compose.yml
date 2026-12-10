@@ -38,8 +38,7 @@ services:
       - MODSEC_RULE_ENGINE=On
       - MODSEC_AUDIT_LOG_FORMAT=JSON
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
-      - MODSEC_REQ_BODY_LIMIT=13107200          # as deploy/docker-compose.yml: above the plugin's maxBodyBytes (10 MiB)
-      - MODSEC_REQ_BODY_NOFILES_LIMIT=1048576   # as deploy/docker-compose.yml: bodies without files (JSON, forms)
+      - MODSEC_REQ_BODY_LIMIT=13107200   # above the plugin's maxBodyBytes (10 MiB); no-files limit: the image's 128 KiB
       # the WAF only sees the allow backend's answer, never the app's response -> response inspection is useless here
       - MODSEC_RESP_BODY_ACCESS=Off
       - REMOTEIP_HEADER=X-Real-Ip

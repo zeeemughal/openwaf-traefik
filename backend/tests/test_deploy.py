@@ -104,3 +104,10 @@ def test_empty_variables_mean_the_default(monkeypatch):
     s = Settings.from_env()
     assert (s.lists_update_interval, s.listen_port, s.data_dir) == (86400.0, 8080, "/data")
     assert s.mcp_host == "openwaf-api" and s.api_enabled is False
+
+
+def test_engine_body_limits_can_be_set_and_default_to_the_images():
+    engine = compose("deploy/docker-compose.yml")["services"]["openwaf-engine"]["environment"]
+    for name, image_default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_REQ_BODY_LIMIT", "13107200"),
+                                ("MODSEC_ARGUMENTS_LIMIT", "1000")):  # fmt: skip
+        assert f"{name}=${{{name}:-{image_default}}}" in engine, name
