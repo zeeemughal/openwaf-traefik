@@ -34,6 +34,13 @@ once there is a first release.
   `openwaf.yml` is invalid (they were 409).
 - New `OPENWAF_API_ACTOR_HEADER`: the audit actor can name the user a forward-auth proxy sets. The REST API and MCP
   over HTTP no longer take `X-Forwarded-For` from 127.0.0.1 (uvicorn's default) as the client address.
+- **Web UI**: every change is committed with its preview's hash - when `openwaf.yml` changed meanwhile, the dialog
+  says so and previews again. Dialogs are native modal `<dialog>`s (focus stays inside, Escape anywhere). The
+  overview shows the period selected last, also when an earlier answer arrives later. Confirmation texts and diffs
+  show bidi / invisible characters as escapes; links can only be built with `href()` (lint rule, tested). nginx
+  adds the security headers to its own early errors (400, 414); the UI container gets memory / process limits and
+  a project-scoped network; `.env*` is not sent to the image build. The UI e2e isolation checks have positive
+  controls (they passed even when isolation was broken).
 - Validation rejects names ending in a newline and non-ASCII digits in rule ids.
 - `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
 

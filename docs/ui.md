@@ -78,7 +78,14 @@ To rotate the token, write a new one to `data/backend/api-token` and restart the
   (`{@html}` and `innerHTML` are banned by the linter; a unit test and the browser test render `<script>` /
   `<img onerror>` payloads and check they stay text). Chart tooltips render on the canvas, not as HTML.
 - **Hardened container**: read-only file system (tmpfs `/tmp`), uid 101, all capabilities dropped,
-  `no-new-privileges`, published on `127.0.0.1` only.
+  `no-new-privileges`, 128 MB memory and 256 processes at most, published on `127.0.0.1` only. Its network is
+  project-scoped (`<project>_openwaf-ui`), so two stacks on one host never share it. It cannot be `internal`
+  (Docker publishes no ports from internal networks), so the UI container has outbound network access - it needs
+  none.
+- **Links and confirmations**: every link is built with `href()` (always `#/...`; the linter rejects any other
+  `href={...}`), and attacker-controlled text in a confirmation (a path or host from the logs) shows bidi and
+  invisible characters as `\u{...}`.
+- **Dialogs** are native modal `<dialog>`s: the page behind is inert (Tab stays in the dialog) and Escape closes them.
 - **Audit trail**: changes from the UI are recorded with interface `api`; the actor is the UI container's address
   (the backend does not trust forwarded headers). Behind a forward-auth login (Remote access below), set
   `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your proxy sets) to record `user@address` instead.
@@ -99,10 +106,12 @@ services:
       - traefik.http.routers.openwaf-ui.rule=Host(`waf.example.com`)
       - traefik.http.routers.openwaf-ui.entrypoints=websecure
       - traefik.http.routers.openwaf-ui.tls=true
-      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-ips,openwaf-ui-sso
+      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-ips,openwaf-ui-sso,openwaf-ui-hsts
       - traefik.http.middlewares.openwaf-ui-ips.ipallowlist.sourcerange=192.0.2.0/24,198.51.100.7
       # a cookie-based login in front (Authelia, oauth2-proxy, ...); see their docs for the address
       - traefik.http.middlewares.openwaf-ui-sso.forwardauth.address=http://authelia:9091/api/authz/forward-auth
+      # HSTS belongs here, where the UI is served over HTTPS (nginx in the container only speaks HTTP)
+      - traefik.http.middlewares.openwaf-ui-hsts.headers.stsSeconds=31536000
       - traefik.http.services.openwaf-ui.loadbalancer.server.port=8080
 ```
 

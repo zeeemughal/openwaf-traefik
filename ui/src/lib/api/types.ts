@@ -71,6 +71,8 @@ export interface Status {
     custom_rules: boolean;
   };
   rules_in_sync?: boolean;
+  /** An engine key is set (per-app label settings can apply); never the key itself. */
+  engine_key?: boolean;
 }
 
 export interface SiteConfig {
@@ -290,12 +292,15 @@ export interface ChangeResult {
   files?: Record<string, number>;
   apply?: Partial<ApplyOutcome>;
   warnings?: string[];
+  /** Dry run: openwaf.yml as previewed - sent back as `expect` with the real change. */
+  config_hash?: string;
 }
 
 export interface ApplyPreview {
   ok: boolean;
   dry_run: true;
   changed: string[];
+  config_hash: string;
 }
 
 export interface ValidateResult {

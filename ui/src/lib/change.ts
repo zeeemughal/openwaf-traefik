@@ -8,10 +8,16 @@ export interface PendingChange {
   description?: string;
   /** Dry run: shows the openwaf.yml diff (or the rule files that would change). Omitted: confirm only. */
   preview?: () => Promise<ChangeResult | ApplyPreview>;
-  commit: () => Promise<unknown>;
+  /** The real change. `expect` = the preview's config_hash: pass it on (the backend refuses a stale change). */
+  commit: (expect?: string) => Promise<unknown>;
   confirmLabel?: string;
   destructive?: boolean;
   successText?: string;
+}
+
+/** The backend refused the change because openwaf.yml changed since the preview (HTTP 412). */
+export function isStalePreview(error: unknown): boolean {
+  return (error as { status?: unknown } | null)?.status === 412;
 }
 
 /** Notes from a change result worth showing (e.g. an exclusion target never seen in the logs). */

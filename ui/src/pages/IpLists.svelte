@@ -32,8 +32,8 @@
     const target = list;
     change = {
       title: target === 'block' ? `Block ${value}` : `Allow ${value}`,
-      preview: () => api.addIp(target, value, true),
-      commit: () => api.addIp(target, value),
+      preview: () => api.addIp(target, value, { dryRun: true }),
+      commit: (expect) => api.addIp(target, value, { expect }),
       destructive: target === 'allow',
       successText: `${value} added to the ${target} list`,
     };
@@ -42,8 +42,8 @@
   function remove(target: IpListName, value: string) {
     change = {
       title: `Remove ${value} from the ${target} list`,
-      preview: () => api.removeIp(target, value, true),
-      commit: () => api.removeIp(target, value),
+      preview: () => api.removeIp(target, value, { dryRun: true }),
+      commit: (expect) => api.removeIp(target, value, { expect }),
       destructive: true,
       confirmLabel: 'Remove',
       successText: `${value} removed from the ${target} list`,

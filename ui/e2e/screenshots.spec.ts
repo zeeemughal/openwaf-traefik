@@ -214,6 +214,7 @@ const STATUS = {
   sites: { 'shop.example.com': 'block', 'new.example.com': 'monitor', 'legacy.example.com': 'off' },
   counts: { ip_allow: 1, ip_block: 2, exclusions: 2, access_rules: 0, url_allow: 1, custom_rules: true },
   rules_in_sync: true,
+  engine_key: true,
 };
 
 const DISCOVERED = [

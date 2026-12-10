@@ -30,8 +30,8 @@
     change = {
       title: 'Add exclusion',
       description: 'Keep exclusions as narrow as possible: one site, one path, one variable.',
-      preview: () => api.addExclusion(body, true),
-      commit: () => api.addExclusion(body),
+      preview: () => api.addExclusion(body, { dryRun: true }),
+      commit: (expect) => api.addExclusion(body, { expect }),
       successText: 'Exclusion added and applied',
     };
   }
@@ -40,8 +40,8 @@
     change = {
       title: `Remove exclusion #${index}`,
       description: `Rules ${exclusion.rules.join(', ')} apply again${exclusion.site ? ` on ${exclusion.site}` : ''}.`,
-      preview: () => api.removeExclusion(index, true),
-      commit: () => api.removeExclusion(index),
+      preview: () => api.removeExclusion(index, { dryRun: true }),
+      commit: (expect) => api.removeExclusion(index, { expect }),
       destructive: true,
       confirmLabel: 'Remove',
       successText: 'Exclusion removed',

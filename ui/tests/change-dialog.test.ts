@@ -23,6 +23,31 @@ describe('ChangeDialog', () => {
     expect(toasts.items.map((t) => t.text)).toEqual(['Change applied', 'target never seen']);
   });
 
+  it('commits with the preview hash; a stale preview is previewed again, never applied blindly', async () => {
+    const preview = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, dry_run: true, diff: DIFF, change: {}, config_hash: 'old' })
+      .mockResolvedValueOnce({ ok: true, dry_run: true, diff: DIFF, change: {}, config_hash: 'new' });
+    const commit = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(412, { error: 'openwaf.yml changed since the preview', stale_preview: true }),
+      )
+      .mockResolvedValueOnce({ ok: true, change: {} });
+    const onclose = vi.fn();
+    render(ChangeDialog, { title: 'Remove exclusion #0', preview, commit, onclose });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Apply change' }));
+    expect(commit).toHaveBeenLastCalledWith('old');
+    expect(await screen.findByText(/openwaf.yml changed since this preview/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Apply change' })).toBeNull(); // only "Preview again"
+    expect(onclose).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview again' }));
+    expect(preview).toHaveBeenCalledTimes(2);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Apply change' }));
+    await waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
+    expect(commit).toHaveBeenLastCalledWith('new');
+  });
+
   it('an invalid change cannot be confirmed', async () => {
     const preview = vi
       .fn()

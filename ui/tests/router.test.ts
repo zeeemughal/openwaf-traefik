@@ -51,3 +51,29 @@ describe('helpers', () => {
     expect(fmtDuration(45)).toBe('45 s');
   });
 });
+
+describe('Resource', () => {
+  it('keeps only the answer to the latest reload (a slow earlier answer is dropped)', async () => {
+    const { Resource } = await import('../src/lib/resource.svelte');
+    const pending: ((value: string) => void)[] = [];
+    const resource = new Resource(() => new Promise<string>((resolve) => pending.push(resolve)));
+    const first = resource.reload(); // e.g. 30 days
+    const second = resource.reload(); // then 1 hour
+    pending[1]?.('1 hour');
+    await second;
+    expect(resource.data).toBe('1 hour');
+    expect(resource.loading).toBe(false);
+    pending[0]?.('30 days'); // the slow answer arrives last
+    await first;
+    expect(resource.data).toBe('1 hour');
+  });
+});
+
+describe('visible', () => {
+  it('shows bidi and invisible characters as escapes', async () => {
+    const { visible } = await import('../src/lib/format');
+    expect(visible('/admin\u202e/gpj.exe')).toBe('/admin\\u{202e}/gpj.exe');
+    expect(visible('a\u200bb\u0000c')).toBe('a\\u{200b}b\\u{0000}c');
+    expect(visible('plain /path?q=1 \u00fc')).toBe('plain /path?q=1 \u00fc');
+  });
+});

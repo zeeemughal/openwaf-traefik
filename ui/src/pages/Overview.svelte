@@ -11,7 +11,6 @@
   import TopList from '../lib/components/TopList.svelte';
   import { fmtAgo, fmtNumber } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { href } from '../lib/router.svelte';
 
   const PERIODS = [
     { hours: 1, label: 'Last hour' },
@@ -151,7 +150,7 @@
         label: r.rule_id,
         sub: r.rule_msg,
         count: r.count,
-        link: href('logs', '', { rule_id: r.rule_id, hours: String(hours) }),
+        link: ['logs', '', { rule_id: r.rule_id, hours: String(hours) }],
       }))}
     />
     <TopList
@@ -160,7 +159,7 @@
         label: r.ip,
         sub: r.country,
         count: r.count,
-        link: href('explain', r.ip),
+        link: ['explain', r.ip],
       }))}
     />
     <TopList
@@ -172,7 +171,7 @@
       rows={stats.data.top_sites.map((r) => ({
         label: r.site,
         count: r.count,
-        link: href('logs', '', { site: r.site, hours: String(hours) }),
+        link: ['logs', '', { site: r.site, hours: String(hours) }],
       }))}
     />
     <TopList
