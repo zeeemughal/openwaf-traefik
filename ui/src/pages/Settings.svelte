@@ -1,0 +1,228 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, ApiError } from '../lib/api';
+  import { GLOBAL_MODES, type CanaryResult, type GlobalMode, type ValidateResult } from '../lib/api/types';
+  import type { PendingChange } from '../lib/change';
+  import ChangeHost from '../lib/components/ChangeHost.svelte';
+  import ErrorNote from '../lib/components/ErrorNote.svelte';
+  import Notice from '../lib/components/Notice.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
+  import { pretty, splitList } from '../lib/format';
+  import { Resource, messageOf } from '../lib/resource.svelte';
+
+  const config = new Resource(() => api.config());
+  let change = $state<PendingChange | null>(null);
+  let mode = $state<GlobalMode>('block');
+  let labels = $state({ allowed: true, stricter_only: true, exclude_rules: '' });
+  let validation = $state<ValidateResult | null>(null);
+  let validationErrors = $state<string[]>([]);
+  let validationError = $state('');
+  let yaml = $state('');
+  let canary = $state<CanaryResult | null>(null);
+  let canaryError = $state('');
+  let busy = $state('');
+
+  async function load() {
+    await config.reload();
+    if (config.data) {
+      mode = config.data.mode;
+      labels = {
+        allowed: config.data.labels.allowed,
+        stricter_only: config.data.labels.stricter_only,
+        exclude_rules: config.data.labels.exclude_rules.join(', '),
+      };
+    }
+  }
+
+  onMount(load);
+
+  function saveMode() {
+    const value = mode;
+    change = {
+      title: `Global mode: ${value}`,
+      description:
+        value === 'monitor'
+          ? 'Monitor logs attacks but lets them through (OpenWAF rules such as IP and country blocks still enforce).'
+          : 'Block stops requests over the anomaly threshold.',
+      preview: () => api.setMode(value, true),
+      commit: () => api.setMode(value),
+      destructive: value === 'monitor',
+      successText: `Global mode set to ${value}`,
+    };
+  }
+
+  function saveLabels(event: SubmitEvent) {
+    event.preventDefault();
+    const body = {
+      allowed: labels.allowed,
+      stricter_only: labels.stricter_only,
+      exclude_rules: splitList(labels.exclude_rules),
+    };
+    change = {
+      title: 'Per-app label settings',
+      description: body.stricter_only
+        ? 'Apps may only make protection stricter.'
+        : 'Apps may also relax protection: only if you trust everybody who can set Traefik / Docker labels.',
+      preview: () => api.setLabels(body, true),
+      commit: () => api.setLabels(body),
+      destructive: !body.stricter_only,
+      successText: 'Label settings saved and applied',
+    };
+  }
+
+  function applyNow() {
+    change = {
+      title: 'Apply openwaf.yml',
+      description:
+        'Generates the rules from openwaf.yml and reloads the engine (the previous rules are restored if it rejects them).',
+      preview: () => api.applyPreview(),
+      commit: () => api.apply(),
+      confirmLabel: 'Apply',
+      successText: 'Rules applied',
+    };
+  }
+
+  async function validate(text?: string) {
+    busy = 'validate';
+    validation = null;
+    validationError = '';
+    validationErrors = [];
+    try {
+      validation = await api.validate(text);
+    } catch (e) {
+      validationError = messageOf(e);
+      if (e instanceof ApiError) validationErrors = (e.body.errors ?? []).map(String);
+    } finally {
+      busy = '';
+    }
+  }
+
+  async function test() {
+    busy = 'test';
+    canary = null;
+    canaryError = '';
+    try {
+      canary = await api.test();
+    } catch (e) {
+      canaryError = messageOf(e);
+    } finally {
+      busy = '';
+    }
+  }
+</script>
+
+<PageHeader title="Settings" description="Global mode, per-app label policy, and the configuration itself." />
+
+{#if config.error}<ErrorNote message={config.error} />{/if}
+
+<div class="grid">
+  <section class="card">
+    <h2>Global mode</h2>
+    <div class="row">
+      <label>
+        Mode
+        <select bind:value={mode}>
+          {#each GLOBAL_MODES as m (m)}<option value={m}>{m}</option>{/each}
+        </select>
+      </label>
+      <button
+        type="button"
+        class="primary"
+        onclick={saveMode}
+        disabled={!config.data || mode === config.data.mode}
+      >
+        Preview change
+      </button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Per-app settings (labels)</h2>
+    <form onsubmit={saveLabels} class="stack">
+      <label class="check">
+        <input type="checkbox" bind:checked={labels.allowed} /> Apps may set mode / paranoia with labels
+      </label>
+      <label class="check">
+        <input type="checkbox" bind:checked={labels.stricter_only} /> Stricter only (apps cannot relax protection)
+      </label>
+      <label>
+        Rules apps may exclude (ids or tags)
+        <input bind:value={labels.exclude_rules} placeholder="942100, tag:attack-sqli" />
+      </label>
+      <div><button type="submit" class="primary" disabled={!config.data}>Preview change</button></div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Engine</h2>
+    <div class="row">
+      <button type="button" onclick={() => validate()} disabled={busy !== ''}>Validate openwaf.yml</button>
+      <button type="button" onclick={test} disabled={busy !== ''}>
+        {busy === 'test' ? 'Testing…' : 'Test protection'}
+      </button>
+      <button type="button" class="primary" onclick={applyNow}>Apply…</button>
+    </div>
+    <div class="results">
+      {#if validation?.ok}
+        <Notice tone="ok">
+          Valid. Rules generated and linted: {Object.keys(validation.files ?? {}).join(', ')}
+        </Notice>
+      {/if}
+      {#if validationError}<ErrorNote message={validationError} errors={validationErrors} />{/if}
+      {#if canary}<Notice tone="ok">{canary.message}</Notice>{/if}
+      {#if canaryError}<ErrorNote message={canaryError} />{/if}
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Check YAML</h2>
+  <p class="muted">Paste an openwaf.yml to check it (nothing is saved).</p>
+  <textarea rows="8" spellcheck="false" bind:value={yaml} aria-label="YAML to check"></textarea>
+  <div class="row end">
+    <button type="button" onclick={() => validate(yaml)} disabled={!yaml.trim() || busy !== ''}>Check</button>
+  </div>
+</section>
+
+{#if config.data}
+  <section class="card">
+    <h2>Effective configuration</h2>
+    <p class="muted">openwaf.yml with every default filled in.</p>
+    <pre class="config">{pretty(config.data)}</pre>
+  </section>
+{/if}
+
+<ChangeHost
+  {change}
+  ondone={(changed) => {
+    change = null;
+    if (changed) load();
+  }}
+/>
+
+<style>
+  .stack {
+    display: grid;
+    gap: 8px;
+  }
+
+  .results {
+    display: grid;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .end {
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+
+  .config {
+    max-height: 480px;
+    overflow: auto;
+    background: var(--surface-2);
+    padding: 10px;
+    border-radius: var(--radius);
+  }
+</style>

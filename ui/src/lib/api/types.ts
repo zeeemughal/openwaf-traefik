@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: Apache-2.0
+// Response and request shapes of the backend's REST API (backend/src/openwaf/api.py, service.py, collector.py).
+// Every string in here that comes from a log (uri, ua, rule_msg, site, ...) is attacker-controlled: render as text.
+
+export type GlobalMode = 'block' | 'monitor';
+export type SiteMode = 'inherit' | 'monitor' | 'block' | 'off';
+export type MatchType = 'prefix' | 'exact' | 'regex';
+export type IpListName = 'allow' | 'block';
+export type LogAction = 'attacks' | 'blocked' | 'monitored' | 'counted' | 'logged' | 'all';
+export type StoredAction = 'blocked' | 'monitored' | 'counted' | 'logged';
+export type ListName = 'geo' | 'tor' | 'vpn' | 'datacenter' | 'crawlers' | 'relay';
+export type RatePreset = 'login' | 'api';
+export type RateAction = 'block' | 'count';
+
+export const GLOBAL_MODES: GlobalMode[] = ['block', 'monitor'];
+export const SITE_MODES: SiteMode[] = ['inherit', 'monitor', 'block', 'off'];
+export const MATCH_TYPES: MatchType[] = ['prefix', 'exact', 'regex'];
+export const LOG_ACTIONS: LogAction[] = ['attacks', 'blocked', 'monitored', 'counted', 'logged', 'all'];
+export const STORED_ACTIONS: StoredAction[] = ['blocked', 'monitored', 'counted', 'logged'];
+export const RATE_WINDOWS = [10, 30, 60, 120, 300, 600] as const;
+export const RATE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+
+export interface EngineStatus {
+  result: string; // started | reloaded | invalid | error | unknown
+  time?: number;
+  checksum?: string;
+  message?: string;
+}
+
+export interface ListState {
+  available?: boolean;
+  updated?: number; // unix time of the last successful download
+  entries?: number;
+  error?: string;
+  source?: string;
+  version?: string;
+  source_info?: { title: string; credit: string; license: string; link: string } | null;
+}
+
+export interface ListsAuto {
+  enabled: boolean;
+  interval: number;
+  jitter: number;
+  last_run?: number;
+  next_run?: number;
+  ok?: boolean;
+  error?: string;
+  lists?: string[];
+  changed?: string[];
+  applied?: boolean;
+}
+
+export interface Status {
+  engine: EngineStatus;
+  config_file: string;
+  config_error: string;
+  collector: { last_run?: number; events?: number; blocked_24h?: number };
+  lists: Record<string, ListState>;
+  lists_auto: ListsAuto;
+  warnings: string[];
+  mode?: GlobalMode;
+  paranoia?: number;
+  inbound_threshold?: number;
+  sites?: Record<string, SiteMode>;
+  counts?: {
+    ip_allow: number;
+    ip_block: number;
+    exclusions: number;
+    access_rules: number;
+    url_allow: number;
+    custom_rules: boolean;
+  };
+  rules_in_sync?: boolean;
+}
+
+export interface SiteConfig {
+  mode: SiteMode;
+  paranoia: number;
+  inbound_threshold: number;
+  aliases: string[];
+}
+
+export interface Exclusion {
+  rules: string[];
+  target: string;
+  site: string;
+  path: string;
+  match: MatchType;
+  comment: string;
+}
+
+export interface RateLimit {
+  name: string;
+  enabled: boolean;
+  site: string;
+  path: string;
+  match: MatchType;
+  methods: string[];
+  count_static: boolean;
+  limit: number;
+  window: number;
+  action: RateAction;
+  penalty: number;
+  status: number;
+}
+
+export interface LabelsPolicy {
+  allowed: boolean;
+  stricter_only: boolean;
+  exclude_rules: string[];
+}
+
+export interface Config {
+  mode: GlobalMode;
+  paranoia: number;
+  inbound_threshold: number;
+  deny_status: number;
+  block_direct_ip: boolean;
+  ip_allow: string[];
+  ip_block: string[];
+  access_rules: Record<string, unknown>[];
+  url_allow: Record<string, unknown>[];
+  countries: {
+    mode: 'off' | 'block' | 'allow';
+    list: string[];
+    exempt_paths: string[];
+    database: string;
+    sites: Record<string, Record<string, unknown>>;
+  };
+  anon: {
+    tor: string;
+    vpn: string;
+    datacenter: string;
+    allow_crawlers: boolean;
+    allow_relay: boolean;
+    paths: string[];
+    exempt_sites: string[];
+    status: number;
+  };
+  exclusions: Exclusion[];
+  custom_rules: string;
+  sites: Record<string, SiteConfig>;
+  rate_limits: RateLimit[];
+  labels: LabelsPolicy;
+  logs: { days: number; max_mb: number; low_score: boolean };
+}
+
+export interface LabelSettings {
+  mode?: string;
+  paranoia?: number;
+  exclude_rules?: string[];
+  fail_open?: boolean;
+  skip_static_files?: boolean;
+}
+
+export interface ChainLabels {
+  inspected_by: string;
+  settings_from: string[];
+  requested: LabelSettings;
+  applied: LabelSettings;
+  ignored: { setting: string; value: unknown; reason: string }[];
+}
+
+export interface DiscoveredSite {
+  host: string;
+  router?: string;
+  entrypoints?: string[];
+  provider?: string;
+  status?: string;
+  middlewares?: string[];
+  mode?: string;
+  labels?: ChainLabels;
+}
+
+export interface Sites {
+  global_mode: GlobalMode;
+  configured: Record<string, SiteConfig>;
+  discovered: DiscoveredSite[];
+  discovery: string; // off | ok | error: ...
+  labels_policy: LabelsPolicy;
+}
+
+export interface LogEvent {
+  id: number;
+  time: string;
+  ts: number;
+  site: string;
+  ip: string;
+  country: string;
+  method: string;
+  uri: string;
+  status: number;
+  action: StoredAction;
+  category: string;
+  rule_id: string;
+  rule_msg: string;
+  score: number;
+  ua: string;
+  unique_id: string;
+}
+
+export interface RuleMessage {
+  id: string;
+  msg: string;
+  data: string;
+  severity: string;
+  tags: string[];
+  file: string;
+  match: string;
+  pl: string;
+}
+
+export interface Suggestion {
+  rules: string[];
+  site: string;
+  path: string;
+  match: MatchType;
+  target: string;
+  command: string;
+  note: string;
+}
+
+export interface EventExplain extends LogEvent {
+  type: 'event';
+  rule_ids?: string;
+  request?: Record<string, unknown>; // as ModSecurity logged it (request_line, headers, body)
+  messages?: RuleMessage[];
+  targets?: string[];
+  suggested_exclusions: Suggestion[];
+}
+
+export interface IpExplain {
+  type: 'ip';
+  ip: string;
+  country: string;
+  in_ip_allow: string[];
+  in_ip_block: string[];
+  events: LogEvent[];
+}
+
+export type Explain = EventExplain | IpExplain;
+
+export interface StatsBucket {
+  ts: number;
+  blocked: number;
+  monitored: number;
+  counted: number;
+  logged: number;
+}
+
+export interface Stats {
+  since: number;
+  until: number;
+  bucket: number;
+  totals: Record<StoredAction, number>;
+  series: StatsBucket[];
+  top_rules: { rule_id: string; rule_msg: string; count: number }[];
+  top_ips: { ip: string; country: string; count: number }[];
+  top_countries: { country: string; count: number }[];
+  top_sites: { site: string; count: number }[];
+  top_categories: { category: string; count: number }[];
+}
+
+export interface AuditEntry {
+  time: string;
+  ts: number;
+  interface: string;
+  actor: string;
+  command: string;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown>;
+}
+
+export interface ApplyOutcome {
+  ok: boolean;
+  result: string;
+  message: string;
+  checksum: string;
+  changed: string[];
+  rolled_back: boolean;
+  rollback_result: string;
+}
+
+/** The answer to a change: a preview (`dry_run`) or the applied change. */
+export interface ChangeResult {
+  ok: boolean;
+  change: unknown;
+  dry_run?: boolean;
+  diff?: string;
+  files?: Record<string, number>;
+  apply?: Partial<ApplyOutcome>;
+  warnings?: string[];
+}
+
+export interface ApplyPreview {
+  ok: boolean;
+  dry_run: true;
+  changed: string[];
+}
+
+export interface ValidateResult {
+  ok: boolean;
+  files?: Record<string, number>;
+  errors?: string[];
+  error?: string;
+}
+
+export interface CanaryResult {
+  ok: boolean;
+  status?: number;
+  message?: string;
+  error?: string;
+  url?: string;
+  host?: string;
+  host_source?: string;
+  host_mode?: string;
+}
+
+export interface ListsUpdateResult {
+  ok: boolean;
+  lists: Record<string, { updated?: boolean | number; entries?: number; error?: string }>;
+  apply?: Record<string, unknown>;
+}
+
+export interface ExclusionInput {
+  rules: string[] | string;
+  site?: string;
+  path?: string;
+  match?: MatchType;
+  target?: string;
+  comment?: string;
+}
+
+export interface SiteInput {
+  mode?: SiteMode;
+  paranoia?: number;
+  inbound_threshold?: number;
+}
+
+export type RateLimitInput = Partial<RateLimit> & { name: string; limit: number; replace?: boolean };
+
+export interface LabelsInput {
+  allowed?: boolean;
+  stricter_only?: boolean;
+  exclude_rules?: string[];
+}
+
+export interface LogFilter {
+  site?: string;
+  ip?: string;
+  action?: LogAction;
+  rule_id?: string;
+  hours?: number;
+  limit?: number;
+}

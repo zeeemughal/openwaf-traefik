@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it, vi } from 'vitest';
+import { ApiError, apiPath, createApi, errorMessage } from '../src/lib/api/client';
+import { fakeBackend, Reply } from './helpers';
+
+function client(token: string | null = 'secret-token-0123456789') {
+  const onUnauthorized = vi.fn();
+  const api = createApi({ getToken: () => token, onUnauthorized });
+  return { api, onUnauthorized };
+}
+
+describe('API client', () => {
+  it('sends the bearer token, never caches, no cookies, same origin', async () => {
+    const { calls } = fakeBackend({ 'GET /api/status': { engine: { result: 'reloaded' } } });
+    const { api } = client();
+    await api.status();
+    const [call] = calls;
+    expect(call?.url).toBe('/api/status');
+    expect(call?.headers.Authorization).toBe('Bearer secret-token-0123456789');
+    expect(call?.init.cache).toBe('no-store');
+    expect(call?.init.credentials).toBe('omit');
+    expect(call?.init.redirect).toBe('error');
+  });
+
+  it('encodes path segments (CIDRs, hosts, rate limit names with "/")', async () => {
+    const { calls } = fakeBackend({
+      'DELETE /api/ip/block/203.0.113.0/24': { ok: true },
+      'DELETE /api/rate-limits/a/b c': { ok: true },
+      'PUT /api/sites/*.example.com': { ok: true },
+    });
+    const { api } = client();
+    await api.removeIp('block', '203.0.113.0/24');
+    await api.removeRateLimit('a/b c');
+    await api.setSite('*.example.com', { mode: 'monitor' });
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/ip/block/203.0.113.0%2F24',
+      '/api/rate-limits/a%2Fb%20c',
+      '/api/sites/*.example.com',
+    ]);
+    expect(apiPath('explain', '../status')).toBe('/api/explain/..%2Fstatus');
+  });
+
+  it('previews changes with ?dry_run=true and sends the body as JSON', async () => {
+    const { calls } = fakeBackend({ 'POST /api/ip/block': { ok: true, dry_run: true, diff: '+x' } });
+    const { api } = client();
+    const preview = await api.addIp('block', '203.0.113.7', true);
+    expect(preview.diff).toBe('+x');
+    await api.addIp('block', '203.0.113.7');
+    expect(calls[0]?.query.get('dry_run')).toBe('true');
+    expect(calls[1]?.query.has('dry_run')).toBe(false);
+    expect(calls[0]?.body).toEqual({ ip: '203.0.113.7' });
+    expect(calls[0]?.headers['Content-Type']).toBe('application/json');
+  });
+
+  it('builds log queries without empty filters', async () => {
+    const { calls } = fakeBackend({ 'GET /api/logs': { events: [] } });
+    await client().api.logs({ site: 'shop.example.com', ip: '', action: 'blocked', hours: 24 });
+    expect(calls[0]?.url).toBe('/api/logs?site=shop.example.com&action=blocked&hours=24');
+  });
+
+  it('a 401 ends the session, except while checking a new token', async () => {
+    fakeBackend({ 'GET /api/status': new Reply(401, { detail: 'unauthorized' }) });
+    const { api, onUnauthorized } = client();
+    await expect(api.checkToken('wrong-token-000000')).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    await expect(api.status()).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+  });
+
+  it('checkToken uses the given token, not the stored one', async () => {
+    const { calls } = fakeBackend({ 'GET /api/status': {} });
+    await client(null).api.checkToken('new-token-0123456789');
+    expect(calls[0]?.headers.Authorization).toBe('Bearer new-token-0123456789');
+  });
+
+  it('turns error answers into readable errors with the details', async () => {
+    fakeBackend({
+      'PUT /api/custom-rules': new Reply(409, {
+        ok: false,
+        error: 'engine rejected the new rules',
+        apply: { rolled_back: true, result: 'invalid', message: 'AH00526' },
+      }),
+      'POST /api/exclusions': new Reply(422, {
+        detail: [{ loc: ['body', 'match'], msg: 'Input should be prefix' }],
+      }),
+    });
+    const { api } = client();
+    const rejected = await api.setCustomRules('x').catch((e: ApiError) => e);
+    expect(rejected).toBeInstanceOf(ApiError);
+    expect((rejected as ApiError).message).toBe('engine rejected the new rules');
+    expect((rejected as ApiError).body.apply?.rolled_back).toBe(true);
+    await expect(api.addExclusion({ rules: ['1'] })).rejects.toThrow('match: Input should be prefix');
+  });
+
+  it('reports network failures and non-JSON answers', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(client().api.status()).rejects.toThrow('network error');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('<html>bad gateway</html>', { status: 502 })),
+    );
+    await expect(client().api.status()).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('never puts the token into error messages', () => {
+    expect(errorMessage(401, {})).not.toContain('Bearer');
+    expect(errorMessage(503, {})).toBe('the backend is not reachable');
+    expect(errorMessage(500, {})).toBe('request failed (HTTP 500)');
+  });
+});
