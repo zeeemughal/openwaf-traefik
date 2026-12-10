@@ -36,9 +36,10 @@ check "API not reachable from the Traefik network: its UI-network address $ui_ip
 check "UI container has a read-only root file system" \
   test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$(dc ps -q ui)")" = true
 check "control: the UI user can write its tmpfs" dc exec -T ui touch /tmp/openwaf-e2e
-check "UI cannot write a directory it owns (/var/cache/nginx, uid 101): read-only" \
-  sh -c '[ "$(docker compose exec -T ui stat -c %u /var/cache/nginx | tr -d "\r")" = 101 ] &&
-    ! docker compose exec -T ui touch /var/cache/nginx/x'
+owned_dir_read_only() { # /var/cache/nginx belongs to uid 101: only the read-only root file system stops the write
+  [ "$(dc exec -T ui stat -c %u /var/cache/nginx | tr -d '\r')" = 101 ] && ! dc exec -T ui touch /var/cache/nginx/x
+}
+check "UI cannot write a directory it owns (/var/cache/nginx, uid 101): read-only" owned_dir_read_only
 check "UI runs as uid 101" test "$(dc exec -T ui id -u | tr -d '\r')" = 101
 
 echo "== Playwright (chromium)"
