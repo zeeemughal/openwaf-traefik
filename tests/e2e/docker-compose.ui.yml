@@ -18,7 +18,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 128m
     pids_limit: 256
-    ports: ["127.0.0.1:8090:8080"]
+    ports: ["127.0.0.1:${OPENWAF_E2E_UI_PORT:-8090}:8080"]   # OPENWAF_E2E_UI_PORT: when 8090 is taken locally
     networks: [ui]
 networks:
   ui: {}

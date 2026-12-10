@@ -8,7 +8,7 @@ cd "$(dirname "$0")" || exit 1
 export COMPOSE_FILE=docker-compose.yml:docker-compose.ui.yml
 # shellcheck source-path=SCRIPTDIR
 . ./lib.sh
-UI=http://127.0.0.1:8090
+UI=http://127.0.0.1:${OPENWAF_E2E_UI_PORT:-8090}
 
 trap stack_down EXIT
 stack_up
