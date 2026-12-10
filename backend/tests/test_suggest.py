@@ -171,6 +171,26 @@ def test_explain_rest(basic_config, events):
     assert r.status_code == 200 and r.json()["suggested_exclusions"][0]["target"] == "ARGS:sql"
 
 
+def test_explain_mcp(basic_config, events):
+    import anyio
+    from mcp import Client
+
+    from openwaf import mcp_server
+
+    entry = fixture_entry(events, "fx-sqlinested-block")
+    write_audit_log(basic_config.audit_log, [entry])
+
+    async def main():
+        async with Client(mcp_server.build(lambda: Service(basic_config, interface="mcp"))) as c:
+            return await c.call_tool("explain", {"key": entry["transaction"]["transaction_id"]})
+
+    result = anyio.run(main)
+    assert not result.is_error
+    s = result.structured_content["suggested_exclusions"][0]
+    assert s["target"] == "ARGS:query.sql" and s["rules"] == ["tag:attack-sqli"]
+    assert s["command"].endswith("--path /fx-sqlinested-block/ --match exact --target ARGS:query.sql")
+
+
 # ------------------------------------------------------------------ exclusion add --target check
 def test_target_warning(basic_config, events, watcher):
     write_audit_log(basic_config.audit_log, [fixture_entry(events, "fx-sqlijson-block")])

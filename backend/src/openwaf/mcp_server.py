@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """MCP server (official `mcp` Python SDK): the CLI's operations as tools for AI assistants.
 
-Read-only tools are annotated readOnlyHint=true. Tools that change the WAF are annotated readOnlyHint=false and
-destructiveHint=true, so MCP clients ask the user before calling them. Every change is written to the audit trail
-with interface "mcp". Failures are returned as tool errors with the reason.
+Read-only tools are annotated read_only_hint=True. Tools that change the WAF are annotated read_only_hint=False and
+destructive_hint=True, so MCP clients ask the user before calling them (snake_case in the SDK 2.x; on the wire
+readOnlyHint / destructiveHint). The tool sets are READ_ONLY_TOOLS / CHANGING_TOOLS (`openwaf mcp-check`). Every
+change is written to the audit trail with interface "mcp". Failures are returned as tool errors with the reason.
 
 Transports:
   stdio            `openwaf mcp` (e.g. `docker exec -i openwaf-backend openwaf mcp`) - no network port
