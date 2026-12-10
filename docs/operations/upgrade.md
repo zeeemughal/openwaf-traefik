@@ -1,0 +1,67 @@
+# Upgrade
+
+There are no releases or published images yet: you upgrade from the Git repository and build the backend (and UI)
+on the server. Read the [changelog](../changelog.md) first - it marks breaking changes.
+
+## Steps
+
+```sh
+cd openwaf-traefik/deploy
+git pull
+docker compose --profile backend up -d --build     # add --profile ui if you use the web UI
+docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
+```
+
+`openwaf apply` rewrites the rule files in `data/rules` with the new backend. Running the engine **without** the
+backend (rule files written by hand)? Compare your files with `engine/rules/*.conf` and keep the
+`sanitiseRequestHeader:X-OpenWAF-Key` line of `openwaf-before.conf` if the plugin sends an engine key.
+
+Then update the plugin in Traefik:
+
+=== "Dokploy"
+
+    The plugin is a copy inside the container. Copy the new files over it (note the `/.`: copy the folder's
+    content, not the folder into itself) and restart Traefik:
+
+    ```sh
+    docker cp ../plugin/. dokploy-traefik:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
+    docker restart dokploy-traefik
+    ```
+
+=== "Plain Traefik"
+
+    The plugin folder is mounted from the repository, so `git pull` already updated it. Traefik loads plugins only
+    at start:
+
+    ```sh
+    cd /opt/traefik && docker compose restart traefik
+    ```
+
+Check:
+
+```sh
+docker exec openwaf-backend openwaf status
+docker exec openwaf-backend openwaf test
+```
+
+## Version-specific notes
+
+- **Engine key (per-app label settings).** Label settings now need the engine key: run
+  `docker exec openwaf-backend openwaf labels key` and add `engineKey: <key>` to the inspecting middleware.
+  Without it, label settings are ignored (fail safe). See [Per-app settings](../guides/per-app-labels.md).
+- **Rate limits:** at most 40 rules (was 50). Counters were renamed, so they start from zero once.
+- The engine's rate-limit counters always start from zero when the engine container restarts.
+
+## Roll back
+
+```sh
+cd openwaf-traefik
+git log --oneline -5                 # pick the commit you ran before
+git checkout <commit>
+cd deploy && docker compose --profile backend up -d --build
+docker exec openwaf-backend openwaf apply
+```
+
+Then copy (Dokploy) or restart (plain Traefik) the plugin as above. Restore `data/backend` from your
+[backup](backup-restore.md) if the newer version changed `openwaf.yml` in a way the older one does not accept
+(`openwaf validate` tells you).

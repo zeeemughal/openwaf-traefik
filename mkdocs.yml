@@ -1,0 +1,138 @@
+site_name: OpenWAF for Traefik
+site_description: A free, open-source web application firewall for Traefik v3 (OWASP ModSecurity Core Rule Set).
+site_url: https://zeeemughal.github.io/openwaf-traefik/
+repo_url: https://github.com/zeeemughal/openwaf-traefik
+repo_name: zeeemughal/openwaf-traefik
+edit_uri: edit/main/docs/
+copyright: Apache-2.0 · Not affiliated with Traefik Labs or OWASP
+
+docs_dir: docs
+exclude_docs: |
+  requirements.txt
+
+theme:
+  name: material
+  language: en
+  icon:
+    repo: fontawesome/brands/github
+    logo: material/shield-check
+  favicon: img/favicon.svg
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+
+plugins:
+  - search
+
+# Fail `mkdocs build --strict` on every broken internal link, anchor and page missing from the nav.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - getting-started/index.md
+      - Quick start - Dokploy: getting-started/dokploy.md
+      - Quick start - plain Traefik: getting-started/traefik.md
+      - Verify it works: getting-started/verify.md
+      - Turn it off quickly: getting-started/turn-off.md
+  - Guides:
+      - guides/index.md
+      - Monitor first, then block: guides/monitor-then-block.md
+      - Fix a false positive: guides/false-positives.md
+      - Block or allow IPs: guides/ip-lists.md
+      - Countries, VPN and datacenter lists: guides/countries-networks.md
+      - Rate limits: guides/rate-limits.md
+      - Per-app settings (Docker labels): guides/per-app-labels.md
+      - Web UI: guides/web-ui.md
+      - AI assistants (MCP): guides/mcp.md
+      - Command line (CLI): guides/cli.md
+      - REST API: guides/rest-api.md
+  - Reference:
+      - reference/index.md
+      - openwaf.yml: reference/configuration.md
+      - Plugin options: reference/plugin-options.md
+      - CLI commands: reference/cli.md
+      - REST endpoints: reference/rest-api.md
+      - Environment variables: reference/environment.md
+      - Ports, networks and files: reference/ports-networks.md
+  - Operations:
+      - operations/index.md
+      - Upgrade: operations/upgrade.md
+      - Backup and restore: operations/backup-restore.md
+      - Troubleshooting: operations/troubleshooting.md
+      - Performance: operations/performance.md
+  - About:
+      - Architecture: architecture/design.md
+      - Security model: architecture/security-model.md
+      - Development: architecture/development.md
+      - FAQ: faq.md
+      - Compared with the aaPanel plugin: comparison.md
+      - Roadmap: roadmap.md
+      - Changelog: changelog.md
+      - Credits: credits.md
+      - R&D notes:
+          - rd-notes/index.md
+          - Prototype results (steps 1-2): rd-notes/research-step1-2.md

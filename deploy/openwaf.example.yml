@@ -1,5 +1,5 @@
 # OpenWAF for Traefik - example configuration (/data/openwaf.yml in the backend container).
-# Every option is described in docs/configuration.md. Check it with `openwaf validate`, load it with `openwaf apply`.
+# Every option: https://zeeemughal.github.io/openwaf-traefik/reference/configuration/ (docs/reference/configuration.md). Check it with `openwaf validate`, load it with `openwaf apply`.
 # Documentation addresses only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) - replace them with yours.
 
 mode: block               # block | monitor (log only). In monitor mode OpenWAF's own rules below still enforce.

@@ -1,5 +1,5 @@
 # Add to Traefik's static configuration (traefik.yml) - merge with what is there - then restart Traefik once.
-# Dokploy: /etc/dokploy/traefik/traefik.yml, see docs/dokploy.md.
+# Dokploy: /etc/dokploy/traefik/traefik.yml, see docs/getting-started/dokploy.md.
 #
 # The plugin: use ONE of the two blocks under `experimental` (the middleware in dynamic/openwaf.yml is `plugin:
 # openwaf:` for both). If Traefik cannot load the plugin, every router that uses the middleware answers 404.

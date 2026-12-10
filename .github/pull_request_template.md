@@ -6,6 +6,6 @@
 - [ ] `make lint` is clean
 
 ## Checklist
-- [ ] docs updated (README CLI section, `docs/configuration.md`, `CHANGELOG.md`) where user-visible
+- [ ] docs updated (`docs/` site: guides and reference pages, `CHANGELOG.md`) where user-visible; `mkdocs build --strict` passes
 - [ ] no secrets, real IP addresses or host names (documentation ranges / example.com only)
 - [ ] security defaults kept (every request inspected, no docker.sock, network interfaces off by default)

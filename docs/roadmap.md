@@ -1,0 +1,41 @@
+# Roadmap to production
+
+OpenWAF for Traefik is in early development. This page lists what is left before we recommend it for production
+servers, in the order we plan to do it.
+
+## Phase 1 – Safe to try (next)
+
+| # | Item | What "done" means |
+|---|---|---|
+| 1 | **Review fixes merged** | All findings from the security and code reviews fixed, tested, reviewed again. |
+| 7 | **First release** | Tagged pre-release, backend and UI images on GHCR, compose uses the images (no build from source), catalog plugin v0.2.0. |
+| 12a | **Simple install** | One `install.sh` (or `openwaf install`) that detects Traefik/Dokploy, creates folders with the right owner, writes `.env`, generates the API token and engine key, adds the plugin and middleware, and starts in **monitor** mode. Goal: as simple as the aaPanel plugin. |
+| — | **Documentation website** | GitHub Pages site: quick starts, task guides, reference, troubleshooting. |
+
+## Phase 2 – Ready for a first real server (monitor mode)
+
+| # | Item | What "done" means |
+|---|---|---|
+| 4 | **Engine down = sites still up (user's choice)** | `failOpen` documented per site type, and **multiple engine copies supported at once**: run 1, 2 or more engine containers (user decides). The plugin spreads requests over them (same client IP → same engine, so rate limits stay correct), skips an unhealthy one, and fails open/closed only when all are down. Rules are applied to every copy and `openwaf status` shows each one. Tested by stopping and restarting copies under load. |
+| 6 | **Traffic types tested** | WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
+| 8 | **Operations runbook** | Install, upgrade, rollback to the previous version, turn the WAF off in seconds, backup/restore of `openwaf.yml` and keys. Every step tried on the test VM. |
+| 9 | **Log rotation and retention** | Audit log rotated, events database size and age limits, disk usage shown in `openwaf status`. |
+| 11 | **Load test on real hardware** | Numbers with 1 and 2 engine copies on a real VPS, published in the docs. |
+
+Then: install in **monitor mode** on one real server for 1–2 weeks (owner approval needed), review false
+positives, add exclusions, switch to block.
+
+## Phase 3 – General production
+
+| # | Item | What "done" means |
+|---|---|---|
+| 3 | **Real-traffic soak results** | Monitor-mode findings fixed; common apps (WordPress, Laravel, Node APIs, OnlyOffice, dbgate) have documented exclusions or presets. |
+| 10 | **Engine update process** | New CRS / ModSecurity image versions tested by CI (false-positive and attack suites) before the pinned digest is bumped. |
+| 12 | **"Early development" warning removed** | Only after phases 1–3 are done. |
+
+## Later (low priority)
+
+| # | Item | Notes |
+|---|---|---|
+| 5 | **Alerts** | Notify when the engine is down, rules fail to apply, list updates fail or disk fills (email / webhook). |
+| 2 | **Plugin keeper helper** | Only needed when the plugin is installed as a local copy and Dokploy re-creates Traefik; the catalog plugin makes it unnecessary for most users. |

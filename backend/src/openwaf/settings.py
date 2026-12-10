@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime settings - where things are and which interfaces run - from environment variables (see
-docs/configuration.md). The WAF policy itself is in openwaf.yml."""
+docs/reference/environment.md). The WAF policy itself is in openwaf.yml."""
 
 from __future__ import annotations
 

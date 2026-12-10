@@ -1,0 +1,76 @@
+# FAQ
+
+## Is it ready for production?
+
+No. It is in early development. Try it on a test server, then in monitor mode on a real one. The
+[roadmap](roadmap.md) lists what is left.
+
+## Does it slow my sites down?
+
+About 2 ms per request on a laptop test, almost all of it the OWASP rules themselves. See [Performance](operations/performance.md).
+
+## What happens when the engine container stops?
+
+By default every site behind the middleware answers `502` (fail closed). With `failOpen: true` requests pass
+unprotected instead. See [Turn it off quickly](getting-started/turn-off.md).
+
+## Do I need the backend? The web UI?
+
+The plugin and the engine work alone: you can write the rule files by hand. The **backend** gives you the CLI, logs,
+lists, rate limits and the canary test - recommended. The **web UI** is optional.
+
+## Does it inspect HTTPS traffic?
+
+Yes. Traefik terminates TLS, then the plugin sends the decrypted request to the engine inside your Docker network.
+Protect both entrypoints (`web` and `websecure`).
+
+## Does it inspect responses?
+
+No. The engine only sees the request (it answers through a tiny "allow" container), so response rules are switched
+off (`MODSEC_RESP_BODY_ACCESS=Off`).
+
+## What about WebSockets?
+
+The handshake is inspected like any request; an attack in it is blocked. After the handshake, WebSocket messages are
+not inspected. Unlike older forwarder plugins, an `Upgrade: websocket` header cannot be used to skip inspection.
+
+## Does it work behind Cloudflare?
+
+Not tested yet. The OWASP rules do not depend on the client address. But the engine takes the visitor address from Traefik's
+`X-Real-Ip` header, and behind a CDN that is usually the CDN's address. Then IP lists, countries, networks and rate
+limits act on the CDN, not on the visitor. Until real-client-IP support for CDNs is documented, do not rely on those
+features behind a CDN. Check what the engine sees with
+[Verify it works](getting-started/verify.md#5-the-real-visitor-address).
+
+## Can I run more than one engine?
+
+Not yet. Running several engine copies at once (with health checks and the same client always on the same engine)
+is planned - see the [roadmap](roadmap.md). Today there is one engine container.
+
+## Kubernetes? Coolify? Swarm?
+
+Docker Compose and Dokploy (Swarm) are documented. Any Traefik v3 that can load a local plugin and reach the engine
+should work; Kubernetes is planned for later.
+
+## Why does it block requests to my server's IP address?
+
+`block_direct_ip: true` (the default) refuses requests without a hostname or with an IP address as the host - almost
+always scanners. Set it to `false` in `openwaf.yml` if you need it.
+
+## Where is my data? Does it phone home?
+
+Everything stays on your server (`deploy/data/`). The backend downloads public IP lists (countries, Tor, VPN,
+datacenter, crawlers) once a day when your config uses them. Nothing else leaves the server.
+
+## Can I edit openwaf.yml by hand?
+
+Yes. Run `openwaf validate` and `openwaf apply` afterwards. Changes from the CLI, UI, MCP or REST API rewrite the file,
+so comments are not kept. See [how to edit it](guides/index.md#edit-openwafyml-by-hand).
+
+## How is this different from the aaPanel plugin?
+
+Same engine and rules, different web server. See the [comparison](comparison.md).
+
+## Is it affiliated with Traefik Labs or OWASP?
+
+No. It is an independent project. "Traefik" is a trademark of Traefik Labs.

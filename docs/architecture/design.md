@@ -1,13 +1,16 @@
-# OpenWAF for Traefik – design
+# Architecture
+
+How OpenWAF for Traefik is built and why. For the short version see the [home page](../index.md#how-it-works);
+for the security boundaries see the [security model](security-model.md).
 
 Status: early development, not production ready. Plugin, engine configuration and backend (core, CLI, MCP server,
 REST API) are implemented and tested (Go unit tests, pytest, end-to-end suite). Web UI: a separate optional
-container (`ui/`, docs/ui.md). Measurements from the prototype: `docs/research-step1-2.md`.
+container (`ui/`, [Web UI](../guides/web-ui.md)). Measurements from the prototype: [R&D notes](../rd-notes/research-step1-2.md).
 
 ## Goal
 A free WAF for any Traefik v3 (plain Docker/Compose, Swarm, Dokploy, Coolify, Kubernetes later), with the same
 engine and rule ideas as the sister project [OpenWAF for aaPanel](https://github.com/zeeemughal/openwaf-aapanel)
-(parts of the backend are derived from it, see NOTICE).
+(parts of the backend are derived from it, see [Credits](../credits.md)).
 
 ## Architecture as built
 ```
@@ -31,7 +34,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `backend/` | Python package `openwaf` + Dockerfile (below). |
 | `deploy/` | Example compose next to an existing Traefik, Traefik static/dynamic snippets, example `openwaf.yml`. |
 | `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`). |
-| `ui/` | Optional web UI: Svelte 5 + TypeScript + Vite, ECharts; nginx image (static files + `/api/` proxy). docs/ui.md. |
+| `ui/` | Optional web UI: Svelte 5 + TypeScript + Vite, ECharts; nginx image (static files + `/api/` proxy). [Web UI](../guides/web-ui.md). |
 | `tools/` | `yaegi-check/` (the plugin in Traefik's interpreter), `sync-plugin-repo.sh` (tree of the catalog repo `traefik-openwaf`). |
 
 ### Backend modules (`backend/src/openwaf/`)
@@ -51,11 +54,12 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `lists.py` | Country database and Tor / VPN / datacenter / crawler / relay lists (download, merge, lookup). |
 | `discovery.py` | Read-only site discovery from the Traefik API (routers, OpenWAF middlewares and their options). |
 | `labels.py` | Per-app settings of a router's middleware chain: which instance inspects, what is applied / ignored. |
+| `enginekey.py` | The engine key that authenticates the plugin's per-app settings to the engine (create, read, SHA-1 digest for the rules). |
 | `autoupdate.py` | Automatic list updates in `openwaf serve` (interval + jitter, state for `openwaf status`). |
 | `audit.py` | Audit trail of changes (JSON lines). |
 | `service.py` | The one core: every operation of every interface, transactions, error contract (`OpError`). |
 | `cli.py`, `mcp_server.py`, `api.py`, `server.py` | Interfaces: CLI, MCP (stdio / streamable HTTP), REST API, `openwaf serve`. |
-| `settings.py` | Environment variables -> `Settings` (all documented in `docs/configuration.md`). |
+| `settings.py` | Environment variables -> `Settings` (all documented in [Environment variables](../reference/environment.md)). |
 
 ## Decisions (fixed)
 - **One repo** (`plugin/`, `engine/`, `backend/`, `ui/`, `deploy/`, `tests/`, `docs/`).
@@ -201,21 +205,15 @@ Made while building the backend (simplest secure option where the spec left a ch
   fixed window, block only while over the limit, optional penalty ban, one log event per episode (repeats `nolog`
   + `ctl:auditEngine=Off`; `count` rules have no repeat rule at all, so attacks in the same request are still
   audit-logged). One variable per rule and IP, keyed by a hash of the rule name (stable across edits of other rules):
-  the counter, created (relative +0) with the window as its expiry, counting up to limit + 1; the first request
-  that finds it over the limit is answered and logged and sets it to a sentinel (a `penalty` moves its expiry to
-  `penalty` s from then - the ban); requests that find the sentinel are repeats. "Over", not "exactly limit + 1":
-  ModSecurity merges parallel increments, so the counter can skip values. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
+  the counter, created with the window as its expiry, counting up to limit + 2 and then stopping (limit + 1 = the
+  first request over the limit, logged; a `penalty` moves its expiry to `penalty` s from then - the ban; limit + 2 =
+  repeats). `Retry-After` = the counter's expiry minus now (`%{ip.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
   the e2e engine: ModSecurity 2 keeps all variables of one collection key in one SDBM record of ~1 KB and silently
   does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
   rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
-  spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
-  `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
-  applies (custom rules must not initialise these collections). A rule's collection is a hash of its name
-  (`ruleids.rate_collection`) - with the position, removing a rule moved others to another collection, resetting
-  their counters and lifting bans (review of #13; e2e: a ban survives removing four rules before it). `ip` is left
-  to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
-  before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
-  record. Custom collection names (`initcol:foo=...`) are
+  spread over the four collections that can be keyed by the client IP (`ip`, `resource`, `session` via `setsid`,
+  `user` via `setuid`), 10 per collection, at most 40 rules; a collection is opened only when one of its rules
+  applies (custom rules must not initialise these collections). Custom collection names (`initcol:foo=...`) are
   created but cannot be read back in ModSecurity 2 (tested). Counters live in the image's `SecDataDir`
   (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the engine restarts; there
   is no "reset counters" command (the backend cannot reach the engine's data dir; restart the engine). `penalty` is
@@ -275,4 +273,4 @@ Made while building the backend (simplest secure option where the spec left a ch
 Small commits, tests with every feature (pytest with coverage >= 85%, Go tests with -race, the e2e suite), CI green
 (ruff, mypy, shellcheck, gofmt), no secrets, nothing server-specific in the repo, documentation addresses only.
 Generated ModSecurity syntax is checked by the linter and by `httpd -t` in the e2e suite. Data sources are
-credited (README "Data sources & credits", NOTICE). See CONTRIBUTING.md.
+credited ([Credits](../credits.md), [NOTICE](https://github.com/zeeemughal/openwaf-traefik/blob/main/NOTICE)). See [CONTRIBUTING.md](https://github.com/zeeemughal/openwaf-traefik/blob/main/CONTRIBUTING.md).

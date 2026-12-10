@@ -1,0 +1,65 @@
+# Rate limits
+
+A rate limit counts the requests of each client IP. Over the limit, the IP gets `429 Too Many Requests` with a
+`Retry-After` header, until the time window ends. Like AWS WAF rate-based rules.
+
+## Protect a login page (one command)
+
+```sh
+docker exec openwaf-backend openwaf rate preset login --site shop.example.com
+```
+
+The `login` preset: `POST` requests to login pages (`wp-login.php`, `xmlrpc.php`, anything with `login` or `signin`),
+**20 per 5 minutes** per IP, then a **15-minute ban**.
+
+The `api` preset: `/api/`, 300 requests per minute per IP, static files counted too.
+
+```sh
+docker exec openwaf-backend openwaf rate preset api --site api.example.com
+```
+
+## Your own rule
+
+```sh
+docker exec openwaf-backend openwaf rate add --name "Search" --site shop.example.com \
+  --path /search --limit 60 --window 60
+```
+
+| Flag | Meaning |
+|---|---|
+| `--limit` | Requests per window and IP. The next one gets `429`. |
+| `--window` | Seconds: `10`, `30`, `60`, `120`, `300` or `600`. |
+| `--site`, `--path`, `--match` | Where it applies (default: everywhere). |
+| `--methods POST,PUT` | Only these methods (default: all). |
+| `--penalty 900` | A ban: blocked for 900 s from the first request over the limit (max. 3600). |
+| `--action count` | Only log (`counted`), do not block - to try a rule first. |
+| `--count-static` | Also count css, js, images and fonts (not counted by default). |
+| `--replace` | Change the rule with this name. |
+
+## Try first, then block
+
+```sh
+docker exec openwaf-backend openwaf rate add --name "Search" --path /search --limit 60 --action count
+docker exec openwaf-backend openwaf logs --action counted --hours 24
+docker exec openwaf-backend openwaf rate add --name "Search" --path /search --limit 60 --replace   # now block
+```
+
+## List and remove
+
+```sh
+docker exec openwaf-backend openwaf rate list
+docker exec openwaf-backend openwaf rate del "Search"     # by name (or by number from `rate list`)
+```
+
+## Good to know
+
+- Rate limits also apply in monitor mode. They do not apply to sites switched `off`, allow-listed IPs or URLs.
+- One log event per IP, rule and episode: repeats are not logged.
+- At most **40** rules (what the engine can store per client IP).
+- Counters live in the engine's memory and start from zero when the engine restarts.
+- Requests of one IP that arrive at the same moment read the same counter. A burst of parallel requests can pass
+  before it is counted (the next request is refused). This is a ModSecurity limit.
+- The counted IP is the real visitor address. Check it once:
+  [Verify it works](../getting-started/verify.md#5-the-real-visitor-address).
+
+All fields: [`rate_limits`](../reference/configuration.md#rate_limits-list-at-most-40).

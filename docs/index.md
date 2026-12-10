@@ -1,0 +1,82 @@
+---
+hide:
+  - navigation
+---
+
+# OpenWAF for Traefik
+
+**A free, open-source web application firewall (WAF) for [Traefik](https://traefik.io) v3.**
+Add one middleware to Traefik and every site behind it is checked for attacks before the request reaches your app.
+It uses the official [OWASP ModSecurity Core Rule Set](https://coreruleset.org) image, unchanged.
+
+Works with plain Docker / Compose, Docker Swarm, [Dokploy](https://dokploy.com) and other Traefik-based platforms.
+Sister project: [OpenWAF for aaPanel](https://github.com/zeeemughal/openwaf-aapanel) (same engine and rules).
+
+!!! warning "Status: early development"
+    OpenWAF for Traefik is **not ready for production yet**. Try it on a test server first.
+    The [roadmap](roadmap.md) lists what is left before we recommend it for production.
+
+[Get started in 10 minutes](getting-started/index.md){ .md-button .md-button--primary }
+[See the guides](guides/index.md){ .md-button }
+
+## How it works
+
+```mermaid
+flowchart LR
+    V([Visitor]) --> T[Traefik]
+    T -- "1. copy of the request" --> P[OpenWAF plugin]
+    P -- "2. ask" --> E["OpenWAF engine<br/>(OWASP CRS)"]
+    E -- "3. allowed / blocked" --> P
+    P -- "4a. allowed" --> A[Your app]
+    P -. "4b. blocked: 403" .-> V
+```
+
+1. A visitor sends a request. Traefik receives it.
+2. The **OpenWAF plugin** (a Traefik middleware) sends the request - method, URL, headers, body - to the **engine**.
+3. The engine runs the OWASP Core Rule Set and your own rules, and answers "allowed" or "blocked".
+4. Allowed requests go on to your app. Blocked requests get `403 Forbidden` and never reach your app.
+
+Every request is checked, including WebSocket handshakes. If the engine is down, sites answer `502` (safe default)
+or stay online unprotected - [your choice](getting-started/turn-off.md).
+
+## What it protects against
+
+| Threat | How |
+|---|---|
+| SQL injection, cross-site scripting (XSS), path traversal, remote code execution, PHP / Java attacks | OWASP Core Rule Set, in URLs, forms and JSON bodies |
+| Vulnerability scanners and bots | CRS scanner rules; requests to the bare IP address are refused |
+| Brute force on login pages, API abuse | [Rate limits](guides/rate-limits.md) per client IP (`429` + `Retry-After`) |
+| Unwanted visitors | [IP block / allow lists](guides/ip-lists.md), [countries, Tor, VPN and datacenter networks](guides/countries-networks.md) |
+| Admin pages open to the world | [Access rules](guides/ip-lists.md#only-some-ips-may-open-a-path): only your office may open `/admin/` |
+
+## What you get
+
+| Part | What it does | Needed? |
+|---|---|---|
+| **Plugin** | A small Traefik middleware (Go, standard library only). Sends each request to the engine. | Yes |
+| **Engine** | The official `owasp/modsecurity-crs` image (ModSecurity 2.9 + CRS 4), plus a tiny helper that reloads rules safely. | Yes |
+| **Backend** | One container with a command line (`openwaf`), logs, IP and country lists, rate limits, an MCP server for AI assistants and a REST API. | Recommended |
+| **Web UI** | A separate container: charts, logs with explanations, one-click exclusions. | Optional |
+
+## Screenshots
+
+<div class="grid" markdown>
+
+![Overview: status, events over time and top attackers](img/ui/overview.png)
+
+![Logs: every blocked request with the rule that matched](img/ui/logs.png)
+
+![Explain: why a request was blocked and the narrowest exclusion](img/ui/explain.png)
+
+![Rate limits per client IP](img/ui/rate-limits.png)
+
+</div>
+
+More in the [web UI guide](guides/web-ui.md).
+
+## Next steps
+
+- New here? Start with [Getting started](getting-started/index.md).
+- Coming from the aaPanel plugin? Read the [comparison](comparison.md).
+- Want to know how it is built? See [Architecture](architecture/design.md) and the [security model](architecture/security-model.md).
+- Found a security problem? Please [report it privately](architecture/security-model.md#reporting-a-vulnerability).

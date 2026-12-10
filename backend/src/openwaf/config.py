@@ -4,7 +4,7 @@
 `load()` / `loads()` / `parse()` return a validated `Config` (pydantic); the generator, the collector and the service
 work on that model. Everything that ends up in ModSecurity configuration is validated here (hosts, paths, regexes,
 IPs, rule ids, targets, custom rules); the generator additionally escapes values. Every option is documented in
-docs/configuration.md.
+docs/reference/configuration.md.
 """
 
 from __future__ import annotations

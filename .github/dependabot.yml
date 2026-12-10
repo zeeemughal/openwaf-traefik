@@ -6,6 +6,11 @@ updates:
     schedule: {interval: weekly}
     groups:
       python: {patterns: ["*"]}
+  - package-ecosystem: pip          # the documentation toolchain (docs/requirements.txt, hashed)
+    directory: /docs
+    schedule: {interval: weekly}
+    groups:
+      docs: {patterns: ["*"]}
   - package-ecosystem: gomod
     directory: /plugin
     schedule: {interval: weekly}

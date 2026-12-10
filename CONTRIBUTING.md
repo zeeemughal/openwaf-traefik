@@ -23,7 +23,7 @@ make all          # lint + test + e2e + e2e-ui
 - **Web UI** (`ui/`, Svelte 5 + TypeScript): `npm ci`, then `npm run lint` (eslint + prettier), `npm run check`
   (svelte-check), `npm test` (vitest). All API calls go through `src/lib/api/client.ts`; changes go through
   `ChangeDialog` (dry-run preview, then confirm). Never render data as HTML (`{@html}` / `innerHTML` fail the lint).
-  Dependencies are exact versions; add one only when it clearly pays for itself. See docs/ui.md.
+  Dependencies are exact versions; add one only when it clearly pays for itself. See docs/architecture/development.md.
 
 ## Rules for changes
 - **Every change comes with a test** (unit test, and an e2e check for anything that changes what the engine
@@ -36,8 +36,10 @@ make all          # lint + test + e2e + e2e-ui
   Custom rules of users: 1-99999 or 1000000-3999999.
 - Only documentation IP addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) and
   `example.com` / `.localhost` hosts in tests and docs; no secrets, no real server addresses.
-- Docs: options and environment variables go into `docs/configuration.md` (a test checks this), CLI commands into
-  the README (a test checks this too), user-visible changes into `CHANGELOG.md`.
+- Docs (the website, `docs/` + `mkdocs.yml`): `openwaf.yml` options into `docs/reference/configuration.md`, plugin
+  options into `docs/reference/plugin-options.md`, environment variables into `docs/reference/environment.md`, CLI
+  commands into `docs/reference/cli.md` (tests check all four), user-visible changes into `CHANGELOG.md`.
+  `mkdocs build --strict` must pass (CI; see `docs/architecture/development.md`).
 
 ## Commits and pull requests
 - Small, logical commits; subject line in the imperative, prefixed with the area when useful
