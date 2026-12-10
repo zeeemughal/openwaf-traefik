@@ -46,10 +46,16 @@ docker exec openwaf-backend openwaf test
 
 ## Version-specific notes
 
-- **Engine key (per-app label settings).** Label settings now need the engine key: run
+- **Engine key (per-app label settings).** Label settings that relax protection now need the engine key: run
   `docker exec openwaf-backend openwaf labels key` and add `engineKey: <key>` to the inspecting middleware.
-  Without it, label settings are ignored (fail safe). See [Per-app settings](../guides/per-app-labels.md).
-- **Rate limits:** at most 40 rules (was 50). Counters were renamed, so they start from zero once.
+  Without it, they are ignored (fail safe); `mode=block` and a higher paranoia level still apply. See
+  [Per-app settings](../guides/per-app-labels.md).
+- **Rate limits:** at most 30 rules (was 50), at most 10 enabled per counter record (a validation error names
+  them). Counters were renamed, so they start from zero once.
+- **List updates** that change a list a lot are refused until you accept them with
+  `openwaf lists update --accept-large-change NAME`.
+- The [changelog](../changelog.md) tells existing installs to copy the new `engine/rules/openwaf-before.conf`. With
+  the backend, `openwaf apply` (above) writes that file itself, so there is nothing to copy.
 - The engine's rate-limit counters always start from zero when the engine container restarts.
 
 ## Roll back

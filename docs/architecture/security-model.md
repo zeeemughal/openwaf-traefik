@@ -39,7 +39,7 @@ flowchart LR
 | Boundary | Protection |
 |---|---|
 | Client → plugin | Every request is inspected, WebSocket handshakes too; no header skips inspection. `X-OpenWAF-*` headers from clients are removed. Hop-by-hop headers are not forwarded. Bodies over `maxBodyBytes` get 413. |
-| Plugin → engine | Engine unreachable: `502` by default (`failOpen: false`). Per-app settings are applied only with the **engine key** (`X-OpenWAF-Key`, checked as a SHA-1 in the rules; masked in the audit log). |
+| Plugin → engine | Engine unreachable: `502` by default (`failOpen: false`). Per-app settings that relax protection apply only with the **engine key** (`X-OpenWAF-Key`, checked as a SHA-1 in the rules; masked in the audit log). |
 | Backend → engine | Shared files only, no Docker socket. Rules are tested with `httpd -t` before a graceful reload; an invalid set is rolled back. Custom rules are an allowlist of plain directives (no `exec:`, no file operators, no OpenWAF / CRS id ranges). |
 | Admin → backend | CLI through `docker exec` (no port). REST API and MCP over HTTP are **off** unless enabled, need a bearer token (compared in constant time), and listen on `127.0.0.1` unless configured. |
 | UI → backend | The API listens only on the UI network (`OPENWAF_LISTEN_HOST=openwaf-api`); containers on the Traefik network cannot connect. |
@@ -51,7 +51,7 @@ flowchart LR
 - **Default mode `block`.** Installing the backend never silently weakens protection.
 - **Monitor mode** relaxes only the OWASP rules; your IP lists, access rules, country and network blocks and rate
   limits still enforce.
-- **Per-app labels may only tighten protection** by default (`stricter_only: true`), and need the engine key.
+- **Per-app labels may only tighten protection** by default (`stricter_only: true`); relaxing ones need the engine key.
 - **Official images, pinned by digest.** The engine is the unchanged `owasp/modsecurity-crs` image; OpenWAF adds only
   environment variables and mounted files.
 - **Audit trail** of every change from every interface (CLI, MCP, REST, UI), including failed changes and rollbacks.
@@ -72,8 +72,11 @@ The engine must not take per-app settings (`X-OpenWAF-Mode: off`, ...) from whoe
 
 - The backend creates a random 256-bit key (`openwaf labels key`, file `$OPENWAF_DATA/engine-key`, mode 0600).
 - The inspecting middleware sends it (`engineKey` → `X-OpenWAF-Key`).
-- Every label rule is chained on the key's SHA-1. The rule files never contain the key itself.
-- No key file: no label rules at all (fail safe).
+- Every label rule that relaxes protection is chained on the key's SHA-1. The rule files never contain the key itself.
+- Without the right key, relaxing settings (`mode: monitor|off`, exclusions, a lower paranoia level, `failOpen` /
+  `skipStaticFiles` from settings instances) are ignored (fail safe). Tightening ones (`mode: block`, a higher
+  paranoia level) apply without a key: whoever sends them only tightens their own request.
+- `openwaf labels key --new` stores the new key only after the rules with it were applied.
 - The engine masks the header in its audit log; the collector never stores it; no REST / MCP answer or audit entry
   contains it. Only `openwaf labels key` on the CLI prints it.
 - **Not covered:** whoever can read Traefik's dynamic configuration or API can read the key, and gets exactly what

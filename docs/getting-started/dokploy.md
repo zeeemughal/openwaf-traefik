@@ -137,7 +137,7 @@ shows the settings as ignored.
 
 Tune single apps in `openwaf.yml` instead: `openwaf site set <host> --mode monitor`, exclusions, rate limits.
 Label settings work only when an app's router has a settings-only instance in front of an inspecting one, its
-entrypoint has no OpenWAF middleware, and the inspecting middleware has the engine key. See
+entrypoint has no OpenWAF middleware, and (for relaxing settings) the inspecting middleware has the engine key. See
 [Per-app settings](../guides/per-app-labels.md).
 
 ## Recovery: all sites 404

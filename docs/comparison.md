@@ -24,11 +24,11 @@ where they run and how you install them.
 | Logs with matched rule and field, one-click exclusion | Yes | Yes (`openwaf explain`, web UI) |
 | IP allow / block lists, access rules, URL allowlist | Yes | Yes (access rules and URL allowlist: `openwaf.yml` only) |
 | Countries per site, Tor / VPN / datacenter, daily list updates | Yes | Yes (`openwaf.yml` only; read-only in the UI) |
-| Rate limits (AWS WAF style, presets) | Yes | Yes (at most 40 rules) |
+| Rate limits (AWS WAF style, presets) | Yes | Yes (at most 30 rules) |
 | Custom ModSecurity rules | Yes | Yes (allowlisted directives) |
 | CRS category on / off switches | Yes | No (use exclusions with `tag:...`) |
 | Response inspection (data leakage) | Yes | No - the engine never sees your app's response |
-| Per-app settings from Docker labels | - | Yes (needs the engine key) |
+| Per-app settings from Docker labels | - | Yes (relaxing settings need the engine key) |
 | AI assistants (MCP), REST API | - | Yes |
 | Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | Not yet: a re-created Traefik needs the plugin copied back (Dokploy, until the catalog plugin) |
 

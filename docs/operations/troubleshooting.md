@@ -16,6 +16,7 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | Sites went 404 after a Dokploy change | Dokploy re-created Traefik | [Dokploy](#dokploy-re-created-traefik) |
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
 | Large uploads get 413 | Body over `maxBodyBytes` | [413](#large-uploads-get-413) |
+| `openwaf status` reports a refused list update | A downloaded list changed a lot | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
 | `openwaf test` fails | Monitor mode, or the wrong target | [Canary](#openwaf-test-fails) |
 
 ## Every site answers 404
@@ -49,7 +50,8 @@ docker compose logs --tail 50 openwaf-engine
 - **Engine on another network:** Traefik and `openwaf-engine` must share a network (`TRAEFIK_NETWORK` in `.env`).
   Re-run `./detect-network.sh <network>` and `docker compose up -d`.
 - **Engine does not start:** usually missing rule files or permissions. `ls -l data/rules` must show the three
-  `openwaf-*.conf` files owned by `999`. Fix: `cp ../engine/rules/*.conf data/rules/ && sudo chown -R 999:999 data`.
+  `openwaf-*.conf` files owned by `999`. Fix: `sudo cp -n ../engine/rules/*.conf data/rules/ && sudo chown -R 999:999 data`
+  (`-n` keeps the files the backend generated), then `docker compose up -d` and `docker exec openwaf-backend openwaf apply`.
 - **Slow engine:** the plugin waits `timeoutMillis` (2 s) and then answers `502`.
 
 To keep sites online while you fix it: set `failOpen: true` ([how](../getting-started/turn-off.md#engine-down-502-or-unprotected)).
@@ -105,7 +107,7 @@ middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit 
 | `run openwaf lists update` | Country or network rules need their lists: `openwaf lists update`. |
 | `the target ... never matched` (on `exclusion add`) | The field name is probably wrong. Copy it from `openwaf explain`. |
 | `Permission denied` in the backend log | `sudo chown -R 999:999 openwaf-traefik/deploy/data` |
-| `no engine key - per-app settings are ignored` | Only matters if you use Docker label settings: [engine key](../guides/per-app-labels.md#1-create-the-engine-key). |
+| `no engine key - per-app settings are ignored` | Only matters if you use Docker label settings that relax protection: [engine key](../guides/per-app-labels.md#1-create-the-engine-key). |
 | Label settings shown as `ignored` in `openwaf sites` | OpenWAF is on the entrypoint, or `engineKey` is missing / wrong: [Per-app settings](../guides/per-app-labels.md). |
 | Web UI: every call 401 | Wrong token, or the token was rotated: sign in again. Behind basic auth? Use a cookie-based login ([Web UI](../guides/web-ui.md#remote-access)). |
 | Exit code 1 and an Apache message after a change | The engine refused the new rules. Nothing changed: the previous rules and `openwaf.yml` are back. Usually a custom rule; check it with `openwaf validate`. |

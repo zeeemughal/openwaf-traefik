@@ -48,7 +48,15 @@ Nothing is published on the host. Traefik reaches the engine as `openwaf-engine:
 
 ## 4. Add OpenWAF to Traefik
 
-Add the marked lines to your Traefik service and keep everything else:
+First give Traefik its own copy of the middleware file (you will edit it later, e.g. for `failOpen`; a copy keeps
+`git pull` in the repository clean):
+
+```sh
+sudo mkdir -p /opt/traefik/dynamic
+sudo cp /opt/openwaf-traefik/deploy/dynamic/openwaf.yml /opt/traefik/dynamic/openwaf.yml
+```
+
+Then add the marked lines to your Traefik service and keep everything else:
 
 ```yaml title="/opt/traefik/docker-compose.yml" hl_lines="7 9 10 13 14 18 19 20 21 22 23"
 services:
@@ -68,7 +76,7 @@ services:
     ports: ["80:80"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - /opt/openwaf-traefik/deploy/dynamic:/dynamic:ro
+      - /opt/traefik/dynamic:/dynamic:ro
       - /opt/openwaf-traefik/plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin:ro
     networks: [traefik]
 networks:
@@ -80,7 +88,7 @@ What each part does:
 
 | Line | Why |
 |---|---|
-| `--providers.file.directory=/dynamic` + the `deploy/dynamic` volume | Loads the middleware `openwaf` from [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy that file into it instead. |
+| `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
 | `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. |
 | `--entrypoints.web.http.middlewares=openwaf@file` | Turns the WAF on for **every** router on `web`. |
 

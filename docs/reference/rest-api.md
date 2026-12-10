@@ -1,7 +1,7 @@
 # REST endpoints
 
 Only with `OPENWAF_API=on`. Every call except `GET /healthz` needs `Authorization: Bearer <token>`. Bodies are JSON;
-unknown fields and unknown query parameters are refused with `400`. How to enable and call it:
+unknown query parameters are refused with `400`, invalid or unknown body fields with `422`. How to enable and call it:
 [REST API guide](../guides/rest-api.md).
 
 ## Read
@@ -35,11 +35,11 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/exclusions` | `{"rules": "942100", "site": "", "path": "", "match": "prefix", "target": "", "comment": ""}` |
 | `DELETE /api/exclusions/{n}` | optional: the exclusion you expect at position `n`, e.g. `{"rules": ["942100"]}` |
 | `PUT /api/custom-rules` | `{"rules": "SecRule ..."}` |
-| `POST /api/rate-limits` | a [rate limit](configuration.md#rate_limits-list-at-most-40) plus `"replace": true/false` |
+| `POST /api/rate-limits` | a [rate limit](configuration.md#rate_limits-list-at-most-30) plus `"replace": true/false` |
 | `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
 | `DELETE /api/rate-limits/{name}` | - |
 | `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
-| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false}` |
+| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused) |
 
 ## Dry run and preview binding
 
@@ -54,7 +54,8 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 
 | Code | Meaning |
 |---|---|
-| `400` | Invalid input, unknown field or query parameter |
+| `400` | Invalid input or unknown query parameter |
+| `422` | Invalid request body or parameter type (unknown or missing fields) |
 | `401` | Missing or wrong token |
 | `404` | No such event (explain) |
 | `409` | Rejected: stale preview, invalid `openwaf.yml`, or the engine refused the new rules (they were rolled back) |

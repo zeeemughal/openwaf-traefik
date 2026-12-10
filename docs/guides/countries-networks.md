@@ -66,10 +66,12 @@ anon:
 Before a new list is used, OpenWAF checks it:
 
 - Entries in private or special-purpose address space are dropped.
-- Very wide ranges are dropped (wider than `/8` for IPv4 and `/16` for IPv6; `/6` and `/12` for the country database).
-- An update that changes more than half of a list in use is refused, and the old list stays (country database:
-  fewer than half or more than double the ranges). If the change is expected, accept it with
-  `openwaf lists update --force` (or `--force` with one list name, e.g. `openwaf lists update geo --force`).
+- Very wide ranges are dropped (wider than `/8` for IPv4 and `/16` for IPv6, also after merging).
+- An update that changes a list in use too much is refused, and the old list stays: more than half of its entries
+  added or removed, more than half of its addresses removed, or more than a `/8` (IPv4) / `/32` (IPv6) of addresses
+  added. `openwaf status` and the web UI show the refusal.
+- If the change is expected, check it, then apply it with `openwaf lists update --accept-large-change vpn` (one or
+  more list names; in the UI: **Accept new list…**). `--force` only downloads again.
 
 ## Sources and licenses
 

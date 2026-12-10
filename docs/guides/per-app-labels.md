@@ -4,7 +4,7 @@ You can put WAF settings next to an app's Traefik routing labels: its mode, para
 The admin decides in `openwaf.yml` what apps may change.
 
 !!! info "The simple way: `openwaf.yml`"
-    Per-app labels need a special middleware order and the engine key. If OpenWAF is on your **entrypoints** (as in
+    Per-app labels need a special middleware order (and the engine key for anything that relaxes protection). If OpenWAF is on your **entrypoints** (as in
     both quick starts), labels are **ignored**. Tune single apps with `openwaf site set <host> ...`, exclusions and
     rate limits instead. That always works.
 
@@ -20,14 +20,17 @@ A request is inspected **once**. Traefik runs entrypoint middlewares before an a
 
 ## 1. Create the engine key
 
-The engine applies label settings only on requests that carry the **engine key**. Without it, anyone who could reach
-the engine (or an older plugin that forwards client headers) could send `X-OpenWAF-Mode: off`.
+Label settings that **relax** protection (`mode=monitor|off`, exclusions, a lower paranoia level, `failOpen` /
+`skipStaticFiles` from a settings instance) apply only on requests that carry the **engine key**. Without it, anyone
+who could reach the engine (or an older plugin that forwards client headers) could send `X-OpenWAF-Mode: off`.
+Settings that only **tighten** protection (`mode=block`, a higher paranoia level) apply without a key.
 
 ```sh
 docker exec openwaf-backend openwaf labels key        # creates the key the first time and prints it
 ```
 
-Add it to the **inspecting** middleware in Traefik's dynamic configuration (`deploy/dynamic/openwaf.yml`):
+Add it to the **inspecting** middleware in Traefik's dynamic configuration (your copy of `openwaf.yml` in Traefik's
+dynamic directory):
 
 ```yaml hl_lines="7"
 http:
@@ -41,7 +44,9 @@ http:
 
 !!! warning "Keep the key private"
     It is in Traefik's dynamic configuration (file, API, dashboard): protect those like any other Traefik secret.
-    `openwaf labels key --new` replaces it - update `engineKey` right after; until then labels are ignored.
+    `openwaf labels key --new` replaces it (stored only after the new rules were applied) - update `engineKey` right
+    after; until then relaxing label settings are ignored. `openwaf status` and the UI warn about apps whose settings
+    are ignored for a missing or wrong key.
     The key needs this repository's plugin (or a catalog release with `engineKey`, after v0.1.0).
 
 ## 2. Add the labels to your app

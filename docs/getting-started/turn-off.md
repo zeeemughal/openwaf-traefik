@@ -28,7 +28,8 @@ The plugin asks the engine about every request. If the engine is stopped or does
 - `failOpen: false` (default): requests get `502 Bad Gateway`. Safe, but your sites are down.
 - `failOpen: true`: requests reach your app **without inspection**. Traefik logs "WAF unreachable (fail open)".
 
-Change it in the middleware file (`deploy/dynamic/openwaf.yml`, or the copy in Traefik's dynamic directory).
+Change it in the middleware file in Traefik's dynamic directory (`/opt/traefik/dynamic/openwaf.yml` in the plain
+Traefik quick start, `/etc/dokploy/traefik/dynamic/openwaf.yml` on Dokploy).
 Traefik picks the change up without a restart:
 
 ```yaml hl_lines="8"

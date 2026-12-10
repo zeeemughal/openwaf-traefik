@@ -55,7 +55,7 @@ openwaf rate del <name|n>            # by name; a number is a position from `rat
 
 ```
 openwaf labels show                  # what per-app settings from Traefik / Docker labels may do
-openwaf labels key [--new]           # the engine key for the plugin's engineKey (per-app settings need it)
+openwaf labels key [--new]           # the engine key for the plugin's engineKey (relaxing per-app settings need it)
 openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
 ```
 
@@ -79,7 +79,9 @@ openwaf collect                      # read new audit log entries into the datab
 ## Lists
 
 ```
-openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
+openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
+                                     # --force: download again; --accept-large-change NAME: apply a list the
+                                     # safety check refused (check it first)
 openwaf lists status                 # state, sources and credits of the downloaded lists
 ```
 

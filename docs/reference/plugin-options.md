@@ -15,7 +15,7 @@ the dynamic configuration without a restart.
 | `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
 | `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
 | `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
-| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine. |
+| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding. |
 | `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
 | `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
