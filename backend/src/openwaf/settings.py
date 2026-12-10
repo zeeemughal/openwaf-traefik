@@ -27,6 +27,11 @@ def _env_list(name: str) -> list[str]:
     return [x.strip() for x in _env(name).split(",") if x.strip()]
 
 
+def _env_words(name: str) -> list[str]:
+    """Space- or comma-separated values (like the engine's REMOTEIP_INT_PROXY)."""
+    return _env(name).replace(",", " ").split()
+
+
 @dataclass
 class Settings:
     config_file: str = DEFAULT_DATA + "/openwaf.yml"
@@ -40,6 +45,7 @@ class Settings:
     traefik_api_auth: str = ""  # optional Authorization header value
     test_url: str = ""  # canary target, e.g. http://traefik
     test_host: str = ""  # Host header for the canary
+    trusted_proxies: list[str] = field(default_factory=list)  # the engine's REMOTEIP_INT_PROXY (status check only)
     # optional network interfaces (off by default: a CLI-only install opens no ports)
     api_enabled: bool = False
     mcp_http_enabled: bool = False
@@ -67,6 +73,7 @@ class Settings:
             traefik_api_auth=_env("OPENWAF_TRAEFIK_API_AUTH"),
             test_url=_env("OPENWAF_TEST_URL"),
             test_host=_env("OPENWAF_TEST_HOST"),
+            trusted_proxies=_env_words("OPENWAF_REMOTEIP_INT_PROXY"),
             api_enabled=env_bool("OPENWAF_API"),
             mcp_http_enabled=env_bool("OPENWAF_MCP_HTTP"),
             listen_host=listen_host,

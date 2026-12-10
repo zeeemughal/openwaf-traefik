@@ -537,6 +537,21 @@ def query(
     return [_row(r) for r in rows]
 
 
+CANARY_UA = "openwaf-canary"  # `openwaf test` requests (sent from inside the Docker network)
+
+
+def recent_client_ips(db_path: str, since: int, limit: int) -> list[str]:
+    """Client addresses of the most recent events (all labels), without the canary's own requests."""
+    if not os.path.exists(db_path):
+        return []
+    with db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT ip FROM events WHERE ts>=? AND ua!=? ORDER BY ts DESC, id DESC LIMIT ?",
+            (int(since), CANARY_UA, int(limit)),
+        ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
 def detail(db_path: str, unique_id: str = "", event_id: int | None = None) -> EventDetail | None:
     """One event with the request, parsed rule messages and candidate exclusion targets."""
     with db(db_path) as conn:

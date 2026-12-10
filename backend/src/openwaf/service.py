@@ -14,6 +14,7 @@ import http.client
 import ipaddress
 import logging
 import os
+import sqlite3
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -21,7 +22,7 @@ from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, collector, config, discovery, generator, lists, sites
+from . import audit, collector, config, discovery, generator, lists, remoteip, sites
 from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_AUDIT_ENTRIES, MAX_LOG_LIMIT
 from .config import Config, ConfigError
 from .lint import lint
@@ -75,6 +76,7 @@ class StatusResult(TypedDict, total=False):
     sites: dict[str, str]
     counts: dict[str, Any]
     rules_in_sync: bool
+    warnings: list[str]
 
 
 class ValidateResult(TypedDict):
@@ -224,6 +226,7 @@ class Service:
                 self.settings.audit_log, self.settings.db_file, self.settings.state_dir
             ).status(),
             "lists": self.lists.summary(),
+            "warnings": self._warnings(),
         }
         try:
             cfg = self.load()
@@ -253,6 +256,18 @@ class Service:
             log.info("rules_in_sync unknown: %s", error)
             out["rules_in_sync"] = False
         return out
+
+    def _warnings(self) -> list[str]:
+        """Problems worth a look that do not make the status fail."""
+        try:
+            ips = collector.recent_client_ips(
+                self.settings.db_file, int(time.time()) - remoteip.SAMPLE_HOURS * 3600, remoteip.SAMPLE
+            )
+        except (OSError, sqlite3.Error) as error:
+            log.info("client address check skipped: %s", error)
+            return []
+        warning = remoteip.client_ip_warning(ips, self.settings.trusted_proxies)
+        return [warning] if warning else []
 
     def validate(self, text: str | None = None) -> ValidateResult:
         """Validate openwaf.yml (or the given YAML text) and the rules generated from it. Raises OpError."""

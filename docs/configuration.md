@@ -125,6 +125,7 @@ Needs the lists: `openwaf lists update`.
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |
 | `OPENWAF_TEST_URL` / `OPENWAF_TEST_HOST` | – | Target and Host header of the canary (`openwaf test`). |
+| `OPENWAF_REMOTEIP_INT_PROXY` | – | The engine's `REMOTEIP_INT_PROXY` (space or comma separated), only for `openwaf status`: it warns when all recent events come from inside this range or from one internal address - the engine then logs Traefik instead of the visitors. `deploy/docker-compose.yml` passes the same value to both. |
 | `OPENWAF_API` | off | `on` enables the REST API. |
 | `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). |
 | `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both (REST: at least 16 characters). |
@@ -134,3 +135,12 @@ Needs the lists: `openwaf lists update`.
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+
+### Engine (`openwaf-engine` container)
+
+The engine is the official image, configured with its own variables (see `deploy/docker-compose.yml`). One of them
+must match your setup:
+
+| Variable | Default in `deploy/docker-compose.yml` | Meaning |
+|---|---|---|
+| `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Network range(s) of Traefik, space separated. The engine takes the visitor's address from `X-Real-Ip` only for requests from these addresses. `deploy/detect-network.sh` writes the right value to `deploy/.env` (e.g. `10.0.1.0/24` on Dokploy). |

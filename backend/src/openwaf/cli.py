@@ -54,7 +54,8 @@ def render_status(status: dict[str, Any]) -> str:
     engine = status["engine"]
     lines = [f"engine:     {engine.get('result')} ({str(engine.get('message', ''))[:120]})"]
     if status.get("config_error"):
-        return "\n".join([*lines, "config:     INVALID", status["config_error"]])
+        warnings = [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
+        return "\n".join([*lines, "config:     INVALID", status["config_error"], *warnings])
     lines.append(
         f"config:     {status['config_file']}  mode={status['mode']} paranoia={status['paranoia']} "
         f"threshold={status['inbound_threshold']}"
@@ -71,6 +72,7 @@ def render_status(status: dict[str, Any]) -> str:
     )
     collected = status["collector"]
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
+    lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 
 
