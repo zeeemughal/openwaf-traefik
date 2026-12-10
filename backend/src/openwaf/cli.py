@@ -83,7 +83,11 @@ def render_status(status: dict[str, Any]) -> str:
 
 
 def _when(timestamp: Any) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(timestamp))) if timestamp else "never"
+    try:
+        stamp = int(float(timestamp or 0))
+    except (TypeError, ValueError):  # a damaged state file
+        return "unknown"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)) if stamp else "never"
 
 
 def render_lists_auto(auto: dict[str, Any]) -> str:
@@ -91,9 +95,9 @@ def render_lists_auto(auto: dict[str, Any]) -> str:
         return "automatic updates off (OPENWAF_LISTS_UPDATE_INTERVAL=0)"
     text = f"automatic updates every {auto['interval'] / 3600:g} h, last {_when(auto.get('last_run'))}"
     if auto.get("last_run"):
-        text += " ok" if auto.get("ok") else f" ERROR: {auto.get('error', '')[:160]}"
-        if auto.get("changed"):
-            text += f" (changed: {', '.join(auto['changed'])})"
+        text += " ok" if auto.get("ok") else f" ERROR: {str(auto.get('error', ''))[:160]}"
+        if auto.get("changed") and isinstance(auto["changed"], list):
+            text += f" (changed: {', '.join(map(str, auto['changed']))})"
     if auto.get("next_run"):
         text += f", next {_when(auto['next_run'])}"
     return text

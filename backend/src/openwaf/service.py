@@ -804,7 +804,8 @@ class Service:
 
     def lists_update(self, names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
-        OpError if any list failed or the re-apply failed (lists in use are kept)."""
+        OpError if any list failed or the re-apply failed (lists in use are kept). `force` downloads even unchanged
+        lists and accepts a list that changes more than half of the one in use (lists.MAX_CHANGE)."""
         cfg = self.load()
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
         downloaded = self.lists.update(selected, cfg.countries.database, force)
@@ -812,7 +813,10 @@ class Service:
         if any(r.get("updated") for r in downloaded.values()) and lists.needed(cfg):
             try:
                 with self._locked():
-                    outcome = self._apply_files(self.generate(cfg))
+                    # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
+                    # in the meantime (CLI, MCP, REST API) is not replaced by the rules of the config read before
+                    current = self.load()
+                    outcome = self._apply_files(self.generate(current))
                 result["apply"] = outcome.as_dict()
                 result["ok"] = result["ok"] and outcome.ok
             except (ConfigError, generator.GenerateError, OSError) as error:

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Automatic list updates in `openwaf serve` (downloads mocked: tests never touch the network)."""
 
+import os
 import time
 
 import pytest
@@ -9,7 +10,8 @@ from openwaf import autoupdate, lists, server
 from openwaf.service import Service
 
 TOR = "\n".join(f"192.0.2.{i}" for i in range(1, 200)).encode()
-TOR_NEW = "\n".join(f"198.51.100.{i}" for i in range(1, 200)).encode()
+# a normal day's change: 50 new addresses (a list that changes by more than half is refused, see test_lists.py)
+TOR_NEW = TOR + b"\n" + "\n".join(f"198.51.100.{i}" for i in range(1, 51)).encode()
 
 
 class Clock:
@@ -70,7 +72,7 @@ def test_schedule_only_lists_in_use_and_reapply_on_change(tor_config, watcher, d
     state = updater.tick()
     assert state["changed"] == ["tor"] and state["applied"]
     with open(lists.Lists(tor_config.data_dir).path("tor")) as f:
-        assert f.read().startswith("198.51.100.1")
+        assert "198.51.100.1\n" in f.read()
 
 
 def test_failure_keeps_the_old_list_and_is_reported(tor_config, watcher, downloads):
@@ -134,3 +136,80 @@ def test_serve_starts_the_updater_thread(basic_config, monkeypatch):
     stop.set()
     thread.join(2)
     assert not thread.is_alive() and len(ticks) >= 2
+
+
+# review PR #10, finding 16: a damaged state file or a tiny interval must not break the updater
+@pytest.mark.parametrize("content", ["[1, 2]", '"text"', "null", '{"last_run": "yesterday"}', '{"last_run": [1]}'])
+def test_damaged_state_file(basic_config, downloads, content):
+    import os
+
+    os.makedirs(basic_config.state_dir, exist_ok=True)
+    with open(autoupdate.state_path(basic_config.state_dir), "w") as f:
+        f.write(content)
+    clock = Clock()
+    updater = auto(basic_config, clock, jitter=0)  # the constructor reads the state
+    assert updater.next_run == clock.now  # treated as "never ran"
+    assert isinstance(autoupdate.read_state(basic_config.state_dir), dict)
+    status = Service(basic_config).status()["lists_auto"]  # `openwaf status` reads it too
+    assert status["enabled"] and status["interval"] == 86400
+
+
+def test_status_renders_a_damaged_state(basic_config):
+    from openwaf import cli
+
+    text = cli.render_lists_auto({"enabled": True, "interval": 86400, "last_run": "x", "ok": False, "error": 5,
+                                  "changed": "tor", "next_run": "?"})  # fmt: skip
+    assert "last unknown ERROR: 5" in text and "next unknown" in text
+
+
+def test_interval_has_a_lower_bound(basic_config):
+    clock = Clock()
+    assert auto(basic_config, clock, interval=1).interval == autoupdate.MIN_INTERVAL
+    assert auto(basic_config, clock, interval=0).interval == 0  # off stays off
+    assert autoupdate.status(basic_config.state_dir, 60, 0)["interval"] == autoupdate.MIN_INTERVAL
+
+
+def test_lists_loop_survives_a_failing_constructor(basic_config, monkeypatch):
+    calls = []
+
+    class Flaky:
+        def __init__(self, *args, **kwargs):
+            calls.append("init")
+            if len(calls) == 1:
+                raise ValueError("damaged state")
+
+        def tick(self):
+            calls.append("tick")
+
+    monkeypatch.setattr(server, "ListsAuto", Flaky)
+    monkeypatch.setattr(server, "LISTS_CHECK_EVERY", 0.01)
+    stop = server.threading.Event()
+    thread = server.threading.Thread(target=server._lists_loop, args=(basic_config, stop))
+    thread.start()
+    deadline = time.time() + 5
+    while "tick" not in calls and time.time() < deadline:
+        time.sleep(0.01)
+    stop.set()
+    thread.join(2)
+    assert calls[:3] == ["init", "init", "tick"]
+
+
+# review PR #10, finding 2: the downloads run without the lock - a change committed meanwhile must not be replaced by
+# the rules of the config read before the downloads
+@pytest.mark.usefixtures("watcher", "downloads")
+def test_lists_update_applies_the_config_as_it_is_after_the_downloads(tor_config, monkeypatch):
+    from openwaf import config
+
+    real = lists.http_get
+
+    def slow_download(url, method="GET", timeout=0):
+        cfg = config.load(tor_config.config_file)  # an admin blocks an attacker while the lists download
+        cfg.ip_block = [*cfg.ip_block, "203.0.113.66"]
+        config.save(cfg, tor_config.config_file)
+        return real(url, method, timeout)
+
+    monkeypatch.setattr(lists, "http_get", slow_download)
+    result = Service(tor_config).lists_update(["tor"])
+    assert result["ok"] and result["apply"]["result"] == "reloaded"
+    with open(os.path.join(tor_config.rules_dir, "openwaf-lists", "ip_block.txt")) as f:
+        assert "203.0.113.66" in f.read()

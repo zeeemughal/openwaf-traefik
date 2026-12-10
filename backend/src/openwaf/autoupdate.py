@@ -24,6 +24,12 @@ log = logging.getLogger(__name__)
 
 STATE_FILE = "lists-auto.json"
 FIRST_RUN_MAX_DELAY = 300.0  # never updated: the first round within 5 minutes of the start (plus no jitter)
+MIN_INTERVAL = 3600.0  # a smaller OPENWAF_LISTS_UPDATE_INTERVAL is raised to this (the sources update daily at most)
+
+
+def effective_interval(interval: float) -> float:
+    """0 (or less) = off; anything else at least MIN_INTERVAL."""
+    return 0.0 if interval <= 0 else max(MIN_INTERVAL, interval)
 
 
 def state_path(state_dir: str) -> str:
@@ -31,12 +37,20 @@ def state_path(state_dir: str) -> str:
 
 
 def read_state(state_dir: str) -> dict[str, Any]:
+    """The last round's state; {} when missing or not a JSON object (a damaged file must not stop the updater)."""
     try:
         with open(state_path(state_dir), encoding="utf-8") as f:
-            state: dict[str, Any] = json.load(f)
-            return state
+            state = json.load(f)
     except (OSError, ValueError):
         return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _save(state_dir: str, state: dict[str, Any]) -> None:
@@ -59,7 +73,7 @@ class ListsAuto:
         jitter_fn: Callable[[float, float], float] = random.uniform,
     ) -> None:
         self.service = service
-        self.interval = interval
+        self.interval = effective_interval(interval)
         self.jitter = max(0.0, jitter)
         self.clock = clock
         self.jitter_fn = jitter_fn
@@ -76,7 +90,7 @@ class ListsAuto:
     def _first_run(self) -> float:
         """After a restart, keep the rhythm: last round + interval (+ jitter); never run: soon."""
         now = self.clock()
-        last = float(read_state(self.state_dir).get("last_run") or 0)
+        last = _number(read_state(self.state_dir).get("last_run"))
         if last:
             return max(now, last + self._delay())
         return now + (self.jitter_fn(0.0, min(self.jitter, FIRST_RUN_MAX_DELAY)) if self.jitter else 0.0)
@@ -123,5 +137,6 @@ class ListsAuto:
 
 
 def status(state_dir: str, interval: float, jitter: float) -> dict[str, Any]:
-    """For `openwaf status`: the schedule and the last round."""
-    return {"enabled": interval > 0, "interval": interval, "jitter": jitter, **read_state(state_dir)}
+    """For `openwaf status`: the schedule (the effective interval) and the last round."""
+    interval = effective_interval(interval)
+    return {**read_state(state_dir), "enabled": interval > 0, "interval": interval, "jitter": jitter}
