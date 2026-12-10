@@ -157,7 +157,9 @@ def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) 
         if policy.stricter_only and paranoia == 1:
             ignore("paranoia", paranoia, "labels.stricter_only: only a higher level")
         else:
-            applied["paranoia"] = paranoia  # under stricter_only: only when higher than the site's level
+            applied["paranoia"] = paranoia
+            if policy.stricter_only:  # the engine rule raises the level only
+                ignore("paranoia", paranoia, "labels.stricter_only: applies only where the site's level is lower")
     refs = requested.get("exclude_rules") or []
     if refs and policy.stricter_only:
         ignore("exclude_rules", refs, "labels.stricter_only: no exclusions")

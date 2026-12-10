@@ -56,7 +56,7 @@ def test_defaults_and_normalisation():
         ({"name": "x", "limit": 5, "action": "drop"}, "action"),
         ({"name": "x", "limit": 5, "path": "admin"}, "invalid path"),
         ({"name": "x", "limit": 5, "site": "bad host!"}, "invalid host"),
-        ({"name": "x", "limit": 5, "penalty": 90000}, "penalty"),
+        ({"name": "x", "limit": 5, "penalty": 3601}, "penalty"),
     ],
 )
 def test_validation(bad, message):

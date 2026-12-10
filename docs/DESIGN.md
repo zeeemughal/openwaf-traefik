@@ -188,7 +188,9 @@ Made while building the backend (simplest secure option where the spec left a ch
   audit-logged). Counters are keyed by a hash of the rule name (stable across edits of other rules). They live in the
   image's `SecDataDir` (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the
   engine restarts; there is no "reset counters" command (the backend cannot reach the engine's data dir; restart the
-  engine). `Retry-After` comes from `setenv:OPENWAF_RETRY` + `Header always set` in `engine/waf-vhosts.conf`; the
+  engine). `penalty` is capped at 3600 s: ModSecurity drops a per-IP record `SecCollectionTimeout` (3600 s) after its
+  last write, and a banned IP causes no writes. Requests the plugin skips (`skipStaticFiles`) are never counted.
+  `Retry-After` comes from `setenv:OPENWAF_RETRY` + `Header always set` in `engine/waf-vhosts.conf`; the
   plugin passes it on. The plugin inspects once per chain, so a request is counted once.
 - **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
   `OPENWAF_LISTS_UPDATE_JITTER` (default 1 h; the first round on a new install within 5 minutes; after a restart

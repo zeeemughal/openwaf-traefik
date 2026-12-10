@@ -415,7 +415,9 @@ class RateLimit(Strict):
     limit: int = Field(ge=1, le=1000000)
     window: int = 60
     action: Literal[RATE_ACTIONS] = "block"  # type: ignore[valid-type]
-    penalty: int = Field(0, ge=0, le=86400, description="seconds the IP stays blocked (block only), 0 = window end")
+    # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
+    # and a banned IP causes no writes - a longer ban would silently end after an hour
+    penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
     status: int = Field(429, ge=400, le=599)
 
     @field_validator("name")

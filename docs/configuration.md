@@ -124,9 +124,9 @@ and start from zero when the engine restarts. Manage them with `openwaf rate lis
 | `path` | `""` | Path; empty = all paths. Matched decoded, normalised and case-insensitively, like access rules. |
 | `match` | `prefix` | `prefix`, `exact` or `regex`. |
 | `methods` | `[]` | e.g. `[POST]`; empty = all methods. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. |
-| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`). |
+| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
-| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds (0 = until the window ends). |
+| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked. |
 
 Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages

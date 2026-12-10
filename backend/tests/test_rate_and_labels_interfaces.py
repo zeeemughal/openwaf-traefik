@@ -165,6 +165,8 @@ def test_rest_rate_and_labels(basic_config, watcher):
     assert client.post("/api/rate-limits/presets/nope", headers=H).status_code == 422
     names = [rule["name"] for rule in client.get("/api/rate-limits", headers=H).json()["rules"]]
     assert names == ["Login", "API app.example.com", "Login brute force"]
+    assert client.post("/api/rate-limits", headers=H, json={"name": "Admin /wp-admin/", "limit": 5}).status_code == 200
+    assert client.delete("/api/rate-limits/Admin /wp-admin/", headers=H).status_code == 200  # "/" in the name
     assert client.delete("/api/rate-limits/Login", headers=H).status_code == 200
     assert client.delete("/api/rate-limits/Login", headers=H).status_code == 409
     r = client.put("/api/labels", headers=H, json={"allowed": False})
@@ -204,7 +206,8 @@ def test_analyse_orders_and_policy():
     # stricter only (default): monitor, paranoia 1 and exclusions are ignored, block and a higher level apply
     strict = labels.analyse(["app-waf@docker", "waf@file"], mws, Labels())
     assert strict["applied"] == {"paranoia": 2}
-    assert {i["setting"] for i in strict["ignored"]} == {"mode", "exclude_rules"}
+    assert {i["setting"] for i in strict["ignored"]} == {"mode", "exclude_rules", "paranoia"}  # paranoia: a note
+    assert any("only where the site's level is lower" in i["reason"] for i in strict["ignored"])
     mws["block@docker"] = {"settingsOnly": "true", "mode": "block", "paranoia": "1", "failOpen": "true"}
     strict = labels.analyse(["block@docker", "waf@file"], mws, Labels())
     assert strict["applied"] == {"mode": "block"}

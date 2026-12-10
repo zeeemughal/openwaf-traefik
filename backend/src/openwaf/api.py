@@ -247,7 +247,7 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         body = body or PresetBody()
         return svc.rate_preset(preset, body.site, body.name, replace=body.replace)
 
-    @app.delete("/api/rate-limits/{name}")
+    @app.delete("/api/rate-limits/{name:path}")  # names may contain "/"
     def rate_remove(name: str, svc: Service = Depends(service)) -> Any:
         return svc.rate_remove(name)
 
