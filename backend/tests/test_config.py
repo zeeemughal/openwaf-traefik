@@ -131,3 +131,33 @@ def test_an_invalid_key_file_is_logged_once(tmp_path, caplog):
     for _ in range(3):
         assert enginekey.read(str(path)) == ""
     assert caplog.text.count("engine key") == 1
+
+
+# review of #15, L4: quoted forms, setrsc, writes to the collections, and OpenWAF's own rule ids
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "SecAction \"id:10010,phase:1,pass,nolog,initcol:'resource=x'\"",
+        'SecAction "id:10010,phase:1,pass,nolog,setrsc:x"',
+        'SecAction "id:10010,phase:1,pass,nolog,setvar:resource.foo=0"',
+        "SecAction \"id:10010,phase:1,pass,nolog,setvar:'session.x=1'\"",
+        'SecAction "id:10010,phase:1,pass,nolog,setvar:!user.x"',
+        'SecAction "id:10010,phase:1,pass,nolog,expirevar:resource.rl428821=1"',
+        "SecRuleRemoveById 4104004",
+        "SecRuleRemoveById 900000-4199999",
+        'SecRuleUpdateActionById 4104013 "pass"',
+        'SecRuleUpdateTargetById 4106005 "!REMOTE_ADDR"',
+    ],
+)
+def test_custom_rules_cannot_touch_openwaf_rules_or_counters(rule):
+    with pytest.raises(ConfigError, match=r"not allowed|OpenWAF.s own rules"):
+        config.parse({"custom_rules": rule})
+
+
+def test_custom_rules_may_still_tune_crs_and_their_own_variables():
+    rules = (
+        "SecRuleRemoveById 942100 920350-920359\n"
+        'SecAction "id:10012,phase:1,pass,nolog,setvar:tx.my_flag=1,setvar:ip.mine=1"\n'
+        'SecRuleUpdateTargetById 942100 "!ARGS:comment"\n'
+    )
+    config.parse({"custom_rules": rules})

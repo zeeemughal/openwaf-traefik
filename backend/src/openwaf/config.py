@@ -67,10 +67,14 @@ CUSTOM_DIRECTIVES = {
 }
 CUSTOM_FORBIDDEN_RE = re.compile(
     r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b"
-    # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys
-    r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid)\s*:",
+    # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys; written by
+    # one, they would change OpenWAF's counters (checked with quotes removed: initcol:'resource=x' is the same)
+    r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid|rsc)\s*:"
+    r"|\b(?:setvar|expirevar|deprecatevar)\s*:\s*!?\s*(?:resource|session|user)\.",
     re.I,
 )
+# directives that would remove or change OpenWAF's own rules (configured in openwaf.yml, ids 4100000-4199999)
+CUSTOM_BY_ID_RE = re.compile(r"^\s*SecRule(?:Remove|UpdateAction|UpdateTarget)ById\s+(.*)$", re.I | re.M)
 
 
 def _yaml_bool_to_word(value: Any) -> Any:
@@ -185,9 +189,16 @@ def check_custom_rules(body: str) -> str:
     """
     if len(body) > CUSTOM_MAX:
         raise ValueError("custom rules are too large (max 256 KB)")
-    forbidden = CUSTOM_FORBIDDEN_RE.search(body)
+    forbidden = CUSTOM_FORBIDDEN_RE.search(body.replace("'", "").replace('"', ""))
     if forbidden:
         raise ValueError(f"custom rules: {forbidden.group(0).strip()!r} is not allowed")
+    for found in CUSTOM_BY_ID_RE.finditer(body.replace("\\\n", " ")):
+        for low, high in re.findall(r"\b([0-9]+)(?:-([0-9]+))?\b", found.group(1).split('"')[0]):
+            if int(low) <= 4199999 and int(high or low) >= 4100000:
+                raise ValueError(
+                    f"custom rules: {found.group(0).split()[0]} {low}{'-' + high if high else ''} would change "
+                    "OpenWAF's own rules (4100000-4199999) - configure them in openwaf.yml"
+                )
     if PIPE_RE.search(body):
         raise ValueError('custom rules: piped targets ("|command") are not allowed')
     for no, line in enumerate(body.split("\n"), 1):
