@@ -163,3 +163,9 @@ def test_hostile_name_is_quoted_safely():
 @pytest.mark.parametrize("preset", sorted(RATE_PRESETS))
 def test_presets_are_valid(preset):
     before(dict(RATE_PRESETS[preset]))
+
+
+def test_preset_names_match_the_presets():
+    from openwaf.choices import RATE_PRESET_NAMES
+
+    assert set(RATE_PRESET_NAMES) == set(RATE_PRESETS)

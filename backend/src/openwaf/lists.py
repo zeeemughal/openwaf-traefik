@@ -166,7 +166,8 @@ class Lists:
         except OSError:
             return None
 
-    def update_anon(self, name: str) -> int:
+    def update_anon(self, name: str) -> tuple[int, bool]:
+        """Download and merge one list. Returns (entries, changed): an unchanged list is not rewritten."""
         source = ANON_SOURCES[name]
         entries: list[str] = []
         for url in source["urls"]:
@@ -175,12 +176,15 @@ class Lists:
         if len(entries) < source["min_entries"]:
             raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
         entries = merge(entries)
+        text = "".join(entry + "\n" for entry in entries)
+        if self.text(name) == text:
+            return len(entries), False
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.path(name) + ".tmp"
         with open(tmp, "w") as f:
-            f.write("".join(entry + "\n" for entry in entries))
+            f.write(text)
         os.replace(tmp, self.path(name))
-        return len(entries)
+        return len(entries), True
 
     # ---------------------------------------------------------------- country database
     @staticmethod
@@ -345,9 +349,9 @@ class Lists:
                                     "updated": int(time.time()), "error": ""}  # fmt: skip
                     out[name] = result
                 elif name in ANON_SOURCES:
-                    count = self.update_anon(name)
+                    count, changed = self.update_anon(name)
                     state[name] = {"entries": count, "updated": int(time.time()), "error": ""}
-                    out[name] = {"entries": count, "updated": True}
+                    out[name] = {"entries": count, "updated": changed}
                 else:
                     raise RuntimeError(f"unknown list {name!r} (known: geo, {', '.join(ANON_SOURCES)})")
                 log.info("%s: %s", name, out[name])

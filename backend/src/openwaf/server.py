@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """`openwaf serve`: the backend container's long-running process.
 
-Always: collect the engine's audit log into SQLite every `collect_interval` seconds. Optional (off by default, so a
+Always: collect the engine's audit log into SQLite every `collect_interval` seconds, and update the lists the config
+uses once a day (`lists_update_interval`, plus jitter; 0 = off). Optional (off by default, so a
 CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server over streamable HTTP
 (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly (PID 1 in a container).
 """
@@ -18,6 +19,7 @@ from typing import Any
 import uvicorn
 
 from .api import create_app
+from .autoupdate import ListsAuto
 from .mcp_server import http_app
 from .service import Service
 from .settings import Settings, configure_logging
@@ -26,6 +28,7 @@ log = logging.getLogger(__name__)
 
 EXIT_USAGE = 2
 IDLE_WAIT = 3600.0
+LISTS_CHECK_EVERY = 60.0  # seconds between checks whether a list update is due
 
 
 def _collector_loop(settings: Settings, stop: threading.Event) -> None:
@@ -36,6 +39,17 @@ def _collector_loop(settings: Settings, stop: threading.Event) -> None:
         except Exception:  # keep running: one bad round must not stop log collection
             log.exception("collector round failed")
         stop.wait(settings.collect_interval)
+
+
+def _lists_loop(settings: Settings, stop: threading.Event) -> None:
+    auto = ListsAuto(Service(settings, interface="serve", actor="lists auto-update"), settings.lists_update_interval,
+                     settings.lists_update_jitter)  # fmt: skip
+    while not stop.is_set():
+        try:
+            auto.tick()
+        except Exception:  # keep running: the next round may work
+            log.exception("list update round failed")
+        stop.wait(LISTS_CHECK_EVERY)
 
 
 def _servers(settings: Settings, token: str) -> list[Any]:
@@ -79,6 +93,12 @@ def serve(settings: Settings) -> int:
     collector = threading.Thread(target=_collector_loop, args=(settings, stop), daemon=True)
     collector.start()
     log.info("collector: every %g s from %s", settings.collect_interval, settings.audit_log)
+    updater = None
+    if settings.lists_update_interval > 0:
+        updater = threading.Thread(target=_lists_loop, args=(settings, stop), daemon=True)
+        updater.start()
+        log.info("lists: automatic updates every %g s (+ up to %g s)", settings.lists_update_interval,
+                 settings.lists_update_jitter)  # fmt: skip
     try:
         if servers:
 
@@ -92,4 +112,6 @@ def serve(settings: Settings) -> int:
     finally:
         stop.set()
         collector.join(timeout=5)
+        if updater:
+            updater.join(timeout=5)
     return 0

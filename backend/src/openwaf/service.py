@@ -22,8 +22,15 @@ from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, collector, config, discovery, generator, lists, remoteip, sites, suggest
-from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_AUDIT_ENTRIES, MAX_LOG_LIMIT
+from . import audit, autoupdate, collector, config, discovery, generator, labels, lists, remoteip, sites, suggest
+from .choices import (
+    DEFAULT_AUDIT_ENTRIES,
+    DEFAULT_LOG_LIMIT,
+    LOG_ACTIONS,
+    MAX_AUDIT_ENTRIES,
+    MAX_LOG_LIMIT,
+    RATE_PRESETS,
+)
 from .config import Config, ConfigError
 from .lint import lint
 from .settings import Settings
@@ -74,6 +81,7 @@ class StatusResult(TypedDict, total=False):
     config_error: str
     collector: collector.CollectorStatus
     lists: dict[str, Any]
+    lists_auto: dict[str, Any]
     mode: str
     paranoia: int
     inbound_threshold: int
@@ -93,6 +101,7 @@ class SitesResult(TypedDict):
     configured: dict[str, Any]
     discovered: list[discovery.Discovered]
     discovery: str
+    labels_policy: dict[str, Any]  # openwaf.yml `labels:`
 
 
 class CanaryTarget(TypedDict):
@@ -244,6 +253,7 @@ class Service:
                 self.settings.audit_log, self.settings.db_file, self.settings.state_dir
             ).status(),
             "lists": self.lists.summary(),
+            "lists_auto": self.lists_auto_status(),
             "warnings": self._warnings(),
         }
         try:
@@ -274,6 +284,11 @@ class Service:
             log.info("rules_in_sync unknown: %s", error)
             out["rules_in_sync"] = False
         return out
+
+    def lists_auto_status(self) -> dict[str, Any]:
+        """Automatic list updates by `openwaf serve`: schedule, last round, its error."""
+        settings = self.settings
+        return autoupdate.status(settings.state_dir, settings.lists_update_interval, settings.lists_update_jitter)
 
     def _warnings(self) -> list[str]:
         """Problems worth a look that do not make the status fail."""
@@ -310,17 +325,26 @@ class Service:
             "configured": {host: site.model_dump() for host, site in cfg.sites.items()},
             "discovered": [],
             "discovery": "off",
+            "labels_policy": cfg.labels.model_dump(),
         }
+        middlewares: dict[str, dict[str, Any]] = {}
         if self.settings.traefik_api:
+            api, auth = self.settings.traefik_api, self.settings.traefik_api_auth
             try:
-                out["discovered"] = list(discovery.discover(self.settings.traefik_api, self.settings.traefik_api_auth))
+                out["discovered"] = list(discovery.discover(api, auth))
                 out["discovery"] = "ok"
+                middlewares = discovery.openwaf_middlewares(api, auth)
             except (OSError, ValueError) as error:  # discovery is optional
                 log.warning("Traefik discovery failed: %s", error)
                 out["discovery"] = f"error: {error}"
         modes = sites.site_modes(cfg)
         for found in out["discovered"]:
-            found["mode"] = sites.host_mode(modes, found["host"])
+            mode = sites.host_mode(modes, found["host"])
+            found["mode"] = mode
+            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels)
+            if chain is not None:
+                found["labels"] = dict(chain)
+                found["mode"] = labels.effective_mode(mode, chain["applied"])
         return out
 
     def logs(
@@ -638,6 +662,80 @@ class Service:
             return {"bytes": len(text or "")}
 
         return self._change("custom-rules set", {"rules": text}, mutate, apply_now)
+
+    # ------------------------------------------------------------------ rate limits
+    def rate_list(self) -> list[dict[str, Any]]:
+        """The rate limit rules (openwaf.yml rate_limits) with their position."""
+        return [{"index": n, **rule.model_dump()} for n, rule in enumerate(self.load().rate_limits)]
+
+    def rate_add(self, rule: dict[str, Any], replace: bool = False, apply_now: bool = True) -> ChangeResult:
+        """Add a rate limit rule (validated). A rule with the same name (case-insensitive) is an error unless
+        `replace` - then it is replaced in place (its counters keep running: they are keyed by the name)."""
+        rule = {k: v for k, v in rule.items() if v is not None}
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            name = str(rule.get("name", "")).strip()
+            rules = data["rate_limits"]
+            same = [n for n, existing in enumerate(rules) if existing["name"].lower() == name.lower()]
+            if same and not replace:
+                raise ValueError(f"a rate limit named {rules[same[0]]['name']!r} exists (use replace to change it)")
+            if same:
+                rules[same[0]] = rule
+                return {"rule": rule, "index": same[0], "replaced": True}
+            rules.append(rule)
+            return {"rule": rule, "index": len(rules) - 1, "replaced": False}
+
+        return self._change("rate add", {"rule": rule, "replace": replace}, mutate, apply_now)
+
+    def rate_preset(
+        self, preset: str, site: str = "", name: str = "", replace: bool = False, apply_now: bool = True
+    ) -> ChangeResult:
+        """Add a preset rate limit (login brute force with a ban, API budget), optionally for one site."""
+        if preset not in RATE_PRESETS:
+            raise OpError(f"unknown preset {preset!r} (one of {', '.join(RATE_PRESETS)})", status=400)
+        rule: dict[str, Any] = dict(RATE_PRESETS[preset])
+        if site:
+            rule["site"] = config.check_host(site)
+            rule["name"] = (name or f"{rule['name']} {rule['site']}")[:60]
+        elif name:
+            rule["name"] = name
+        return self.rate_add(rule, replace=replace, apply_now=apply_now)
+
+    def rate_remove(self, name: str, apply_now: bool = True) -> ChangeResult:
+        """Remove a rate limit rule by name (case-insensitive) or position."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            rules = data["rate_limits"]
+            for n, rule in enumerate(rules):
+                if rule["name"].lower() == name.strip().lower() or name.strip() == str(n):
+                    return {"removed": rules.pop(n)}
+            raise ValueError(f"no rate limit named {name!r}")
+
+        return self._change("rate remove", {"name": name}, mutate, apply_now)
+
+    # ------------------------------------------------------------------ per-app settings (labels)
+    def labels_set(
+        self,
+        allowed: bool | None = None,
+        stricter_only: bool | None = None,
+        exclude_rules: list[str] | str | None = None,
+        apply_now: bool = True,
+    ) -> ChangeResult:
+        """What per-app settings from Traefik / Docker labels may do (openwaf.yml `labels:`): allowed at all,
+        stricter only, and the rule refs apps may exclude (replaces the list)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            policy = data["labels"]
+            if allowed is not None:
+                policy["allowed"] = bool(allowed)
+            if stricter_only is not None:
+                policy["stricter_only"] = bool(stricter_only)
+            if exclude_rules is not None:
+                policy["exclude_rules"] = exclude_rules
+            return dict(policy)
+
+        arguments = {"allowed": allowed, "stricter_only": stricter_only, "exclude_rules": exclude_rules}
+        return self._change("labels set", arguments, mutate, apply_now)
 
     def lists_update(self, names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises

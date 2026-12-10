@@ -14,6 +14,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import yaml
+
 from . import __version__
 from . import config as configmod
 from .choices import (
@@ -25,6 +27,9 @@ from .choices import (
     LOG_ACTIONS,
     MATCH_TYPES,
     MAX_LOG_LIMIT,
+    RATE_ACTIONS,
+    RATE_PRESETS,
+    RATE_WINDOWS,
     SITE_MODES,
 )
 from .config import ConfigError
@@ -72,8 +77,37 @@ def render_status(status: dict[str, Any]) -> str:
     )
     collected = status["collector"]
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
+    lines.append("lists:      " + render_lists_auto(status.get("lists_auto") or {}))
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
+
+
+def _when(timestamp: Any) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(timestamp))) if timestamp else "never"
+
+
+def render_lists_auto(auto: dict[str, Any]) -> str:
+    if not auto.get("enabled"):
+        return "automatic updates off (OPENWAF_LISTS_UPDATE_INTERVAL=0)"
+    text = f"automatic updates every {auto['interval'] / 3600:g} h, last {_when(auto.get('last_run'))}"
+    if auto.get("last_run"):
+        text += " ok" if auto.get("ok") else f" ERROR: {auto.get('error', '')[:160]}"
+        if auto.get("changed"):
+            text += f" (changed: {', '.join(auto['changed'])})"
+    if auto.get("next_run"):
+        text += f", next {_when(auto['next_run'])}"
+    return text
+
+
+def render_labels(labels: dict[str, Any]) -> list[str]:
+    lines = []
+    if labels.get("inspected_by"):
+        applied = labels.get("applied") or {}
+        settings = " ".join(f"{k}={','.join(v) if isinstance(v, list) else v}" for k, v in applied.items())
+        lines.append(f"    labels: inspected by {labels['inspected_by']}; applied: {settings or '-'}")
+    for item in labels.get("ignored") or []:
+        lines.append(f"    labels: ignored {item['setting']}={item['value']}: {item['reason']}")
+    return lines
 
 
 def render_sites(result: dict[str, Any]) -> str:
@@ -86,6 +120,13 @@ def render_sites(result: dict[str, Any]) -> str:
         lines.append(
             f"  {found['host']:<32} {found['mode']:<8} router={found['router']} "
             f"entrypoints={','.join(found['entrypoints'])}"
+        )
+        lines += render_labels(found.get("labels") or {})
+    policy = result.get("labels_policy") or {}
+    if policy:
+        lines.append(
+            f"labels policy: allowed={policy.get('allowed')} stricter_only={policy.get('stricter_only')} "
+            f"exclude_rules={','.join(policy.get('exclude_rules') or []) or '-'}"
         )
     return "\n".join(lines)
 
@@ -227,6 +268,92 @@ def cmd_custom_set(service: Service, args: argparse.Namespace) -> int:
     return _changed(dict(result), args, f"custom rules set ({len(text)} bytes)")
 
 
+def cmd_rate_list(service: Service, args: argparse.Namespace) -> int:
+    rules = service.rate_list()
+    if args.json:
+        emit(rules)
+        return 0
+    for rule in rules:
+        scope = " ".join(
+            x
+            for x in (
+                f"site={rule['site']}" if rule["site"] else "",
+                f"path={rule['path']} ({rule['match']})" if rule["path"] else "",
+                f"methods={','.join(rule['methods'])}" if rule["methods"] else "",
+                "static files counted" if rule["count_static"] else "",
+            )
+            if x
+        )
+        ban = f" ban {rule['penalty']} s" if rule["penalty"] else ""
+        print(
+            f"#{rule['index']}: {rule['name']} [{'on' if rule['enabled'] else 'off'}] {rule['limit']} per "
+            f"{rule['window']} s -> {rule['action']} {rule['status'] if rule['action'] == 'block' else ''}{ban} "
+            f"{scope or 'all requests'}"
+        )
+    if not rules:
+        print("no rate limits", file=sys.stderr)
+    return 0
+
+
+def cmd_rate_add(service: Service, args: argparse.Namespace) -> int:
+    rule = {
+        "name": args.name,
+        "enabled": not args.disabled,
+        "site": args.site,
+        "path": args.path,
+        "match": args.match,
+        "methods": args.methods,
+        "count_static": args.count_static,
+        "limit": args.limit,
+        "window": args.window,
+        "action": args.action,
+        "penalty": args.penalty,
+        "status": args.status,
+    }
+    result = service.rate_add(rule, replace=args.replace, apply_now=not args.no_apply)
+    verb = "replaced" if result["change"]["replaced"] else "added"
+    return _changed(dict(result), args, f"rate limit {args.name!r} {verb}")
+
+
+def cmd_rate_preset(service: Service, args: argparse.Namespace) -> int:
+    result = service.rate_preset(args.preset, args.site, args.name, replace=args.replace, apply_now=not args.no_apply)
+    return _changed(dict(result), args, f"rate limit {result['change']['rule']['name']!r} added")
+
+
+def cmd_rate_del(service: Service, args: argparse.Namespace) -> int:
+    result = service.rate_remove(args.name, apply_now=not args.no_apply)
+    return _changed(dict(result), args, f"rate limit {result['change']['removed']['name']!r} removed")
+
+
+def _on_off(value: str | None) -> bool | None:
+    return None if value is None else value == "on"
+
+
+def cmd_labels_set(service: Service, args: argparse.Namespace) -> int:
+    if args.allowed is None and args.stricter_only is None and args.exclude_rules is None:
+        print("nothing to change: give --allowed, --stricter-only or --exclude-rules", file=sys.stderr)
+        return 2
+    result = service.labels_set(
+        _on_off(args.allowed), _on_off(args.stricter_only), args.exclude_rules, apply_now=not args.no_apply
+    )
+    policy = result["change"]
+    return _changed(
+        dict(result),
+        args,
+        f"labels: allowed={policy['allowed']} stricter_only={policy['stricter_only']} "
+        f"exclude_rules={policy['exclude_rules'] or '-'}",
+    )
+
+
+def cmd_labels_show(service: Service, args: argparse.Namespace) -> int:
+    policy = service.show_config()["labels"]
+    if args.json:
+        emit(policy)
+    else:
+        print(yaml.safe_dump({"labels": policy}, sort_keys=False), end="")
+    return 0
+
+
 def cmd_logs(service: Service, args: argparse.Namespace) -> int:
     filters = {"site": args.site or "", "ip": args.ip or "", "action": args.action, "rule_id": args.rule or ""}
     events = service.logs(**filters, hours=args.hours, limit=args.limit)
@@ -267,16 +394,20 @@ def cmd_lists_update(service: Service, args: argparse.Namespace) -> int:
 
 def cmd_lists_status(service: Service, args: argparse.Namespace) -> int:
     summary = service.lists.summary()
+    auto = service.lists_auto_status()
     if args.json:
-        emit(summary)
+        emit({**summary, "auto": auto})
         return 0
     for name, item in summary.items():
         info = item.get("source_info") or {}
         state = "available" if item.get("available") else "not downloaded"
         error = f" (last error: {item['error']})" if item.get("error") else ""
+        when = f", checked {_when(item['updated'])}" if item.get("updated") else ""
         print(
-            f"{name:<11} {state}{error} - {info.get('title', '')}; {info.get('credit', '')}, {info.get('license', '')}"
+            f"{name:<11} {state}{when}{error} - {info.get('title', '')}; {info.get('credit', '')}, "
+            f"{info.get('license', '')}"
         )
+    print("auto:       " + render_lists_auto(auto))
     return 0
 
 
@@ -418,6 +549,36 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(custom, "set", "replace the custom rules with FILE (- = stdin)", cmd_custom_set, no_apply=True).add_argument(
         "file"
     )
+
+    rate = build.group("rate", "rate limits per client IP (AWS WAF style)")
+    _sub(rate, "list", "list the rate limits", cmd_rate_list)
+    rate_add = _sub(rate, "add", "add a rate limit (--replace: change the one with that name)", cmd_rate_add, True)
+    rate_add.add_argument("--name", required=True)
+    rate_add.add_argument("--limit", type=int, required=True, help="requests per window and client IP")
+    rate_add.add_argument("--window", type=int, default=60, choices=RATE_WINDOWS, help="seconds (default 60)")
+    rate_add.add_argument("--site", default="", help="host (default: all sites)")
+    rate_add.add_argument("--path", default="")
+    rate_add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
+    rate_add.add_argument("--methods", default="", help="e.g. POST or GET,POST (default: all)")
+    rate_add.add_argument("--count-static", action="store_true", help="also count static files (css, js, images)")
+    rate_add.add_argument("--action", choices=RATE_ACTIONS, default="block", help="count = log only")
+    rate_add.add_argument("--penalty", type=int, default=0, help="ban seconds once over the limit (block only)")
+    rate_add.add_argument("--status", type=int, default=429)
+    rate_add.add_argument("--disabled", action="store_true")
+    rate_add.add_argument("--replace", action="store_true")
+    preset = _sub(rate, "preset", "add a preset: login (brute force, with a ban) or api", cmd_rate_preset, True)
+    preset.add_argument("preset", choices=sorted(RATE_PRESETS))
+    preset.add_argument("--site", default="", help="only for this host")
+    preset.add_argument("--name", default="")
+    preset.add_argument("--replace", action="store_true")
+    _sub(rate, "del", "remove a rate limit (name or number)", cmd_rate_del, no_apply=True).add_argument("name")
+
+    labels = build.group("labels", "what per-app settings from Traefik / Docker labels may do")
+    _sub(labels, "show", "print the labels policy (openwaf.yml labels:)", cmd_labels_show)
+    labels_set = _sub(labels, "set", "change the labels policy", cmd_labels_set, no_apply=True)
+    labels_set.add_argument("--allowed", choices=["on", "off"], help="off: label settings are ignored")
+    labels_set.add_argument("--stricter-only", choices=["on", "off"], help="on: labels may only tighten protection")
+    labels_set.add_argument("--exclude-rules", help="rule refs apps may exclude, comma separated ('' = none)")
 
     logs = build.command("logs", "WAF events (collected from the engine's audit log)", cmd_logs)
     logs.add_argument("--tail", action="store_true", help="keep following new events")

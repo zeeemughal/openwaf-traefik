@@ -33,6 +33,8 @@ from .choices import (
     ListName,
     LogAction,
     MatchType,
+    RateAction,
+    RatePreset,
     SiteMode,
 )
 from .config import ConfigError
@@ -47,7 +49,7 @@ CHANGE_NET = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempo
 
 # every tool, by kind (`openwaf mcp-check` and the tests verify the annotations against these)
 READ_ONLY_TOOLS = frozenset(
-    {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection"}
+    {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection", "rate_limits"}
 )
 CHANGING_TOOLS = frozenset(
     {
@@ -60,6 +62,10 @@ CHANGING_TOOLS = frozenset(
         "exclusion_remove",
         "custom_rules_set",
         "lists_update",
+        "rate_add",
+        "rate_preset",
+        "rate_remove",
+        "labels_set",
     }
 )
 
@@ -109,8 +115,15 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_NET)
     def sites() -> dict[str, Any]:
-        """Sites with settings, plus hosts discovered from the Traefik API and the mode each one is in."""
+        """Sites with settings, plus hosts discovered from the Traefik API and the mode each one is in, with the
+        per-app settings of their OpenWAF middlewares (Traefik / Docker labels): which middleware inspects, what is
+        applied and what is ignored and why (openwaf.yml `labels:` policy)."""
         return dict(_run(make().sites))
+
+    @mcp.tool(annotations=READ)
+    def rate_limits() -> dict[str, Any]:
+        """The rate limit rules (per client IP, fixed window; block with 429 + Retry-After, or count = log only)."""
+        return {"rules": _run(make().rate_list)}
 
     @mcp.tool(annotations=READ)
     def logs(
@@ -196,6 +209,62 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         """Replace the custom ModSecurity rules (SecRule/SecAction/SecMarker/SecRuleRemove*/SecRuleUpdate* only; ids
         1-99999 or 1000000-3999999). Applies immediately; rejected rules are rolled back."""
         return dict(_run(make().custom_rules_set, rules))
+
+    @mcp.tool(annotations=CHANGE)
+    def rate_add(
+        name: str,
+        limit: int,
+        window: int = 60,
+        site: str = "",
+        path: str = "",
+        match: MatchType = "prefix",
+        methods: list[str] | None = None,
+        count_static: bool = False,
+        action: RateAction = "block",
+        penalty: int = 0,
+        status: int = 429,
+        enabled: bool = True,
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        """Add a rate limit: more than `limit` requests per `window` seconds (10, 30, 60, 120, 300 or 600) from one
+        client IP, scoped by site (host), path, methods; static files are not counted unless count_static. action
+        block answers `status` (429) with Retry-After until the window ends, or for `penalty` seconds (a ban, for
+        login pages); count only logs. replace: change the rule with this name. Applies immediately."""
+        rule = {
+            "name": name,
+            "limit": limit,
+            "window": window,
+            "site": site,
+            "path": path,
+            "match": match,
+            "methods": methods or [],
+            "count_static": count_static,
+            "action": action,
+            "penalty": penalty,
+            "status": status,
+            "enabled": enabled,
+        }
+        return dict(_run(make().rate_add, rule, replace))
+
+    @mcp.tool(annotations=CHANGE)
+    def rate_preset(preset: RatePreset, site: str = "", name: str = "", replace: bool = False) -> dict[str, Any]:
+        """Add a preset rate limit: login (POST to login pages, 20 per 5 min, then a 15 min ban) or api (/api/,
+        300 per minute), optionally only for one site (host). Applies immediately."""
+        return dict(_run(make().rate_preset, preset, site, name, replace))
+
+    @mcp.tool(annotations=CHANGE)
+    def rate_remove(name: str) -> dict[str, Any]:
+        """Remove a rate limit by name (or number from rate_limits). Applies immediately."""
+        return dict(_run(make().rate_remove, name))
+
+    @mcp.tool(annotations=CHANGE)
+    def labels_set(
+        allowed: bool | None = None, stricter_only: bool | None = None, exclude_rules: list[str] | None = None
+    ) -> dict[str, Any]:
+        """What per-app settings from Traefik / Docker labels may do (openwaf.yml `labels:`): allowed at all;
+        stricter_only (apps may only tighten: mode=block, a higher paranoia level); exclude_rules = the rule refs
+        apps may exclude with excludeRules (replaces the list). Applies immediately."""
+        return dict(_run(make().labels_set, allowed, stricter_only, exclude_rules))
 
     @mcp.tool(annotations=CHANGE_NET)
     def lists_update(names: list[ListName] | None = None, force: bool = False) -> dict[str, Any]:

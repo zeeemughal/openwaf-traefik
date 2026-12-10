@@ -22,6 +22,7 @@ GEO_DATABASES = ("user", "dbip")
 RATE_WINDOWS = (10, 30, 60, 120, 300, 600)  # seconds (fixed windows, as in OpenWAF for aaPanel)
 RATE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 RATE_ACTIONS = ("block", "count")
+RATE_PRESET_NAMES = ("login", "api")
 # rate limit presets (the same as OpenWAF for aaPanel): login brute force with a ban, and a per-IP API budget
 RATE_PRESETS: dict[str, dict[str, object]] = {
     "login": {
@@ -64,4 +65,4 @@ IpList = Literal[IP_LISTS]  # type: ignore[valid-type]
 IpOp = Literal[IP_OPS]  # type: ignore[valid-type]
 ListName = Literal[LIST_NAMES]  # type: ignore[valid-type]
 RateAction = Literal[RATE_ACTIONS]  # type: ignore[valid-type]
-RatePreset = Literal[tuple(RATE_PRESETS)]  # type: ignore[valid-type]
+RatePreset = Literal[RATE_PRESET_NAMES]  # type: ignore[valid-type]

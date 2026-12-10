@@ -55,6 +55,8 @@ class Settings:
     mcp_port: int = 8081
     mcp_allowed_hosts: list[str] = field(default_factory=list)  # DNS-rebinding Host allowlist for MCP over HTTP
     collect_interval: float = 10.0
+    lists_update_interval: float = 86400.0  # `openwaf serve`: automatic list updates, seconds (0 = off)
+    lists_update_jitter: float = 3600.0  # random extra delay, seconds
     log_level: str = "INFO"
 
     @classmethod
@@ -82,6 +84,8 @@ class Settings:
             mcp_port=int(_env("OPENWAF_MCP_PORT", "8081")),
             mcp_allowed_hosts=_env_list("OPENWAF_MCP_ALLOWED_HOSTS"),
             collect_interval=float(_env("OPENWAF_COLLECT_INTERVAL", "10")),
+            lists_update_interval=float(_env("OPENWAF_LISTS_UPDATE_INTERVAL", "86400")),
+            lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),
             log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
         )
 
