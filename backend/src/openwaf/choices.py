@@ -14,10 +14,41 @@ MATCH_TYPES = ("prefix", "exact", "regex")
 ACCESS_ACTIONS = ("only", "block")
 IP_LISTS = ("allow", "block")
 IP_OPS = ("add", "del")
-LOG_ACTIONS = ("attacks", "blocked", "monitored", "logged", "all")  # attacks = blocked + monitored
-STORED_ACTIONS = ("blocked", "monitored", "logged")
+LOG_ACTIONS = ("attacks", "blocked", "monitored", "counted", "logged", "all")  # attacks = blocked+monitored+counted
+STORED_ACTIONS = ("blocked", "monitored", "counted", "logged")
+ATTACK_ACTIONS = ("blocked", "monitored", "counted")
 LIST_NAMES = ("geo", "tor", "vpn", "datacenter", "crawlers", "relay")
 GEO_DATABASES = ("user", "dbip")
+RATE_WINDOWS = (10, 30, 60, 120, 300, 600)  # seconds (fixed windows, as in OpenWAF for aaPanel)
+RATE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+RATE_ACTIONS = ("block", "count")
+# rate limit presets (the same as OpenWAF for aaPanel): login brute force with a ban, and a per-IP API budget
+RATE_PRESETS: dict[str, dict[str, object]] = {
+    "login": {
+        "name": "Login brute force",
+        "path": r"^/(?:wp-login\.php|xmlrpc\.php|.*log-?in.*|.*sign-?in.*)",
+        "match": "regex",
+        "methods": ["POST"],
+        "count_static": False,
+        "limit": 20,
+        "window": 300,
+        "action": "block",
+        "penalty": 900,
+        "status": 429,
+    },
+    "api": {
+        "name": "API",
+        "path": "/api/",
+        "match": "prefix",
+        "methods": [],
+        "count_static": True,
+        "limit": 300,
+        "window": 60,
+        "action": "block",
+        "penalty": 0,
+        "status": 429,
+    },
+}
 
 DEFAULT_LOG_LIMIT = 50
 MAX_LOG_LIMIT = 1000
@@ -32,3 +63,5 @@ MatchType = Literal[MATCH_TYPES]  # type: ignore[valid-type]
 IpList = Literal[IP_LISTS]  # type: ignore[valid-type]
 IpOp = Literal[IP_OPS]  # type: ignore[valid-type]
 ListName = Literal[LIST_NAMES]  # type: ignore[valid-type]
+RateAction = Literal[RATE_ACTIONS]  # type: ignore[valid-type]
+RatePreset = Literal[tuple(RATE_PRESETS)]  # type: ignore[valid-type]

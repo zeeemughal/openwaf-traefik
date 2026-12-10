@@ -44,6 +44,11 @@ COUNTRY_SITE_RESET = 4105100
 COUNTRY_SITE_SKIP = 4105590
 COUNTRY_GLOBAL = 4105900
 ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}  # fixed: log filters / exclusions keep working
+RATE_SHARED = (4104001, 4104002, 4104003)  # initcol ip, static flag reset, static flag (same ids as OpenWAF aaPanel)
+RATE_IDS_PER_RULE = 6  # rule n: BLOCKS["rate_limits"].id(n) + 0..5
+LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
+LABEL_MODE = {"block": 4108002, "monitor": 4108003, "off": 4108004}
+LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}
 
 # growing blocks
 BLOCKS = {
@@ -56,6 +61,8 @@ BLOCKS = {
     "country_groups": Block(4105600, 299),
     "access_rules": Block(4106000, 199, step=5),
     "anon_skips": Block(4107000, 49),
+    "rate_limits": Block(4104000, 50, step=10),  # 6 ids per rule: id(n) .. id(n) + 5
+    "label_exclusions": Block(4108100, 499),
 }
 
 # config limits derived from the blocks
@@ -66,4 +73,6 @@ LIMITS = {
     "access_rules": BLOCKS["access_rules"].size,
     "country_exempt_paths": BLOCKS["country_exempt_paths"].size,
     "country_sites": BLOCKS["country_sites"].size,
+    "rate_limits": BLOCKS["rate_limits"].size,
+    "label_exclusions": BLOCKS["label_exclusions"].size,
 }
