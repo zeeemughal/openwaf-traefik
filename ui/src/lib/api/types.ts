@@ -32,6 +32,8 @@ export interface ListState {
   updated?: number; // unix time of the last successful download
   entries?: number;
   error?: string;
+  /** The last update changed the list too much and was not applied (the list in use is kept). */
+  refused?: { time: number; reason: string };
   source?: string;
   version?: string;
   source_info?: { title: string; credit: string; license: string; link: string } | null;
@@ -71,6 +73,8 @@ export interface Status {
     custom_rules: boolean;
   };
   rules_in_sync?: boolean;
+  /** An engine key is set (per-app label settings can apply); never the key itself. */
+  engine_key?: boolean;
 }
 
 export interface SiteConfig {
@@ -290,12 +294,15 @@ export interface ChangeResult {
   files?: Record<string, number>;
   apply?: Partial<ApplyOutcome>;
   warnings?: string[];
+  /** Dry run: openwaf.yml as previewed - sent back as `expect` with the real change. */
+  config_hash?: string;
 }
 
 export interface ApplyPreview {
   ok: boolean;
   dry_run: true;
   changed: string[];
+  config_hash: string;
 }
 
 export interface ValidateResult {

@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- A unified diff, line by line (text only). -->
 <script lang="ts">
+  import { visible } from '../format';
+
   let { diff }: { diff: string } = $props();
 
   function kind(line: string): string {
@@ -16,7 +18,7 @@
 
 {#if diff.trim()}
   <div class="diff mono" role="figure" aria-label="Changes to openwaf.yml">
-    {#each lines as line, i (i)}<div class="line {kind(line)}">{line || ' '}</div>{/each}
+    {#each lines as line, i (i)}<div class="line {kind(line)}">{visible(line) || ' '}</div>{/each}
   </div>
 {:else}
   <p class="muted">openwaf.yml does not change.</p>

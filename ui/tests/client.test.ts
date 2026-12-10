@@ -43,13 +43,30 @@ describe('API client', () => {
   it('previews changes with ?dry_run=true and sends the body as JSON', async () => {
     const { calls } = fakeBackend({ 'POST /api/ip/block': { ok: true, dry_run: true, diff: '+x' } });
     const { api } = client();
-    const preview = await api.addIp('block', '203.0.113.7', true);
+    const preview = await api.addIp('block', '203.0.113.7', { dryRun: true });
     expect(preview.diff).toBe('+x');
     await api.addIp('block', '203.0.113.7');
     expect(calls[0]?.query.get('dry_run')).toBe('true');
     expect(calls[1]?.query.has('dry_run')).toBe(false);
     expect(calls[0]?.body).toEqual({ ip: '203.0.113.7' });
     expect(calls[0]?.headers['Content-Type']).toBe('application/json');
+  });
+
+  it('sends the preview hash with the real change (?expect=)', async () => {
+    const { calls } = fakeBackend({
+      'DELETE /api/exclusions/0': { ok: true, change: {} },
+      'POST /api/apply': { ok: true },
+    });
+    const { api } = client();
+    await api.removeExclusion(0, { expect: 'a'.repeat(64) }, { rules: ['942100'], site: 'a.example.com' });
+    await api.apply({ expect: 'b'.repeat(64) });
+    await api.removeExclusion(0);
+    expect(calls[0]?.query.get('expect')).toBe('a'.repeat(64));
+    expect(calls[0]?.query.has('dry_run')).toBe(false);
+    expect(calls[0]?.body).toEqual({ rules: ['942100'], site: 'a.example.com' }); // the exclusion shown
+    expect(calls[1]?.query.get('expect')).toBe('b'.repeat(64));
+    expect(calls[2]?.url).toBe('/api/exclusions/0');
+    expect('request' in api).toBe(false); // no raw request: every change goes through a typed, previewed call
   });
 
   it('builds log queries without empty filters', async () => {

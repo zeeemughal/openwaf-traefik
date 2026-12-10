@@ -131,10 +131,11 @@ openwaf rate add --name N --limit L [--window 10|30|60|120|300|600] [--site H] [
 openwaf rate preset login|api [--site H] # login brute force (with a ban) / API budget
 openwaf rate del <name|n>
 openwaf labels show                  # what per-app settings from Traefik / Docker labels may do
+openwaf labels key [--new]           # the engine key for the plugin's engineKey (per-app settings need it)
 openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
 openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
-openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
+openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
 openwaf lists status                 # state, sources and credits of the downloaded lists
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
                                      # (defaults: settings, else Traefik's host + a discovered/configured site)
@@ -160,8 +161,12 @@ traefik.http.middlewares.waf-myapp.plugin.openwaf.paranoia=2
 traefik.http.middlewares.waf-myapp.plugin.openwaf.excludeRules=942100,tag:attack-sqli
 traefik.http.routers.myapp.middlewares=waf-myapp,openwaf@file
 ```
-The engine rules decide what an app may change (`labels:` in `openwaf.yml`; by default only stricter: `mode=block`,
-a higher paranoia level). Headers like `X-OpenWAF-Mode` sent by clients are removed. A request is inspected once:
+Per-app settings need the **engine key** on the inspecting middleware (`openwaf@file`): the engine applies them only
+on requests that carry it, so it never takes `X-OpenWAF-*` headers from anybody else. Print it with
+`docker exec openwaf-backend openwaf labels key` and add `engineKey: <key>` to the middleware in Traefik's dynamic
+configuration (it needs this repository's plugin from this change on, or the first catalog release with `engineKey`
+after v0.1.0). The engine rules decide what an app may change (`labels:` in `openwaf.yml`; by default only stricter:
+`mode=block`, a higher paranoia level). Headers like `X-OpenWAF-Mode` sent by clients are removed. A request is inspected once:
 with the OpenWAF middleware **on the entrypoint**, Traefik runs it before the router's middlewares, so an app's own
 instance is skipped (logged; `openwaf sites` shows it) - tune those apps in `openwaf.yml` (`sites:`). Details:
 [docs/configuration.md](docs/configuration.md#plugin-options-traefik-middleware).
@@ -222,7 +227,7 @@ Only with `OPENWAF_API=on`. `Authorization: Bearer <token>` on every call except
 `POST /api/exclusions`, `DELETE /api/exclusions/{n}`, `PUT /api/custom-rules`, `GET|POST /api/rate-limits`,
 `POST /api/rate-limits/presets/{login|api}`, `DELETE /api/rate-limits/{name}`, `PUT /api/labels`.
 Every change of `openwaf.yml` (and `POST /api/apply`) takes `?dry_run=true`: validated and generated, nothing saved,
-applied or audited (`POST /api/lists/update?dry_run=true` is refused with 400) - the answer has the `diff` of `openwaf.yml` (apply: the rule files that would change). `GET /api/stats?hours=24`
+applied or audited (`POST /api/lists/update?dry_run=true` is refused with 400) - the answer has the `diff` of `openwaf.yml` (apply: the rule files that would change) and its `config_hash`; send that back as `?expect=<config_hash>` with the real change and it is refused with 409 (`stale_preview: true`) if `openwaf.yml` changed since the preview. Query parameters a route does not know are refused with 400. `GET /api/stats?hours=24`
 returns event counts over time per label and the top rules, IPs, countries, sites and categories of the attacks.
 
 ### Development

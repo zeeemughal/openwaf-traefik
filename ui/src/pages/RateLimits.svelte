@@ -48,8 +48,8 @@
     const body: RateLimitInput = { ...form, methods: [...form.methods] };
     change = {
       title: form.replace ? `Replace rate limit ${body.name}` : `Add rate limit ${body.name}`,
-      preview: () => api.addRateLimit(body, true),
-      commit: () => api.addRateLimit(body),
+      preview: () => api.addRateLimit(body, { dryRun: true }),
+      commit: (expect) => api.addRateLimit(body, { expect }),
       successText: `Rate limit ${body.name} saved and applied`,
     };
   }
@@ -62,8 +62,8 @@
         name === 'login'
           ? 'Login brute force: 20 POSTs to login pages per 5 minutes and IP, then a 15 minute ban.'
           : 'API budget: 300 requests to /api/ per minute and IP.',
-      preview: () => api.addRatePreset(name, site, true),
-      commit: () => api.addRatePreset(name, site),
+      preview: () => api.addRatePreset(name, site, { dryRun: true }),
+      commit: (expect) => api.addRatePreset(name, site, { expect }),
       successText: `Preset ${name} added and applied`,
     };
   }
@@ -71,45 +71,18 @@
   function remove(name: string) {
     change = {
       title: `Remove rate limit ${name}`,
-      preview: () => api.removeRateLimit(name, true),
-      commit: () => api.removeRateLimit(name),
+      preview: () => api.removeRateLimit(name, { dryRun: true }),
+      commit: (expect) => api.removeRateLimit(name, { expect }),
       destructive: true,
       confirmLabel: 'Remove',
       successText: `Rate limit ${name} removed`,
     };
   }
 
-  function edit(rule: RateLimit) {
-    // only the rule's own fields: the list's `index` is not part of a rule (the API rejects unknown fields)
-    const {
-      name,
-      limit,
-      window,
-      site,
-      path,
-      match,
-      methods,
-      count_static,
-      action,
-      penalty,
-      status,
-      enabled,
-    } = rule;
-    form = {
-      name,
-      limit,
-      window,
-      site,
-      path,
-      match,
-      methods: [...methods],
-      count_static,
-      action,
-      penalty,
-      status,
-      enabled,
-      replace: true,
-    };
+  function edit(rule: RateLimit & { index: number }) {
+    // the rule's own fields: the list's `index` is not part of a rule (the API rejects unknown fields)
+    const { index: _index, ...fields } = rule;
+    form = { ...fields, methods: [...fields.methods], replace: true };
     document.getElementById('rate-form')?.scrollIntoView?.({ block: 'nearest' });
   }
 </script>

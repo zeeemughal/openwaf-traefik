@@ -214,6 +214,7 @@ const STATUS = {
   sites: { 'shop.example.com': 'block', 'new.example.com': 'monitor', 'legacy.example.com': 'off' },
   counts: { ip_allow: 1, ip_block: 2, exclusions: 2, access_rules: 0, url_allow: 1, custom_rules: true },
   rules_in_sync: true,
+  engine_key: true,
 };
 
 const DISCOVERED = [
@@ -388,7 +389,7 @@ async function mockApi(page: Page) {
       return json({ rules: CONFIG.rate_limits.map((r, index) => ({ index, ...r })) });
     }
     if (url.searchParams.get('dry_run'))
-      return json({ ok: true, dry_run: true, change: {}, diff: DIFF, files: {} });
+      return json({ ok: true, dry_run: true, config_hash: 'h', change: {}, diff: DIFF, files: {} });
     return json({ ok: true });
   });
 }

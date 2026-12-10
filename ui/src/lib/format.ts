@@ -42,3 +42,13 @@ export function splitList(text: string): string[] {
 export function pretty(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
+
+// Bidi overrides / isolates / marks, zero-width characters and other invisible or control characters: in text an
+// attacker controls (paths, user agents in the logs) they can make a confirmation read differently than it acts.
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** `text` with invisible / direction-changing characters shown as \u{...} escapes (for confirm texts). */
+export function visible(text: string): string {
+  return text.replace(INVISIBLE, (c) => `\\u{${c.codePointAt(0)?.toString(16).padStart(4, '0')}}`);
+}

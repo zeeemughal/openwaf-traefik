@@ -12,6 +12,7 @@
   import { Resource, messageOf } from '../lib/resource.svelte';
 
   const config = new Resource(() => api.config());
+  const status = new Resource(() => api.status());
   let change = $state<PendingChange | null>(null);
   let mode = $state<GlobalMode>('block');
   let labels = $state({ allowed: true, stricter_only: true, exclude_rules: '' });
@@ -24,6 +25,7 @@
   let busy = $state('');
 
   async function load() {
+    void status.reload();
     await config.reload();
     if (config.data) {
       mode = config.data.mode;
@@ -45,8 +47,8 @@
         value === 'monitor'
           ? 'Monitor logs attacks but lets them through (OpenWAF rules such as IP and country blocks still enforce).'
           : 'Block stops requests over the anomaly threshold.',
-      preview: () => api.setMode(value, true),
-      commit: () => api.setMode(value),
+      preview: () => api.setMode(value, { dryRun: true }),
+      commit: (expect) => api.setMode(value, { expect }),
       destructive: value === 'monitor',
       successText: `Global mode set to ${value}`,
     };
@@ -64,8 +66,8 @@
       description: body.stricter_only
         ? 'Apps may only make protection stricter.'
         : 'Apps may also relax protection: only if you trust everybody who can set Traefik / Docker labels.',
-      preview: () => api.setLabels(body, true),
-      commit: () => api.setLabels(body),
+      preview: () => api.setLabels(body, { dryRun: true }),
+      commit: (expect) => api.setLabels(body, { expect }),
       destructive: !body.stricter_only,
       successText: 'Label settings saved and applied',
     };
@@ -77,7 +79,7 @@
       description:
         'Generates the rules from openwaf.yml and reloads the engine (the previous rules are restored if it rejects them).',
       preview: () => api.applyPreview(),
-      commit: () => api.apply(),
+      commit: (expect) => api.apply({ expect }),
       confirmLabel: 'Apply',
       successText: 'Rules applied',
     };
@@ -139,6 +141,13 @@
 
   <section class="card">
     <h2>Per-app settings (labels)</h2>
+    {#if status.data && !status.data.engine_key && config.data?.labels.allowed && !config.data.labels.stricter_only}
+      <Notice tone="warn">
+        No engine key: the engine ignores per-app settings that relax protection (stricter ones apply). Run
+        <code>docker exec openwaf-backend openwaf labels key</code> and set the key as <code>engineKey</code> on
+        the inspecting OpenWAF middleware in Traefik.
+      </Notice>
+    {/if}
     <form onsubmit={saveLabels} class="stack">
       <label class="check">
         <input type="checkbox" bind:checked={labels.allowed} /> Apps may set mode / paranoia with labels

@@ -51,13 +51,25 @@ HOST_NORMALISER = (
 PATH_T = "t:none,t:urlDecodeUni,t:normalizePath"
 ANON_MSG = {"tor": "Tor exit node", "vpn": "VPN network", "datacenter": "Datacenter / hosting network"}
 ACCESS_ORDER = {"block": 0, "only": 1}
-# rate limits: a static file is GET/HEAD for one of these extensions with no script earlier in the path
-# (/wp-login.php/x.css runs wp-login.php - PATH_INFO - so it is never "static")
-STATIC_RX = r"\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|eot|otf|mp4|webm|mp3)$"
-SCRIPT_SEGMENT_RX = r"\.(?:php[0-9]?|phtml|phar|pl|py|cgi|fcgi|asp|aspx|jsp|shtml)/"
+# rate limits: a static file is GET/HEAD for one of these extensions with no script earlier in the path and no `;`
+# (/wp-login.php/x.css runs wp-login.php - PATH_INFO; Tomcat / Spring drop `;...` path parameters, so /api/x;.js is
+# /api/x - neither is "static"). The plugin's skipStaticFiles check (plugin/openwaf.go isStatic) mirrors this.
+# shared with the plugin (plugin/testdata/static-files.json; tests compare both sides with it)
+STATIC_EXTENSIONS = ("css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp",
+                     "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3", "ogg", "wav")  # fmt: skip
+SCRIPT_EXTENSIONS = ("php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar", "pl", "py", "cgi", "fcgi",
+                     "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm",
+                     "shtml")  # fmt: skip
+STATIC_RX = r"\.(?:" + "|".join(STATIC_EXTENSIONS) + ")$"
+SCRIPT_SEGMENT_RX = r"\.(?:" + "|".join(SCRIPT_EXTENSIONS) + r")\.*/"  # trailing dots: Windows drops them
+NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;|%"  # %: still encoded after decoding (encoded twice)
+RATE_SENTINEL = 9000000  # counter value of an episode already logged (> every limit + concurrency; 7 digits)
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
-# per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients
+# per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
+# rules act on them only together with the engine key (enginekey.py)
+LABEL_KEY_HEADER = "REQUEST_HEADERS:X-OpenWAF-Key"
+LABEL_FLAG = ("TX:OPENWAF_LABELS", "@eq 1", "t:none")  # set by the key rule
 LABEL_MODE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Mode"
 LABEL_PARANOIA_HEADER = "REQUEST_HEADERS:X-OpenWAF-Paranoia"
 LABEL_EXCLUDE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Exclude"  # ",942100,tag:attack-sqli,"
@@ -76,6 +88,7 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
+    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = per-app settings are ignored
 
 
 @dataclass
@@ -401,33 +414,77 @@ def site_rules(build: _Build) -> list[str]:
     return out
 
 
+def engine_key_rules(build: _Build) -> list[str]:
+    """Before everything that may `allow`: mask the engine key in the audit log (always - also when no key is
+    configured, a plugin may still send one), and mark requests that carry the right key (tx.openwaf_labels = 1).
+    The rule holds the key's SHA-1, not the key."""
+    out = [
+        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,'
+        f'sanitiseRequestHeader:{LABEL_KEY_HEADER.split(":", 1)[1]}"'
+    ]
+    digest = build.ctx.engine_key_sha1
+    if labels_relaxing(build):
+        out.append(
+            f'SecRule {LABEL_KEY_HEADER} "@streq {digest}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,t:hexEncode,'
+            'pass,nolog,setvar:tx.openwaf_labels=1"'
+        )
+    return out
+
+
+def labels_relaxing(build: _Build) -> bool:
+    """Label settings that relax protection (monitor, off, exclusions, setting a lower paranoia level, failOpen /
+    skipStaticFiles from settings instances) are generated only when openwaf.yml allows them and the engine key is
+    set - they apply only on requests that carry the key. Settings that tighten protection (mode=block, a higher
+    paranoia level) need no key: whoever sends them only tightens the inspection of their own request."""
+    labels = build.cfg.labels
+    return labels.allowed and not labels.stricter_only and bool(build.ctx.engine_key_sha1)
+
+
 def relax_rule(build: _Build) -> list[str]:
     """Tell the plugin (response header X-OpenWAF-Labels-Relax) that per-app settings may relax protection, so it
-    honours failOpen / skipStaticFiles from a settings-only instance. First rule: set on every inspected request."""
-    labels = build.cfg.labels
-    if not labels.allowed or labels.stricter_only:
+    honours failOpen / skipStaticFiles from a settings-only instance. Early: set on every inspected request that
+    carries the engine key."""
+    if not labels_relaxing(build):
         return []
-    return [f'SecAction "id:{ruleids.LABEL_RELAX},phase:1,t:none,pass,nolog,setenv:{RELAX_ENV}=1"']
+    return chain(ruleids.LABEL_RELAX, [LABEL_FLAG], "pass,nolog", f"setenv:{RELAX_ENV}=1")
 
 
 def rate_key(rule: RateLimit) -> str:
-    """Collection variable name of a rate rule: stable while the name stays (counters survive other edits)."""
-    return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:10]
+    """Collection variable of a rate rule: stable while the name stays (counters survive edits of other rules), short
+    (the per-IP record is small, see ruleids.RATE_COLLECTIONS)."""
+    return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:6]
+
+
+# how each collection is opened for the client IP (session / user have their own actions; the key prefix keeps the
+# records apart from anything else keyed by the address)
+RATE_INIT = {
+    "resource": "initcol:resource=rl:%{REMOTE_ADDR}",
+    "session": "setsid:rl:%{REMOTE_ADDR}",
+    "user": "setuid:rl:%{REMOTE_ADDR}",
+}
 
 
 def rate_rules(build: _Build) -> list[str]:
     """Rate limits (ported from OpenWAF for aaPanel, AWS WAF style): per client IP (REMOTE_ADDR after mod_remoteip)
-    and rule, a fixed window; while over the limit the IP gets the rule's status with Retry-After, optionally banned
-    for `penalty` seconds. One log event per IP / rule / episode: repeats are nolog and switch the audit log off.
-    `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules)."""
+    and rule, a fixed window; while over the limit the IP gets the rule's status with Retry-After (the time left),
+    optionally banned for `penalty` seconds. One log event per IP / rule / episode: repeats are nolog and switch the
+    audit log off. `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules).
+
+    One variable per rule and IP: the counter, created with the window as its expiry. It counts up to limit + 1;
+    the first request that finds it over the limit is answered and logged and sets it to RATE_SENTINEL (with a
+    penalty its expiry also moves to `penalty` seconds from now - the ban); requests that find the sentinel are
+    repeats (not logged). "Over the limit", not "exactly limit + 1": ModSecurity merges concurrent increments, so
+    parallel requests can skip a value. Rules are spread over the IP-keyed collections (at most
+    RATE_RULES_PER_COLLECTION per record); a collection is only opened when one of its rules applies."""
     rules = [rule for rule in build.cfg.rate_limits if rule.enabled]
     if not rules:
         return []
-    initcol, static_reset, static_flag = ruleids.RATE_SHARED
-    out = [
-        "SecMarker OPENWAF_RATE_BEGIN",
-        f'SecAction "id:{initcol},phase:1,t:none,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"',
-    ]
+    keys = [rate_key(rule) for rule in rules]
+    if len(set(keys)) != len(keys):  # 24-bit name hashes: practically never, but never silently share a counter
+        raise GenerateError("two rate limit names have the same counter key - rename one of them")
+    collection_of = [ruleids.rate_collection(rule.name) for rule in rules]
+    out = ["SecMarker OPENWAF_RATE_BEGIN"]
+    static_reset, static_flag = ruleids.RATE_SHARED
     if any(not rule.count_static for rule in rules):
         out.append(f'SecAction "id:{static_reset},phase:1,t:none,pass,nolog,setvar:tx.openwaf_static=0"')
         out += chain(
@@ -435,53 +492,66 @@ def rate_rules(build: _Build) -> list[str]:
             [
                 ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
                 ("REQUEST_FILENAME", "@rx " + esc(STATIC_RX), PATH_T + ",t:lowercase"),
-                ("REQUEST_FILENAME", "!@rx " + esc(SCRIPT_SEGMENT_RX), PATH_T + ",t:lowercase"),
+                ("REQUEST_FILENAME", "!@rx " + esc(NOT_STATIC_RX), PATH_T + ",t:lowercase"),
             ],
             "pass,nolog",
             "setvar:tx.openwaf_static=1",
         )
-    for n, rule in enumerate(rules, start=1):
+    # 1. which rules apply to this request (tx.<key> = 1), and so which collections are needed
+    for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):
         base = BLOCKS["rate_limits"].id(n)
-        key = rate_key(rule)
-        upper = key.upper()
-        block = rule.action == "block"
-        penalty = rule.penalty if block else 0
-        act = f"deny,status:{int(rule.status)}" if block else "pass"
-        retry = f",setenv:{RETRY_ENV}={penalty or rule.window}" if block else ""
         conds: list[Condition] = []
         if rule.path:
             conds.append(path_cond(rule.path, rule.match, fold_case=True))
         if rule.site:
             conds.append(host_cond(build, rule.site))
         if rule.methods:
-            conds.append(("REQUEST_METHOD", "@within " + " ".join(rule.methods), "t:none"))
+            conds.append(("REQUEST_METHOD", "@rx ^(?:" + "|".join(rule.methods) + ")$", "t:none"))
         if not rule.count_static:
             conds.append(("TX:OPENWAF_STATIC", "!@eq 1", "t:none"))
-        flag = f"setvar:tx.{key}=1"
+        flags = f"setvar:tx.{key}=1,setvar:tx.openwaf_rl_{collection}=1"
         if conds:
-            out += chain(base, conds, "pass,nolog", flag)
+            out += chain(base, conds, "pass,nolog", flags)
         else:
-            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flag}"')
-        if penalty:
-            out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 1},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule IP:{upper}_BAN "@eq 1" "t:none,ctl:auditEngine=Off,setenv:{RETRY_ENV}={penalty}"')
-        out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
-        out.append(f'    SecRule &IP:{upper}_C "@eq 0" "t:none,setvar:ip.{key}_c=0,expirevar:ip.{key}_c={rule.window}"')
-        out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 3},phase:1,t:none,pass,nolog,setvar:ip.{key}_c=+1"')
-        first = f"setvar:ip.{key}_l=1,expirevar:ip.{key}_l={penalty or rule.window}"
-        if penalty:
-            first += f",setvar:ip.{key}_ban=1,expirevar:ip.{key}_ban={penalty}"
+            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
+    # 2. open the needed collections for the client IP
+    for collection in [c for c in ruleids.RATE_COLLECTIONS if c in collection_of]:
         out.append(
-            f'SecRule TX:{upper} "@eq 1" "id:{base + 4},phase:1,t:none,{act},log,auditlog,'
+            f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
+            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}"'
+        )
+    # 3. count, answer, log once
+    for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):
+        base = BLOCKS["rate_limits"].id(n)
+        var, VAR, flag = f"{collection}.{key}", f"{collection.upper()}:{key.upper()}", f"TX:{key.upper()}"
+        limit = int(rule.limit)
+        block = rule.action == "block"
+        act = f"deny,status:{int(rule.status)}" if block else "pass"
+        # Retry-After = the seconds left (the counter's expiry minus now), set right before the answer
+        retry = (
+            f",setvar:tx.openwaf_retry=%{{{collection}.__expire_{key}}},setvar:tx.openwaf_retry=-%{{TIME_EPOCH}},"
+            f"setenv:{RETRY_ENV}=%{{tx.openwaf_retry}}"
+            if block
+            else ""
+        )
+        ban = f",expirevar:{var}={rule.penalty}" if block and rule.penalty else ""
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 1},phase:1,t:none,pass,nolog,chain"')
+        # +0, not =0: an absolute value from a request that started before a ban would overwrite the ban when the
+        # parallel requests are stored (ModSecurity merges relative updates, absolute ones win)
+        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=+0,expirevar:{var}={rule.window}"')
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
+        out.append(f'    SecRule {VAR} "@le {limit}" "t:none,setvar:{var}=+1"')
+        out.append(
+            f'SecRule {flag} "@eq 1" "id:{base + 3},phase:1,t:none,{act},log,auditlog,'
             f"msg:'Rate limit exceeded [{_label(rule.name)}]: more than {int(rule.limit)} requests in {rule.window} s',"
-            f"logdata:'%{{ip.{key}_c}} requests in the current window',"
+            f"logdata:'more than {int(rule.limit)} requests in the current window',"
             "tag:'openwaf',tag:'openwaf/ratelimit',severity:2,chain\""
         )
-        out.append(f'    SecRule IP:{upper}_C "@gt {int(rule.limit)}" "t:none,chain"')
-        out.append(f'    SecRule &IP:{upper}_L "@eq 0" "t:none,{first}{retry}"')
+        out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
+        out.append(f'    SecRule {VAR} "@lt {RATE_SENTINEL}" "t:none,setvar:{var}={RATE_SENTINEL}{ban}{retry}"')
         if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
-            out.append(f'SecRule TX:{upper} "@eq 1" "id:{base + 5},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule IP:{upper}_C "@gt {int(rule.limit)}" "t:none,ctl:auditEngine=Off{retry}"')
+            out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
+            out.append(f'    SecRule {VAR} "@ge {RATE_SENTINEL}" "t:none,ctl:auditEngine=Off{retry}"')
     out.append("SecMarker OPENWAF_RATE_END")
     return out
 
@@ -489,8 +559,11 @@ def rate_rules(build: _Build) -> list[str]:
 def label_rules(build: _Build) -> list[str]:
     """Per-app settings from the plugin's X-OpenWAF-* headers (Traefik / Docker labels), within openwaf.yml
     `labels:`. Run after the global and per-site settings (labels win), before the monitor threshold rule.
-    stricter_only: only mode=block and a higher paranoia level apply. Exclusions only for refs listed in
-    labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every allowed ref is its own rule)."""
+
+    Tightening settings - mode=block and a higher paranoia level (blocking and detection level are each only
+    raised) - apply without the engine key (labels_relaxing explains why). Relaxing settings (stricter_only: false)
+    apply only on requests with the engine key (LABEL_FLAG): monitor, off, setting the paranoia level, exclusions for
+    refs listed in labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every ref is its own rule)."""
     labels = build.cfg.labels
     if not labels.allowed:
         return []
@@ -499,40 +572,37 @@ def label_rules(build: _Build) -> list[str]:
         f'SecRule {LABEL_MODE_HEADER} "@streq block" "id:{mode_ids["block"]},phase:1,t:none,pass,nolog,'
         'setvar:tx.openwaf_monitor=0"'
     ]
-    if not labels.stricter_only:
-        out.append(
-            f'SecRule {LABEL_MODE_HEADER} "@streq monitor" "id:{mode_ids["monitor"]},phase:1,t:none,pass,nolog,'
-            'setvar:tx.openwaf_monitor=1"'
+    for level in (2, 3, 4):
+        header = (LABEL_PARANOIA_HEADER, f"@streq {level}", "t:none")
+        # only raise them: blocking where it is lower, detection where it is lower (CRS 901500 rejects detection <
+        # blocking; a site may detect at a higher level than it blocks)
+        out += chain(ruleids.LABEL_RAISE[level], [header, ("TX:BLOCKING_PARANOIA_LEVEL", f"@lt {level}", "t:none")],
+                     "pass,nolog", f"setvar:tx.blocking_paranoia_level={level}")  # fmt: skip
+        out += chain(
+            ruleids.LABEL_DETECTION[level],
+            [header, ("TX:DETECTION_PARANOIA_LEVEL", f"@lt {level}", "t:none")],
+            "pass,nolog",
+            f"setvar:tx.detection_paranoia_level={level}",
         )
-        # off: the CRS is switched off for this request; OpenWAF's own rules above (lists, countries, access rules,
-        # rate limits) have already run
-        out.append(
-            f'SecRule {LABEL_MODE_HEADER} "@streq off" "id:{mode_ids["off"]},phase:1,t:none,pass,nolog,'
-            'ctl:ruleEngine=Off"'
-        )
+    if not labels_relaxing(build):
+        return out
+    out += chain(mode_ids["monitor"], [LABEL_FLAG, (LABEL_MODE_HEADER, "@streq monitor", "t:none")], "pass,nolog",
+                 "setvar:tx.openwaf_monitor=1")  # fmt: skip
+    # off: the CRS is switched off for this request; OpenWAF's own rules above (lists, countries, access rules, rate
+    # limits) have already run
+    out += chain(mode_ids["off"], [LABEL_FLAG, (LABEL_MODE_HEADER, "@streq off", "t:none")], "pass,nolog",
+                 "ctl:ruleEngine=Off")  # fmt: skip
     for level, rule_id in ruleids.LABEL_PARANOIA.items():
         levels = f"setvar:tx.blocking_paranoia_level={level},setvar:tx.detection_paranoia_level={level}"
-        if not labels.stricter_only:
-            out.append(
-                f'SecRule {LABEL_PARANOIA_HEADER} "@streq {level}" "id:{rule_id},phase:1,t:none,pass,nolog,{levels}"'
-            )
-        elif level > 1:  # only raise it
-            out += chain(
-                rule_id,
-                [
-                    (LABEL_PARANOIA_HEADER, f"@streq {level}", "t:none"),
-                    ("TX:BLOCKING_PARANOIA_LEVEL", f"@lt {level}", "t:none"),
-                ],
-                "pass,nolog",
-                levels,
-            )
-    if not labels.stricter_only:
-        for n, ref in enumerate(labels.exclude_rules, start=1):
-            ctl = f"ctl:ruleRemoveByTag={ref[4:]}" if ref.startswith("tag:") else f"ctl:ruleRemoveById={ref}"
-            out.append(
-                f'SecRule {LABEL_EXCLUDE_HEADER} "@contains {esc("," + ref + ",")}" '
-                f'"id:{BLOCKS["label_exclusions"].id(n)},phase:1,t:none,pass,nolog,{ctl}"'
-            )
+        out += chain(rule_id, [LABEL_FLAG, (LABEL_PARANOIA_HEADER, f"@streq {level}", "t:none")], "pass,nolog", levels)
+    for n, ref in enumerate(labels.exclude_rules, start=1):
+        ctl = f"ctl:ruleRemoveByTag={ref[4:]}" if ref.startswith("tag:") else f"ctl:ruleRemoveById={ref}"
+        out += chain(
+            BLOCKS["label_exclusions"].id(n),
+            [LABEL_FLAG, (LABEL_EXCLUDE_HEADER, f"@contains {esc(',' + ref + ',')}", "t:none")],
+            "pass,nolog",
+            ctl,
+        )
     return out
 
 
@@ -601,6 +671,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     before = [
         HEADER,
         HOST_NORMALISER,
+        *engine_key_rules(build),
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),

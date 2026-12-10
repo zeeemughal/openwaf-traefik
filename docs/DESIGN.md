@@ -161,7 +161,19 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Per-app settings (labels).** The plugin options `mode`, `paranoia`, `excludeRules` go to the engine as
   `X-OpenWAF-Mode/-Paranoia/-Exclude`; every `X-OpenWAF-*` header from a client is deleted from the request (before
   the engine copy is built and before the app sees it). The generated rules apply them after the global and per-site
-  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. Defaults are the secure choice:
+  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10): the
+  engine must not take these headers from whoever reaches it - an older plugin (the catalog v0.1.0 does not strip
+  them) or another proxy forwards a client's own `X-OpenWAF-Mode: off`. The backend creates a random key
+  (`openwaf labels key`, `$OPENWAF_DATA/engine-key`), the inspecting middleware sends it (`engineKey` ->
+  `X-OpenWAF-Key`), and every label rule (and the relax announcement) is chained on `tx.openwaf_labels`, set by
+  `SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq <sha1>" "t:sha1,t:hexEncode"` - the rules hold the SHA-1, not the
+  key (ModSecurity 2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant). No key file:
+  no label rules at all (fail safe). `sanitiseRequestHeader` masks the header in the audit log (verified in the e2e
+  engine: `"X-OpenWAF-Key":"****..."`), the collector drops it too; the CLI is the only interface that prints the
+  key. Both checks run before the first rule that can `allow`. Considered: the key in `openwaf.yml` (simplest to
+  write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit trail - would need
+  redaction) and a plugin-version handshake (cannot authenticate anything). Not covered: whoever can read Traefik's
+  dynamic configuration or API can read the key - with it they get exactly what `labels:` allows an app. Defaults are the secure choice:
   `allowed: true`, `stricter_only: true` (only `mode=block` and a higher paranoia; set `false` on single-owner servers).
   ModSecurity 2 does not expand macros in `ctl:` (tested: `ctl:ruleRemoveById=%{TX.1}` removes nothing), so app
   exclusions need an admin allowlist (`labels.exclude_rules`), one generated rule per entry. Label `off` switches
@@ -188,11 +200,27 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Rate limits** (ported from OpenWAF aaPanel; same ids 4104xxx): per IP (`REMOTE_ADDR` after `mod_remoteip`),
   fixed window, block only while over the limit, optional penalty ban, one log event per episode (repeats `nolog`
   + `ctl:auditEngine=Off`; `count` rules have no repeat rule at all, so attacks in the same request are still
-  audit-logged). Counters are keyed by a hash of the rule name (stable across edits of other rules). They live in the
-  image's `SecDataDir` (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the
-  engine restarts; there is no "reset counters" command (the backend cannot reach the engine's data dir; restart the
-  engine). `penalty` is capped at 3600 s: ModSecurity drops a per-IP record `SecCollectionTimeout` (3600 s) after its
-  last write, and a banned IP causes no writes. Requests the plugin skips (`skipStaticFiles`) are never counted.
+  audit-logged). One variable per rule and IP, keyed by a hash of the rule name (stable across edits of other rules):
+  the counter, created (relative +0) with the window as its expiry, counting up to limit + 1; the first request
+  that finds it over the limit is answered and logged and sets it to a sentinel (a `penalty` moves its expiry to
+  `penalty` s from then - the ban); requests that find the sentinel are repeats. "Over", not "exactly limit + 1":
+  ModSecurity merges parallel increments, so the counter can skip values. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
+  the e2e engine: ModSecurity 2 keeps all variables of one collection key in one SDBM record of ~1 KB and silently
+  does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
+  rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
+  spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
+  `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
+  applies (custom rules must not initialise these collections). A rule's collection is a hash of its name
+  (`ruleids.rate_collection`) - with the position, removing a rule moved others to another collection, resetting
+  their counters and lifting bans (review of #13; e2e: a ban survives removing four rules before it). `ip` is left
+  to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
+  before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
+  record. Custom collection names (`initcol:foo=...`) are
+  created but cannot be read back in ModSecurity 2 (tested). Counters live in the image's `SecDataDir`
+  (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the engine restarts; there
+  is no "reset counters" command (the backend cannot reach the engine's data dir; restart the engine). `penalty` is
+  capped at 3600 s: ModSecurity drops a per-IP record `SecCollectionTimeout` (3600 s) after its last write, and a
+  banned IP causes no writes. Requests the plugin skips (`skipStaticFiles`) are never counted.
   `Retry-After` comes from `setenv:OPENWAF_RETRY` + `Header always set` in `engine/waf-vhosts.conf`; the
   plugin passes it on. The plugin inspects once per chain, so a request is counted once.
 - **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
@@ -205,8 +233,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   differences to the published repo are reported as a warning, not a failure - every plugin change here is ahead of
   the catalog until a maintainer copies it over (the workflow token cannot push to another repo).
 - **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
-  pull requests (no push) and pushes `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN`
-  (`packages: write` only in that job); actions pinned by commit SHA.
+  pull requests in a job with a read-only token (no push), and a separate tag-only job pushes
+  `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN` (`packages: write` only there, so a pull
+  request's Dockerfile steps never run next to a write token). Every action in every workflow is pinned by commit SHA
+  and no job persists the checkout token.
 
 ## Web UI decisions
 - **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +
@@ -219,8 +249,13 @@ Made while building the backend (simplest secure option where the spec left a ch
   refused from the Traefik network).
 - **Login = the API token** (no user database), kept in `sessionStorage` only, sent as a bearer token; 401 signs out.
 - **Preview before every change**: REST changes take `?dry_run=true` (`Service(dry_run=True)`): mutate, validate,
-  generate and lint, return the `openwaf.yml` diff - nothing saved, applied or audited. `POST /api/apply?dry_run=true`
-  lists the rule files that would change. The engine's `httpd -t` only runs on the real change, so the UI also
+  generate and lint, return the `openwaf.yml` diff - nothing saved, applied, audited or collected, without waiting
+  for the apply lock. `POST /api/apply?dry_run=true` lists the rule files that would change. **The commit is bound to
+  the preview** (review of #11): the preview returns `config_hash` (SHA-256 of `openwaf.yml` as read), the UI sends
+  it back as `?expect=`, and the change is refused with 409 (`stale_preview: true`) when `openwaf.yml` changed in between (checked under the
+  lock) - so "remove exclusion #0" can never remove a different exclusion than the one shown. Unknown query
+  parameters are refused on every route (400, `api.StrictQueryRoute`; a test walks `app.routes`): a misspelt
+  `?dryrun=true` never makes the real change. The engine's `httpd -t` only runs on the real change, so the UI also
   shows a rejected apply and its rollback. Destructive or relaxing changes have an in-page confirm (no `alert()` /
   `confirm()`, banned by the linter together with `{@html}` / `innerHTML`).
 - **Strict headers on every answer** (shared include, `always`): CSP `default-src 'self'` without `unsafe-inline`

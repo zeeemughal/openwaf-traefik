@@ -93,7 +93,9 @@ CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
 CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 """
 
-RATE_REPEAT_RE = re.compile(r"\bIP:rl[0-9a-f]+_(?:c|ban)\b", re.I)  # a repeat hit of a rate limit (no rule message)
+# a repeat hit of a rate limit (no rule message): its counter variable (older versions: IP:rl<hash>_c / _ban)
+RATE_REPEAT_RE = re.compile(r"\b(?:IP|RESOURCE|SESSION|USER):rl[0-9a-f]+(?:_(?:c|ban))?\b", re.I)
+SECRET_HEADER = "x-openwaf-key"  # the plugin's engine key (enginekey.py)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -334,9 +336,12 @@ def store(
         body = "\n".join(x if isinstance(x, str) else json.dumps(x) for x in body)
     if isinstance(body, str) and len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n... [truncated]"
+    headers = request.get("headers", {})
+    if isinstance(headers, dict):  # the engine masks it already (sanitiseRequestHeader); never store it anyway
+        headers = {k: ("(removed)" if str(k).lower() == SECRET_HEADER else v) for k, v in headers.items()}
     detail = {
         "transaction": transaction,
-        "request": {"request_line": line, "headers": request.get("headers", {}), "body": body or ""},
+        "request": {"request_line": line, "headers": headers, "body": body or ""},
         "response": {"status": response.get("status"), "headers": response.get("headers", {})},
         "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"},
     }
@@ -379,9 +384,17 @@ class Collector:
     """Incremental audit log -> SQLite. State (offset, inode) in <state_dir>/collector.json."""
 
     def __init__(
-        self, audit_log: str, db_path: str, state_dir: str, geo_lookup: Callable[[str], str] | None = None
+        self,
+        audit_log: str,
+        db_path: str,
+        state_dir: str,
+        geo_lookup: Callable[[str], str] | None = None,
+        secrets: list[str] | None = None,
     ) -> None:
         self.audit_log = audit_log
+        # values never stored, wherever they appear in an entry (the engine key: a rule's msg / logdata could quote
+        # the header the engine masks only in the request headers)
+        self.secrets = [secret for secret in secrets or [] if secret]
         self.db_path = db_path
         self.state_file = os.path.join(state_dir, "collector.json")
         self.lock_file = os.path.join(state_dir, "collector.lock")
@@ -450,8 +463,11 @@ class Collector:
                     line = raw.strip()
                     if not line:
                         continue
+                    text = line.decode("utf-8", "replace")
+                    for secret in self.secrets:
+                        text = text.replace(secret, "(removed)")
                     try:
-                        entry, _ = decoder.raw_decode(line.decode("utf-8", "replace"))
+                        entry, _ = decoder.raw_decode(text)
                     except ValueError:
                         continue
                     if isinstance(entry, dict) and store(conn, entry, modes, self.geo_lookup, low_score):

@@ -12,7 +12,13 @@ from __future__ import annotations
 import re
 from typing import Any, TypedDict
 
+from . import enginekey
 from .config import Labels
+
+NO_KEY = (
+    "no engine key: the engine ignores per-app settings that relax protection - run `openwaf labels key` in the "
+    "backend and set the key as engineKey on the inspecting middleware"
+)
 
 
 class Settings(TypedDict, total=False):
@@ -73,11 +79,36 @@ def settings_of(options: dict[str, Any]) -> Settings:
     return out
 
 
-def analyse(chain: list[str], middlewares: dict[str, dict[str, Any]], policy: Labels) -> ChainLabels | None:
+def key_problem(options: dict[str, Any], name: str, key_sha1: str | None) -> str:
+    """Why the engine would ignore per-app settings from the inspecting middleware `name` ("" = the key is right).
+    key_sha1: the backend's engine key digest ("" = none; None = not checked). Never returns the key."""
+    if key_sha1 is None:
+        return ""
+    if not key_sha1:
+        return NO_KEY
+    sent = str(_option(options, "engineKey") or "")
+    if not sent:
+        return (
+            f"{name} has no engineKey: the engine ignores per-app settings that relax protection "
+            "(`openwaf labels key` prints the key)"
+        )
+    if enginekey.digest(sent) != key_sha1:
+        return (
+            f"the engineKey of {name} is not the backend's engine key (rotated?): per-app settings that relax "
+            "protection are ignored"
+        )
+    return ""
+
+
+def analyse(
+    chain: list[str], middlewares: dict[str, dict[str, Any]], policy: Labels, key_sha1: str | None = None
+) -> ChainLabels | None:
     """What happens to the per-app settings on a router whose middleware chain is `chain` (None: no OpenWAF
     middleware on it). Mirrors the plugin: settingsOnly instances before the first inspecting instance contribute
     settings (later ones win); the first inspecting instance inspects with its own settings overlaid by them;
-    every later instance is skipped."""
+    every later instance is skipped. With `key_sha1` (the backend's engine key digest, "" = none), settings the
+    engine would ignore because the inspecting middleware lacks the right engineKey are reported as ignored.
+    plugin/testdata/label-chains.json holds cases both this function and the plugin's tests run."""
     present = [name for name in chain if name in middlewares]
     if not present:
         return None
@@ -113,7 +144,14 @@ def analyse(chain: list[str], middlewares: dict[str, dict[str, Any]], policy: La
                     relaxed_by_settings.add(key)
         out["settings_from"] = [*pending, *([name] if own else [])]
         out["requested"] = merged
-        out["applied"], out["ignored"] = _apply_policy(merged, relaxed_by_settings, policy)
+        problem = key_problem(options, name, key_sha1)
+        if problem and policy.allowed and not policy.stricter_only:
+            # without the right key only what tightens protection applies (as with stricter_only)
+            out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
+            out["ignored"] = [{**item, "reason": problem} for item in ignored if "only where" not in item["reason"]]
+            out["ignored"] += [item for item in ignored if "only where" in item["reason"]]
+        else:
+            out["applied"], out["ignored"] = _apply_policy(merged, relaxed_by_settings, policy)
     if not out["inspected_by"] and pending:
         out["settings_from"] = pending
         out["ignored"].append(

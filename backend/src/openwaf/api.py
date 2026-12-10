@@ -7,17 +7,25 @@ Errors: OpError -> its status (409 rejected / failed, 404 not found, 400 bad inp
 openwaf.yml -> 409 with `errors`, invalid request body / parameters -> 422.
 
 Changes that edit openwaf.yml (and POST /api/apply) take `?dry_run=true`: validated and generated, nothing saved,
-applied or audited; the result has `dry_run: true` and the openwaf.yml `diff` (apply: the rule files that would
-change). The web UI shows that preview before it makes the change.
+applied or audited; the result has `dry_run: true`, the openwaf.yml `diff` (apply: the rule files that would
+change) and `config_hash`. The real change takes `?expect=<config_hash>` and is refused with 409
+(`stale_preview: true`) when openwaf.yml changed since that preview. The web UI shows the preview before it makes the
+change and always sends `expect`.
+
+Query parameters a route does not declare are refused (400): a misspelt `?dryrun=true` must never make the real
+change (StrictQueryRoute).
 """
 
 from __future__ import annotations
 
 import hmac
+import re
+from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__
@@ -36,12 +44,39 @@ from .choices import (
     RatePreset,
     SiteMode,
 )
-from .config import ConfigError
+from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import STATS_MAX_HOURS, OpError, Service
 from .settings import Settings
 
 MIN_TOKEN_LENGTH = 16
+CONFIG_HASH = r"^[0-9a-f]{64}$"
+ACTOR_RE = re.compile(r"[^A-Za-z0-9._+-]")  # what is kept of a user name (no "@": user@address stays unambiguous)
+
+
+class StrictQueryRoute(APIRoute):
+    """Refuses query parameters the route does not declare (400) - FastAPI would ignore them, and `?dryrun=true` on
+    a change would then make the real change. Checked before authentication (it reveals nothing)."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+        allowed: set[str] = set()
+        pending = [self.dependant]  # the route's parameters and those of its dependencies (e.g. `change`)
+        while pending:
+            dependant = pending.pop()
+            allowed |= {param.alias for param in dependant.query_params}
+            pending += dependant.dependencies
+
+        async def strict(request: Request) -> Response:
+            unknown = sorted(set(request.query_params) - allowed)
+            if unknown:
+                return JSONResponse(
+                    status_code=400,
+                    content={"ok": False, "error": f"unknown query parameter(s): {', '.join(unknown)}"},
+                )
+            return await handler(request)
+
+        return strict
 
 
 class StrictBody(BaseModel):
@@ -73,6 +108,17 @@ class ExclusionBody(StrictBody):
     comment: str = ""
 
 
+class ExpectedExclusion(StrictBody):
+    """DELETE /api/exclusions/{index}: what the exclusion at that position must be (any subset of its fields)."""
+
+    rules: list[str] | str | None = None
+    site: str | None = None
+    path: str | None = None
+    match: MatchType | None = None
+    target: str | None = None
+    comment: str | None = None
+
+
 class CustomRulesBody(StrictBody):
     rules: str
 
@@ -83,22 +129,25 @@ class ValidateBody(StrictBody):
 
 class ListsBody(StrictBody):
     names: list[ListName] | None = None
-    force: bool = False
+    force: bool = False  # download again even when unchanged
+    accept_large_change: bool = False  # apply the named lists the change check refused (names required)
 
 
 class RateBody(StrictBody):
+    """A rate limit rule (config.RateLimit validates it; defaults from there) plus `replace`."""
+
     name: str
     limit: int
-    window: int = 60
-    site: str = ""
-    path: str = ""
-    match: MatchType = "prefix"
-    methods: list[str] = []
-    count_static: bool = False
-    action: RateAction = "block"
-    penalty: int = 0
-    status: int = 429
-    enabled: bool = True
+    window: int = RATE_DEFAULTS["window"]
+    site: str = RATE_DEFAULTS["site"]
+    path: str = RATE_DEFAULTS["path"]
+    match: MatchType = RATE_DEFAULTS["match"]
+    methods: list[str] = RATE_DEFAULTS["methods"]
+    count_static: bool = RATE_DEFAULTS["count_static"]
+    action: RateAction = RATE_DEFAULTS["action"]
+    penalty: int = RATE_DEFAULTS["penalty"]
+    status: int = RATE_DEFAULTS["status"]
+    enabled: bool = RATE_DEFAULTS["enabled"]
     replace: bool = False
 
 
@@ -124,19 +173,30 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         raise ValueError(f"the REST API needs a token of at least {MIN_TOKEN_LENGTH} characters (OPENWAF_API_TOKEN)")
     expected = token.encode()
     app = FastAPI(title="OpenWAF for Traefik API", version=__version__, docs_url=None, redoc_url=None)
+    app.router.route_class = StrictQueryRoute
+    actor_header = (settings.api_actor_header if settings else "").lower()
 
     def auth(request: Request) -> str:
+        """The audit trail's actor: the client address; with OPENWAF_API_ACTOR_HEADER also the user a forward-auth
+        proxy in front of the UI sets ("alice@10.0.0.5"). Only a label - the token is the authentication."""
         value = request.headers.get("authorization", "")
         if not (value[:7].lower() == "bearer " and hmac.compare_digest(value[7:].strip().encode(), expected)):
             raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
-        return request.client.host if request.client else ""
+        address = request.client.host if request.client else ""
+        user = ACTOR_RE.sub("", request.headers.get(actor_header, ""))[:64] if actor_header else ""
+        return f"{user}@{address}" if user else address
 
     def service(actor: str = Depends(auth)) -> Service:
         return Service(settings, interface="api", actor=actor)
 
-    def change(actor: str = Depends(auth), dry_run: bool = Query(False)) -> Service:
-        """For changes: `?dry_run=true` previews the change (see the module docstring)."""
-        return Service(settings, interface="api", actor=actor, dry_run=dry_run)
+    def change(
+        actor: str = Depends(auth),
+        dry_run: bool = Query(False),
+        expect: str | None = Query(None, pattern=CONFIG_HASH),
+    ) -> Service:
+        """For changes: `?dry_run=true` previews the change, `?expect=<config_hash>` binds it to that preview (see
+        the module docstring)."""
+        return Service(settings, interface="api", actor=actor, dry_run=dry_run, expect=expect)
 
     @app.exception_handler(OpError)
     async def op_error(_request: Request, error: OpError) -> JSONResponse:
@@ -238,8 +298,9 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         return svc.exclusion_add(body.rules, body.site, body.path, body.match, body.target, body.comment)
 
     @app.delete("/api/exclusions/{index}")
-    def exclusion_remove(index: int, svc: Service = Depends(change)) -> Any:
-        return svc.exclusion_remove(index)
+    def exclusion_remove(index: int, body: ExpectedExclusion | None = None, svc: Service = Depends(change)) -> Any:
+        expected = body.model_dump(exclude_none=True) if body else None
+        return svc.exclusion_remove(index, expected or None)
 
     @app.put("/api/custom-rules")
     def custom_rules(body: CustomRulesBody, svc: Service = Depends(change)) -> Any:
@@ -271,7 +332,9 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     def lists_update(body: ListsBody | None = None, svc: Service = Depends(change)) -> Any:
         if svc.dry_run:  # downloads cannot be previewed: refuse rather than update for real
             raise OpError("lists update has no dry run", status=400)
+        if svc.expect is not None:  # nor be bound to a preview: refuse rather than ignore it
+            raise OpError("lists update takes no expect (it has no preview)", status=400)
         body = body or ListsBody()
-        return svc.lists_update(list(body.names) if body.names else None, body.force)
+        return svc.lists_update(list(body.names) if body.names else None, body.force, body.accept_large_change)
 
     return app

@@ -28,10 +28,12 @@ describe('XSS: log data renders as text', () => {
   it('top lists (overview)', () => {
     const { container } = render(TopList, {
       title: 'Top rules',
-      rows: [{ label: XSS.script, sub: XSS.img, count: 3, link: '#/logs' }],
+      rows: [{ label: XSS.script, sub: XSS.img, count: 3, link: ['explain', 'javascript:alert(1)'] }],
     });
     expect(container.textContent).toContain(XSS.script);
     noInjectedElements(container);
+    // a link from data stays an in-app hash route (TopList builds it with href())
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('#/explain/javascript%3Aalert(1)');
   });
 
   it('explain page (messages, raw request, suggestions)', async () => {

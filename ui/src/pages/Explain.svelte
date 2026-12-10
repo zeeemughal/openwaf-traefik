@@ -11,7 +11,7 @@
   import EventTable from '../lib/components/EventTable.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import { pretty } from '../lib/format';
+  import { pretty, visible } from '../lib/format';
   import { Resource } from '../lib/resource.svelte';
   import { href, router } from '../lib/router.svelte';
   import { exclusionFromSuggestion } from '../lib/suggestion';
@@ -26,9 +26,12 @@
     const body = exclusionFromSuggestion(suggestion, event.unique_id || String(event.id));
     change = {
       title: 'Add exclusion',
-      description: `Rules ${body.rules.toString()} will no longer apply to ${body.target || 'any variable'} on ${body.path} of ${body.site || 'all sites'}. Only do this if the request was legitimate.`,
-      preview: () => api.addExclusion(body, true),
-      commit: () => api.addExclusion(body),
+      // the path, site and target come from the attacker's request: invisible / bidi characters made visible
+      description: visible(
+        `Rules ${body.rules.toString()} will no longer apply to ${body.target || 'any variable'} on ${body.path} of ${body.site || 'all sites'}. Only do this if the request was legitimate.`,
+      ),
+      preview: () => api.addExclusion(body, { dryRun: true }),
+      commit: (expect) => api.addExclusion(body, { expect }),
       successText: 'Exclusion added and applied',
     };
   }
@@ -40,8 +43,8 @@
         list === 'block'
           ? `Every request from ${ip} will be denied.`
           : `${ip} will bypass the WAF completely.`,
-      preview: () => api.addIp(list, ip, true),
-      commit: () => api.addIp(list, ip),
+      preview: () => api.addIp(list, ip, { dryRun: true }),
+      commit: (expect) => api.addIp(list, ip, { expect }),
       destructive: list === 'allow',
       successText: `${ip} added to the ${list} list`,
     };

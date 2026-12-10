@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!--
   Every change goes through here: preview (dry run: validated + generated, the openwaf.yml diff), the user confirms,
-  then the real change (saved + applied; the engine may still reject it and the backend rolls it back).
+  then the real change (saved + applied; the engine may still reject it and the backend rolls it back). The real
+  change carries the preview's config_hash: if openwaf.yml changed in between, the backend refuses it (409, stale_preview) and the
+  user previews again - what is confirmed is exactly what was shown.
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError } from '../api';
   import type { ApplyPreview, ChangeResult } from '../api/types';
-  import { warningsOf, type PendingChange } from '../change';
+  import { isStalePreview, warningsOf, type PendingChange } from '../change';
   import { messageOf } from '../resource.svelte';
   import { toasts } from '../toast.svelte';
   import DiffView from './DiffView.svelte';
@@ -30,7 +32,7 @@
     onclose,
   }: Props = $props();
 
-  type Phase = 'previewing' | 'ready' | 'invalid' | 'committing' | 'failed';
+  type Phase = 'previewing' | 'ready' | 'invalid' | 'committing' | 'failed' | 'stale';
   let phase = $state<Phase>('ready');
   let result = $state<ChangeResult | ApplyPreview | null>(null);
   let errorText = $state('');
@@ -50,28 +52,39 @@
     }
   }
 
-  onMount(async () => {
+  async function runPreview() {
     if (!preview) return;
     phase = 'previewing';
+    result = null;
     try {
       result = await preview();
+      if (!result.config_hash) {
+        // the commit would not be bound to what was shown: refuse rather than apply unbound
+        errorText = 'the preview did not return a config hash, so this change cannot be confirmed';
+        errorList = [];
+        rollback = '';
+        phase = 'invalid';
+        return;
+      }
       phase = 'ready';
     } catch (error) {
       showError(error);
       phase = 'invalid';
     }
-  });
+  }
+
+  onMount(runPreview);
 
   async function confirm() {
     phase = 'committing';
     try {
-      const done = await commit();
+      const done = await commit(result?.config_hash);
       toasts.show('ok', successText);
       for (const warning of warningsOf(done)) toasts.show('info', warning);
       onclose(true);
     } catch (error) {
       showError(error);
-      phase = 'failed';
+      phase = isStalePreview(error) ? 'stale' : 'failed';
     }
   }
 
@@ -87,6 +100,11 @@
     <p class="muted" aria-live="polite">Checking the change (dry run)…</p>
   {:else if phase === 'invalid'}
     <ErrorNote message="This change is not valid: {errorText}" errors={errorList} />
+  {:else if phase === 'stale'}
+    <Notice tone="warn">
+      openwaf.yml changed since this preview (another tab, the CLI or MCP). Nothing was changed - preview the
+      change again to see what it does now.
+    </Notice>
   {:else if phase === 'failed'}
     <ErrorNote message="The change failed: {errorText}" errors={errorList} />
     {#if rollback}<Notice tone="warn">{rollback}</Notice>{/if}
@@ -108,7 +126,10 @@
   {/if}
 
   {#snippet footer()}
-    {#if phase === 'failed' || phase === 'invalid'}
+    {#if phase === 'stale'}
+      <button type="button" onclick={() => onclose(false)}>Cancel</button>
+      <button type="button" class="primary" onclick={runPreview}>Preview again</button>
+    {:else if phase === 'failed' || phase === 'invalid'}
       <button type="button" onclick={() => onclose(false)}>Close</button>
     {:else}
       <button type="button" disabled={phase === 'committing'} onclick={() => onclose(false)}>Cancel</button>

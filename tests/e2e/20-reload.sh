@@ -7,7 +7,8 @@ H=app.localhost
 
 echo "== live rule reload (watcher, official image unchanged)"
 check "watcher started" wait_status started
-printf '%s\n' 'SecRule REQUEST_HEADERS:X-Test "@streq block" "id:4199001,phase:1,deny,status:403,log,msg:'"'"'OpenWAF e2e rule'"'"'"' > run/rules/openwaf-before.conf
+# appended: the initial file masks the plugin's engine key in the audit log (keep that line in hand-written rules)
+printf '%s\n' 'SecRule REQUEST_HEADERS:X-Test "@streq block" "id:4199001,phase:1,deny,status:403,log,msg:'"'"'OpenWAF e2e rule'"'"'"' >> run/rules/openwaf-before.conf
 check "valid rule -> reloaded" wait_status reloaded
 expect "new rule active without restart" 403 $H -H "X-Test: block" "$U/"
 echo 'SecRule REQUEST_HEADERS:X-Test "@streq x" "id:4199002,phase:1,deny,nonsense_action"' >> run/rules/openwaf-before.conf

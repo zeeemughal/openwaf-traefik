@@ -73,11 +73,12 @@ services:
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 256
     ports: ["127.0.0.1:${OPENWAF_UI_PORT:-8090}:8080"]
     networks: [openwaf-ui]
 networks:
   traefik:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}
-  openwaf-ui:                              # the UI and the backend only
-    name: openwaf-ui
+  openwaf-ui: {}                           # the UI and the backend only (named <project>_openwaf-ui by compose)

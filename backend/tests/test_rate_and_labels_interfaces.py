@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
 
-from openwaf import audit, cli, discovery, labels, mcp_server
+from openwaf import audit, cli, discovery, enginekey, labels, mcp_server
 from openwaf.api import create_app
 from openwaf.config import Labels
 from openwaf.service import OpError, Service
@@ -71,6 +71,9 @@ def test_rate_presets(basic_config, watcher):
 
 
 def test_labels_set(basic_config, watcher):
+    from openwaf import enginekey
+
+    enginekey.create(basic_config.engine_key_file)  # label rules are generated only with an engine key
     s = svc(basic_config)
     r = s.labels_set(stricter_only=False, exclude_rules="942100,tag:attack-sqli")
     assert r["change"] == {"allowed": True, "stricter_only": False, "exclude_rules": "942100,tag:attack-sqli"}
@@ -79,7 +82,7 @@ def test_labels_set(basic_config, watcher):
     with pytest.raises(OpError, match="invalid rule"):
         s.labels_set(exclude_rules=["942100;x"])
     s.labels_set(allowed=False)
-    assert "X-OpenWAF" not in before(basic_config)
+    assert "X-OpenWAF-Mode" not in before(basic_config) and "tx.openwaf_labels" not in before(basic_config)
 
 
 # ---------------------------------------------------------------- CLI
@@ -254,7 +257,16 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     basic_config.traefik_api = "http://traefik:8080"
     with open(basic_config.config_file, "a") as f:
         f.write("labels: {stricter_only: false, exclude_rules: [913100]}\n")
+    result = svc(basic_config).sites()  # no engine key yet: only what tightens protection applies (paranoia 2)
+    early = {d["host"]: d for d in result["discovered"]}["early.example.com"]["labels"]
+    assert early["applied"] == {"paranoia": 2}
+    assert {i["setting"] for i in early["ignored"] if i["reason"] == labels.NO_KEY} == {"mode", "exclude_rules"}
+    warnings = svc(basic_config).status()["warnings"]  # review of #13, M1: visible in `openwaf status` / the UI
+    assert any("per-app settings of early@docker" in w and "no engine key" in w for w in warnings), warnings
+    key = enginekey.create(basic_config.engine_key_file)
+    middlewares[0]["plugin"]["openwaf"] = {**ENTRY, "engineKey": key}
     result = svc(basic_config).sites()
+    assert key not in json.dumps(result)  # Traefik reports the plugin options; the key is never passed on
     found = {d["host"]: d for d in result["discovered"]}
     assert found["early.example.com"]["mode"] == "monitor"
     assert found["early.example.com"]["labels"]["applied"]["exclude_rules"] == ["913100"]
@@ -262,7 +274,7 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     assert "labels" not in found["none.example.com"]
     assert result["labels_policy"]["exclude_rules"] == ["913100"]
     assert discovery.openwaf_middlewares("http://traefik:8080", fetch=lambda url, auth="": middlewares) == {
-        "waf@file": ENTRY,
+        "waf@file": {**ENTRY, "engineKey": key},
         "app-waf@docker": SETTINGS,
     }
     monkeypatch.setenv("OPENWAF_TRAEFIK_API", "http://traefik:8080")
@@ -272,3 +284,180 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     assert "labels: ignored exclude_rules=['942100']: not listed in labels.exclude_rules" in out
     assert "already inspected by waf@file" in out
     assert "labels policy: allowed=True stricter_only=False exclude_rules=913100" in out
+
+
+# review PR #10, finding 9: a digit-only name is a name first; a position only when no rule has that name
+def test_rate_remove_prefers_names_over_positions(basic_config, watcher):
+    s = svc(basic_config)
+    for name in ("A", "B", "1"):
+        s.rate_add({"name": name, "limit": 5})
+    assert s.rate_remove("1")["change"]["removed"]["name"] == "1"  # not B (position 1)
+    assert [r["name"] for r in s.rate_list()] == ["A", "B"]
+    assert s.rate_remove("1")["change"]["removed"]["name"] == "B"  # no rule named "1" left: position 1
+    with pytest.raises(OpError, match="no rate limit named '7'"):
+        s.rate_remove("7")
+
+
+# review PR #10, finding 17: the rate limit fields are listed by the REST body, the MCP tool and the CLI - their
+# defaults come from config.RateLimit (one source)
+def test_rate_defaults_have_one_source():
+    import inspect
+
+    from openwaf import api
+    from openwaf.config import RATE_DEFAULTS, RateLimit
+
+    fields = set(RateLimit.model_fields)
+    assert RATE_DEFAULTS["window"] == 60 and RATE_DEFAULTS["status"] == 429 and RATE_DEFAULTS["methods"] == []
+    body = api.RateBody.model_fields
+    assert set(body) == fields | {"replace"}
+    for name, value in RATE_DEFAULTS.items():
+        assert body[name].get_default(call_default_factory=True) == value, name
+    tool = inspect.signature(_mcp_tool("rate_add"))
+    assert set(tool.parameters) == fields | {"replace"}
+    for name, value in RATE_DEFAULTS.items():
+        expected = None if name == "methods" else value  # None = [] (a mutable default in a signature)
+        assert tool.parameters[name].default == expected, name
+    parser = cli.build_parser()
+    args = parser.parse_args(["rate", "add", "--name", "x", "--limit", "1"])
+    for name in ("window", "site", "path", "match", "action", "penalty", "status"):
+        assert getattr(args, name) == RATE_DEFAULTS[name], name
+
+
+def _mcp_tool(name):
+    """The Python function behind an MCP tool."""
+    server = mcp_server.build(lambda: None)
+    tool = server._tool_manager.get_tool(name)
+    return tool.fn
+
+
+# review of #10, finding 1: `openwaf sites` says why per-app settings would be ignored without the right engine key
+def test_analyse_checks_the_engine_key_of_the_inspecting_middleware():
+    key = "the-backends-engine-key-0123456789abcdef"
+    digest = enginekey.digest(key)
+    permissive = Labels(stricter_only=False)
+    app = {"settingsOnly": "true", "mode": "monitor", "skipStaticFiles": "true"}
+    cases = {
+        "right": ({"wafUrl": "http://e", "engineKey": key, "failOpen": "true"}, ""),
+        "missing": ({"wafUrl": "http://e", "failOpen": "true"}, "has no engineKey"),
+        "wrong": ({"wafUrl": "http://e", "engineKey": "x" * 40, "failOpen": "true"}, "not the backend's engine key"),
+    }
+    for name, (inspector, reason) in cases.items():
+        chain = labels.analyse(["app", "waf"], {"app": app, "waf": inspector}, permissive, digest)
+        if not reason:
+            assert chain["applied"] == {"mode": "monitor", "skip_static_files": True, "fail_open": True}, name
+            continue
+        # only the inspecting instance's own plugin-side option applies; the key is never in a reason
+        assert chain["applied"] == {"fail_open": True}, name
+        assert {i["setting"] for i in chain["ignored"]} == {"mode", "skip_static_files"}, name
+        assert all(reason in i["reason"] and key not in i["reason"] for i in chain["ignored"]), name
+    no_key = labels.analyse(["app", "waf"], {"app": app, "waf": cases["right"][0]}, permissive, "")
+    assert no_key["applied"] == {"fail_open": True} and no_key["ignored"][0]["reason"] == labels.NO_KEY
+
+
+def test_cli_labels_key_creates_prints_rotates(basic_config, watcher, capsys):
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")  # the key rule exists only when labels may relax protection
+    code, out, err = run(capsys, "labels", "key")
+    key = out.strip()
+    assert code == 0 and enginekey.KEY_RE.match(key) and "created" in err and "engineKey" in err
+    assert enginekey.digest(key) in before(basic_config)  # the rules were re-applied with the key's digest
+    assert key not in before(basic_config)
+    code, out, err = run(capsys, "labels", "key")
+    assert code == 0 and out.strip() == key and "created" not in err  # printed again, unchanged
+    code, out, _ = run(capsys, "labels", "key", "--new")
+    assert code == 0 and out.strip() != key and enginekey.digest(out.strip()) in before(basic_config)
+    trail = [t for t in audit.tail(basic_config.audit_trail) if t["command"] == "labels key"]
+    assert len(trail) == 2 and key not in json.dumps(trail)
+    code, out, _ = run(capsys, "status")
+    assert "labels:     engine key set" in out
+
+
+def test_the_engine_key_never_leaves_the_backend(basic_config, watcher):
+    """No REST answer, MCP tool or audit entry contains it - only `openwaf labels key` on the CLI prints it."""
+    key, _ = svc(basic_config).engine_key()
+    client = TestClient(create_app(TOKEN, basic_config))
+    answers = [
+        client.get("/api/status", headers=H),
+        client.get("/api/config", headers=H),
+        client.get("/api/sites", headers=H),
+        client.post("/api/apply?dry_run=true", headers=H),
+        client.put("/api/labels?dry_run=true", headers=H, json={"stricter_only": False}),
+        client.put("/api/labels", headers=H, json={"stricter_only": False}),
+        client.get("/api/audit", headers=H),
+    ]
+    assert all(r.status_code == 200 for r in answers), [r.text for r in answers]
+    assert answers[0].json()["engine_key"] is True
+    assert not any(key in r.text for r in answers)
+    with open(basic_config.audit_trail) as f:
+        assert key not in f.read()
+    names = {tool.name for tool in anyio.run(mcp_server.build(lambda: svc(basic_config)).list_tools)}
+    assert not any("key" in name for name in names)
+
+
+def test_collector_never_stores_the_engine_key(settings):
+    from openwaf import collector, config, sites
+
+    entry = {
+        "transaction": {"transaction_id": "k1", "time": "10/Dec/2026:10:00:00.000000 +0000",
+                        "remote_address": "192.0.2.1"},
+        "request": {"request_line": "GET /?q=1 HTTP/1.1",
+                    "headers": {"Host": "app.example.com", "X-OpenWAF-Key": "leaked-0123456789abcdefghijklmnop"}},
+        "response": {"status": 403},
+        "audit_data": {"messages": [], "action": {"intercepted": True}},
+    }  # fmt: skip
+    conn = collector.open_db(settings.db_file)
+    assert collector.store(conn, entry, sites.site_modes(config.Config()), lambda ip: "")
+    conn.commit()
+    detail = collector.detail(settings.db_file, unique_id="k1")
+    assert detail and detail["request"]["headers"]["X-OpenWAF-Key"] == "(removed)"
+
+
+# review of #13, L2: the engine masks the key in the request headers only - a rule may quote it elsewhere
+def test_collector_removes_the_engine_key_anywhere(basic_config):
+    from conftest import write_audit_log
+
+    key = enginekey.create(basic_config.engine_key_file)
+    entry = {
+        "transaction": {"transaction_id": "k2", "remote_address": "192.0.2.1"},
+        "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "app.example.com"}},
+        "response": {"status": 403},
+        "audit_data": {"messages": [f'Warning. [msg "custom rule quoting {key}"] [data "Matched Data: {key}"]'],
+                       "action": {"intercepted": True}},
+    }  # fmt: skip
+    write_audit_log(basic_config.audit_log, [entry])
+    svc(basic_config).collect()
+    from openwaf import collector
+
+    detail = collector.detail(basic_config.db_file, unique_id="k2")  # the stored event (compressed in the DB)
+    stored = json.dumps(detail)
+    assert detail and key not in stored and "custom rule quoting (removed)" in stored
+
+
+# review of #13, L3: rotation is atomic; an invalid key file (e.g. a mounted secret) is never overwritten
+def test_key_rotation_keeps_the_old_key_when_the_engine_rejects_the_rules(basic_config, monkeypatch):
+    from conftest import FakeWatcher
+
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")
+    watcher = FakeWatcher(basic_config)
+    watcher.t.start()
+    try:
+        old, _ = svc(basic_config).engine_key()
+        rules = before(basic_config)
+        watcher.broken = True  # the engine rejects the next rules
+        with pytest.raises(OpError, match="the key was not changed"):
+            svc(basic_config).engine_key(new=True)
+        assert enginekey.read(basic_config.engine_key_file) == old and before(basic_config) == rules
+        assert not [n for n in os.listdir(os.path.dirname(basic_config.engine_key_file)) if n.startswith(".engine")]
+    finally:
+        watcher.stop.set()
+        watcher.t.join(2)
+
+
+def test_an_invalid_key_file_is_not_overwritten(basic_config):
+    with open(basic_config.engine_key_file, "w") as f:
+        f.write("not a key\n")
+    with pytest.raises(OpError, match="exists but is not a valid engine key"):
+        svc(basic_config).engine_key()
+    with open(basic_config.engine_key_file) as f:
+        assert f.read() == "not a key\n"

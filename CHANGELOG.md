@@ -6,6 +6,63 @@ once there is a first release.
 
 ## [Unreleased]
 
+### Review of #10 and #11 (security and correctness fixes)
+- **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
+  rules on one path were enough, verified in the engine). One counter per rule, in one of three IP-keyed
+  collections chosen by the rule's name (editing other rules never resets a counter or lifts a ban; `ip` is left to
+  the CRS); at most **30** rules (was 50), at most 10 enabled per collection (a clear validation error). The first request *over* the limit is logged and starts the ban
+  (parallel requests can make the counter skip values). `Retry-After` is the time left; a `penalty` shorter than the window
+  is honoured; methods are matched exactly; `/api/x;.js` is not a static file.
+- **Lists**: downloaded lists are checked before they are applied: no special-purpose / private ranges, no
+  prefixes wider than /8 / /16 (also after merging), no update that adds or removes more than half of the entries,
+  removes more than half of the addresses or adds more than a /8 / /32 of address space. A refused update is shown
+  in `openwaf status` and the UI and applied only with `--accept-large-change NAME` (REST / MCP
+  `accept_large_change`, UI **Accept new list…**); `force` only downloads again. The
+  automatic update applies the config as it is after the downloads; a damaged scheduler state no longer stops it;
+  `OPENWAF_LISTS_UPDATE_INTERVAL` is at least 3600.
+- **Per-app settings that relax protection need the engine key** (breaking for label users of `stricter_only: false`;
+  `mode: block` and a higher paranoia level apply without a key, and `openwaf status` / the UI warn about apps whose
+  settings are ignored for a missing or wrong key): the engine applied `X-OpenWAF-*` headers
+  from anybody who reached it - with the catalog plugin v0.1.0 (it does not strip them) or another proxy in front,
+  a client could send `X-OpenWAF-Mode: off`. The generated label rules now act only on requests with the backend's
+  engine key (`openwaf labels key`, plugin option `engineKey`); without a key file no label rule is generated. The
+  engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
+  plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
+  `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key
+  is set. Copy the new `engine/rules/openwaf-before.conf` into `data/rules` on existing installs (it masks the key
+  before the backend's first apply; the backend's own rules do it too).
+- Plugin `skipStaticFiles` no longer skips `/wp-login.php/x.css`, `/api/x;.js`, encoded `/` or `\` and backslashes;
+  an instance that fails open marks the request, so a later instance does not ask the engine again.
+  Also `.asmx`, `.ashx`, `.axd`, `.svc`, `.jspx`, `.do`, `.action`, `.cfm` before the file name (also with trailing
+  dots) and a `%` left after decoding; the lists are shared with the rate limits (`plugin/testdata/static-files.json`).
+  configuration.md now says plainly that front-controller apps must not use `skipStaticFiles`.
+- The engine key never reaches the events database, wherever an audit log entry quotes it; `openwaf labels key --new`
+  stores the new key only after the rules with it were applied, and never overwrites an invalid key file. An apply
+  preview's `config_hash` also covers the generated rules (lists, key); the UI refuses to confirm a preview without
+  one. The audit actor from `OPENWAF_API_ACTOR_HEADER` cannot contain `@`.
+- Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
+- **REST API: a change is bound to its preview** - dry runs return `config_hash`, the real change takes
+  `?expect=<hash>` and is refused with 409 (`stale_preview`) if `openwaf.yml` changed in between (the UI could remove an exclusion
+  that was never previewed). Unknown query parameters are refused (400): a misspelt `?dryrun=true` no longer makes
+  the real change. Dry runs neither collect the audit log nor wait for the apply lock. `DELETE
+  /api/exclusions/{index}` (and `exclusion del N --rules ...`, MCP `expected_rules`) can name the exclusion it
+  expects at that position.
+- `GET /api/stats` is cached for 30 s per period; logs and statistics are served from the stored events while
+  `openwaf.yml` is invalid (they were 409).
+- New `OPENWAF_API_ACTOR_HEADER`: the audit actor can name the user a forward-auth proxy sets. The REST API and MCP
+  over HTTP no longer take `X-Forwarded-For` from 127.0.0.1 (uvicorn's default) as the client address.
+- **Web UI**: every change is committed with its preview's hash - when `openwaf.yml` changed meanwhile, the dialog
+  says so and previews again. Dialogs are native modal `<dialog>`s (focus stays inside, Escape anywhere). The
+  overview shows the period selected last, also when an earlier answer arrives later. Confirmation texts and diffs
+  show bidi / invisible characters as escapes; links can only be built with `href()` (lint rule, tested). nginx
+  adds the security headers to its own early errors (400, 414); the UI container gets memory / process limits and
+  a project-scoped network; `.env*` is not sent to the image build. The UI e2e isolation checks have positive
+  controls (they passed even when isolation was broken).
+- CI: the backend image is pushed by a separate tag-only job (pull request builds no longer hold `packages: write`);
+  every action is pinned by SHA without persisted credentials; the UI image is also built on main.
+- Validation rejects names ending in a newline and non-ASCII digits in rule ids.
+- `openwaf rate del 1` removes the rule named "1" if there is one (a number is a position only otherwise).
+
 ### Added
 - **Web UI** (`ui/`, optional container, compose profile `ui`, docs/ui.md): Svelte 5 + TypeScript, ECharts. Sign in
   with the API token; overview (status, events over time, top rules / IPs / countries / sites, canary), sites (modes,

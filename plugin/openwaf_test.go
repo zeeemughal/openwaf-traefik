@@ -3,12 +3,17 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -504,5 +509,232 @@ func TestRelaxingSettingsNeedEngineConsent(t *testing.T) {
 	inner.(*OpenWAF).waf = "http://127.0.0.1:1"
 	if rec := do(chain, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 502 {
 		t.Fatalf("failOpen without consent: code=%d", rec.Code)
+	}
+}
+
+// review of #10, finding 4: skipStaticFiles must not skip the engine for anything a backend routes to a script
+func TestIsStaticRejectsScriptRoutes(t *testing.T) {
+	static := map[string]bool{".css": true, ".js": true}
+	cases := map[string]bool{
+		"/a.css":              true,
+		"/assets/app.JS":      true,
+		"/wp-login.php/x.css": false, // PATH_INFO: runs wp-login.php
+		"/x.PHP/a.css":        false,
+		"/api/users;.js":      false, // Tomcat / Spring: /api/users
+		"/api/users%3b.js":    false,
+		"/x.php%2Fa.css":      false, // encoded /: the backend may decode it
+		"/a%2fb.css":          false,
+		"/a%5cb.css":          false,
+		"/cgi-bin/x.cgi/a.js": false,
+		"/a.css/x":            false,
+	}
+	for target, want := range cases {
+		r := httptest.NewRequest("GET", "http://site.test"+target, nil)
+		if got := isStatic(r, static); got != want {
+			t.Errorf("%s: static=%v, want %v", target, got, want)
+		}
+	}
+}
+
+// review of #10, finding 11: an instance that failed open marks the request, so a later inspecting instance neither
+// waits for the unreachable engine again nor answers 502 against the earlier decision
+func TestFailOpenMarksTheRequestAsHandled(t *testing.T) {
+	var dials int32
+	down := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		atomic.AddInt32(&dials, 1)
+		return nil, errors.New("engine down")
+	}}
+	first := CreateConfig()
+	first.WafURL = "http://engine.test"
+	first.FailOpen = true
+	second := CreateConfig()
+	second.WafURL = "http://engine.test"
+	a := &app{}
+	inner := mw(t, second, a)
+	outer := mw(t, first, inner)
+	inner.(*OpenWAF).client.Transport = down
+	outer.(*OpenWAF).client.Transport = down
+	if rec := do(outer, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || !a.called {
+		t.Fatalf("code=%d called=%v", rec.Code, a.called)
+	}
+	if n := atomic.LoadInt32(&dials); n != 1 {
+		t.Fatalf("engine asked %d times, want 1", n)
+	}
+}
+
+// review of #10, finding 1: the engine key travels with every engine request (only there) and is validated
+func TestEngineKey(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	key := "k0123456789abcdefghijklmnopqrstuvwxyz_-AB"
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	cfg.EngineKey = key
+	var appHdr http.Header
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { appHdr = r.Header.Clone() })
+	r := httptest.NewRequest("GET", "http://site.test/", nil)
+	r.Header.Set("X-OpenWAF-Key", "forged-by-the-client-0123456789abcdef")
+	do(mw(t, cfg, next), r)
+	if got := f.hdr().Values("X-Openwaf-Key"); len(got) != 1 || got[0] != key {
+		t.Fatalf("engine got key %v", got)
+	}
+	if appHdr.Get("X-Openwaf-Key") != "" {
+		t.Fatal("the key (or a client's forged one) reached the app")
+	}
+	for _, bad := range []string{"short", strings.Repeat("a", 129), "has space 0123456789abcdefghijklmnop", "a;b0123456789abcdefghijklmnopqrstu"} {
+		bad := bad
+		c := CreateConfig()
+		c.WafURL = "http://waf"
+		c.EngineKey = bad
+		if _, err := New(context.Background(), &app{}, c, "x"); err == nil {
+			t.Fatalf("engineKey %q must be rejected", bad)
+		} else if strings.Contains(err.Error(), bad) {
+			t.Fatal("the error message must not repeat the key")
+		}
+	}
+}
+
+func TestSettingsWithoutEngineKeyAreReportedOnce(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	cfg.Mode = "monitor"
+	h := mw(t, cfg, &app{})
+	var out bytes.Buffer
+	h.(*OpenWAF).logger = log.New(&out, "", 0)
+	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
+	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
+	if strings.Count(out.String(), "no engineKey") != 1 {
+		t.Fatalf("log: %q", out.String())
+	}
+	if f.hdr().Get("X-Openwaf-Key") != "" {
+		t.Fatal("no key configured: none sent")
+	}
+}
+
+// review of #10, finding 17: the chain decisions are a shared fixture - backend/tests/test_labels_fixture.py runs the
+// same cases through labels.analyse (what `openwaf sites` reports), so the two cannot drift apart
+type chainCase struct {
+	Name     string                   `json:"name"`
+	Relax    bool                     `json:"relax"`
+	Chain    []map[string]interface{} `json:"chain"`
+	Expected struct {
+		InspectedBy int      `json:"inspectedBy"`
+		Mode        string   `json:"mode"`
+		Paranoia    int      `json:"paranoia"`
+		Exclude     []string `json:"exclude"`
+		FailOpen    bool     `json:"failOpen"`
+		Static      bool     `json:"static"`
+	} `json:"expected"`
+}
+
+func TestLabelChainFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/label-chains.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []chainCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fixture.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			f := newFakeWAF(0)
+			defer f.srv.Close()
+			f.setRelax(c.Relax)
+			a := &app{}
+			var h http.Handler = a
+			instances := make([]*OpenWAF, len(c.Chain))
+			for i := len(c.Chain) - 1; i >= 0; i-- {
+				cfg := CreateConfig()
+				body, _ := json.Marshal(c.Chain[i])
+				if err := json.Unmarshal(body, cfg); err != nil {
+					t.Fatal(err)
+				}
+				if !cfg.SettingsOnly {
+					cfg.WafURL = f.srv.URL
+				}
+				h = mw(t, cfg, h)
+				instances[i] = h.(*OpenWAF)
+			}
+			do(h, httptest.NewRequest("GET", "http://site.test/warm-up", nil)) // learns the engine's consent
+			calls := f.count()
+			if want := 1; c.Expected.InspectedBy < 0 {
+				want = 0
+				if calls != want {
+					t.Fatalf("engine calls %d, want %d", calls, want)
+				}
+				return
+			} else if calls != want {
+				t.Fatalf("engine calls %d, want %d", calls, want)
+			}
+			hdr := f.hdr()
+			exclude := strings.Trim(hdr.Get("X-Openwaf-Exclude"), ",")
+			paranoia := 0
+			if p := hdr.Get("X-Openwaf-Paranoia"); p != "" {
+				paranoia = int(p[0] - '0')
+			}
+			if hdr.Get("X-Openwaf-Mode") != c.Expected.Mode || paranoia != c.Expected.Paranoia ||
+				exclude != strings.Join(c.Expected.Exclude, ",") {
+				t.Fatalf("engine headers %v", hdr)
+			}
+			do(h, httptest.NewRequest("GET", "http://site.test/a.css", nil))
+			if static := f.count() == calls; static != c.Expected.Static {
+				t.Fatalf("static skip %v, want %v", static, c.Expected.Static)
+			}
+			for _, inst := range instances {
+				inst.waf = "http://127.0.0.1:1" // engine down
+			}
+			rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil))
+			if failOpen := rec.Code == 200; failOpen != c.Expected.FailOpen {
+				t.Fatalf("fail open %v (code %d), want %v", failOpen, rec.Code, c.Expected.FailOpen)
+			}
+		})
+	}
+}
+
+// review of #13, L1: the static-file lists are shared with the backend (testdata/static-files.json)
+func TestStaticFileFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/static-files.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		StaticExtensions []string `json:"static_extensions"`
+		ScriptExtensions []string `json:"script_extensions"`
+		NotStatic        []string `json:"not_static"`
+		Static           []string `json:"static"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fixture.ScriptExtensions, ",") != strings.Join(scriptExtensions, ",") {
+		t.Fatalf("scriptExtensions differ from the fixture: %v", scriptExtensions)
+	}
+	exts := make([]string, len(fixture.StaticExtensions))
+	static := map[string]bool{}
+	for i, e := range fixture.StaticExtensions {
+		exts[i] = "." + e
+		static["."+e] = true
+	}
+	if strings.Join(exts, ",") != strings.Join(defaultStaticExtensions, ",") {
+		t.Fatalf("defaultStaticExtensions differ from the fixture: %v", defaultStaticExtensions)
+	}
+	for _, p := range fixture.NotStatic {
+		if isStatic(httptest.NewRequest("GET", "http://site.test"+p, nil), static) {
+			t.Errorf("%s must not be static", p)
+		}
+	}
+	for _, p := range fixture.Static {
+		if !isStatic(httptest.NewRequest("GET", "http://site.test"+p, nil), static) {
+			t.Errorf("%s must be static", p)
+		}
+	}
+	// double encoding: a '%' left after decoding (a backend that decodes twice)
+	if isStatic(httptest.NewRequest("GET", "http://site.test/api/x%252f..%252fadmin.css", nil), static) {
+		t.Error("a double-encoded path must not be static")
 	}
 }

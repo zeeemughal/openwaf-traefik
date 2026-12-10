@@ -27,10 +27,23 @@
       title: force ? 'Download all lists again' : 'Update the lists now',
       description:
         'Downloads the lists the config uses (or all of them if it uses none) from their sources and re-applies the ' +
-        'rules if a list changed. A failed download keeps the list in use. This can take a minute.',
+        'rules if a list changed. A failed download keeps the list in use, and so does a list that changes too ' +
+        'much (the safety check; accept it below after checking it). This can take a minute.',
       commit: () => api.updateLists(undefined, force),
       confirmLabel: 'Update now',
       successText: 'Lists updated',
+    };
+  }
+
+  // the safety check refused an update of this list: an admin may accept it (explicitly, for this list only)
+  function acceptLarge(name: ListName, reason: string) {
+    change = {
+      title: `Accept the new ${name} list`,
+      description: `${reason} Accept it only if the change is expected (e.g. the source was reorganised): the new list is downloaded again and applied without the change check.`,
+      commit: () => api.updateLists([name], false, true),
+      confirmLabel: 'Accept and apply',
+      destructive: true,
+      successText: `The new ${name} list is applied`,
     };
   }
 
@@ -108,7 +121,13 @@
             <tr>
               <td><code>{name}</code></td>
               <td>
-                {#if item.error}<Badge text="error" tone="danger" /> <span class="wrap">{item.error}</span>
+                {#if item.refused}
+                  <Badge text="update refused" tone="warn" /> <span class="wrap">{item.refused.reason}</span>
+                  <button type="button" onclick={() => acceptLarge(name, item.refused?.reason ?? '')}>
+                    Accept new list…
+                  </button>
+                {:else if item.error}<Badge text="error" tone="danger" />
+                  <span class="wrap">{item.error}</span>
                 {:else if item.available}<Badge text="available" tone="ok" />
                 {:else}<Badge text="not downloaded" />{/if}
               </td>

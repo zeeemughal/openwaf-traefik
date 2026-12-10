@@ -10,3 +10,5 @@ http:
           failOpen: false            # true = keep sites online (unprotected) when the WAF is down
           errorStatus: 502
           skipStaticFiles: false     # true = plain GET/HEAD for css/js/images/fonts skip the WAF
+          # per-app settings (Docker labels) need the backend's engine key: `openwaf labels key` prints it
+          # engineKey: <key>

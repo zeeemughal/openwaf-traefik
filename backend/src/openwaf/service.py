@@ -8,26 +8,46 @@ and openwaf.yml are restored. Every change, successful or not, is appended to th
 it came from.
 
 Dry run (`Service(dry_run=True)`, REST `?dry_run=true`): a change is validated and the rules are generated and
-linted, but nothing is saved, applied or written to the audit trail; the result has the openwaf.yml `diff`. The
-engine's own check (`httpd -t`) only runs on the real change.
+linted, but nothing is saved, applied or written to the audit trail, and the audit log is not collected; the result
+has the openwaf.yml `diff` and its `config_hash` (SHA-256 of openwaf.yml as previewed). A dry run does not take the
+apply lock. The engine's own check (`httpd -t`) only runs on the real change.
+
+Preview binding (`Service(expect=<config_hash>)`, REST `?expect=`): the real change is refused with status 409
+(result `stale_preview: true`) when openwaf.yml is no longer the file the preview was made from (another tab, the
+CLI, MCP) - the user confirms exactly the change that was shown.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import http.client
 import ipaddress
 import logging
 import os
 import sqlite3
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, autoupdate, collector, config, discovery, generator, labels, lists, remoteip, sites, suggest
+from . import (
+    audit,
+    autoupdate,
+    collector,
+    config,
+    discovery,
+    enginekey,
+    generator,
+    labels,
+    lists,
+    remoteip,
+    sites,
+    suggest,
+)
 from .choices import (
     DEFAULT_AUDIT_ENTRIES,
     DEFAULT_LOG_LIMIT,
@@ -50,6 +70,8 @@ EXPLAIN_IP_EVENTS = 20
 TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the events of the last N days
 TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
 STATS_MAX_HOURS = 24 * 90
+STATS_CACHE_SECONDS = 30.0  # /api/stats: the same period is computed at most every 30 s
+STALE_PREVIEW = 409  # REST status (with stale_preview: true): openwaf.yml changed since the preview
 
 
 class OpError(Exception):
@@ -72,6 +94,7 @@ class ChangeResult(TypedDict):
     dry_run: NotRequired[bool]  # only previewed: nothing saved or applied
     diff: NotRequired[str]  # dry run: unified diff of openwaf.yml
     files: NotRequired[dict[str, int]]  # dry run: generated rule files and their sizes
+    config_hash: NotRequired[str]  # dry run: openwaf.yml as previewed (pass it back as `expect`)
 
 
 class ApplyOutcome(TypedDict):
@@ -88,6 +111,7 @@ class ApplyPreview(TypedDict):
     ok: bool
     dry_run: bool
     changed: list[str]  # rule files `apply` would write or remove
+    config_hash: str  # openwaf.yml as previewed (pass it back as `expect`)
 
 
 class StatusResult(TypedDict, total=False):
@@ -103,6 +127,7 @@ class StatusResult(TypedDict, total=False):
     sites: dict[str, str]
     counts: dict[str, Any]
     rules_in_sync: bool
+    engine_key: bool  # an engine key is set (per-app settings can apply); never the key itself
     warnings: list[str]
 
 
@@ -133,6 +158,19 @@ class CanaryResult(CanaryTarget):
     message: str
 
 
+def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
+    """SHA-256 of openwaf.yml as stored (None = no file, the same as an empty one: all defaults) - for apply also of
+    the rule files generated from it (they depend on the lists and the engine key too)."""
+    digest = hashlib.sha256((text or "").encode())
+    for name in sorted(files or {}):
+        digest.update(b"\0" + name.encode() + b"\0" + (files or {})[name].encode())
+    return digest.hexdigest()
+
+
+_stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
+_stats_lock = threading.Lock()  # REST handlers run in a thread pool
+
+
 def traefik_entrypoint_url(traefik_api: str) -> str:
     """http://traefik:8080 -> http://traefik (same host, plain HTTP on port 80), "" if it has no host."""
     hostname = urllib.parse.urlsplit(traefik_api).hostname
@@ -145,12 +183,19 @@ class Service:
     """All operations. One instance per request / command; `interface` and `actor` go into the audit trail."""
 
     def __init__(
-        self, settings: Settings | None = None, interface: str = "cli", actor: str = "", dry_run: bool = False
+        self,
+        settings: Settings | None = None,
+        interface: str = "cli",
+        actor: str = "",
+        dry_run: bool = False,
+        expect: str | None = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
         self.interface = interface
         self.actor = actor
         self.dry_run = dry_run  # changes are only previewed (see the module docstring)
+        self.expect = expect  # config_hash of the preview a change was confirmed from (see the module docstring)
+        self._key_override: str | None = None  # engine_key(): rules for a key not stored yet
         self.lists = lists.Lists(self.settings.data_dir)
 
     # ------------------------------------------------------------------ helpers
@@ -163,6 +208,7 @@ class Service:
             lists_path=self.settings.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
             geo_nets=self.lists.geo_nets,
             list_text=self.lists.text,
+            engine_key_sha1=self.engine_key_sha1(),
         )
 
     def generate(self, cfg: Config) -> dict[str, str]:
@@ -184,6 +230,24 @@ class Service:
     def _locked(self) -> Iterator[None]:
         with applymod.lock(self.settings.lock_file):
             yield
+
+    def _read_config_text(self) -> str | None:
+        if not os.path.exists(self.settings.config_file):
+            return None
+        with open(self.settings.config_file, encoding="utf-8") as f:
+            return f.read()
+
+    def _check_expected(self, text: str | None, files: dict[str, str] | None = None) -> None:
+        """Under the lock, before a real change: openwaf.yml (apply: and the rules generated from it, which also
+        depend on the lists and the engine key) must still be what was previewed."""
+        digest = config_hash(text, files)
+        if self.expect is not None and not self.dry_run and digest != self.expect:
+            raise OpError(
+                "openwaf.yml or the rules generated from it changed since the preview (another tab, the CLI, MCP, a "
+                "list update) - nothing was changed; preview the change again",
+                {"stale_preview": True, "config_hash": digest},
+                status=STALE_PREVIEW,
+            )
 
     def _apply_files(self, files: dict[str, str]) -> applymod.ApplyResult:
         return applymod.apply_files(
@@ -211,19 +275,18 @@ class Service:
     ) -> ChangeResult:
         """Load config, mutate its dict, validate, generate, save + apply (restore openwaf.yml on failure), audit."""
         result: dict[str, Any] = {}
+        guard: AbstractContextManager[Any] = nullcontext() if self.dry_run else self._locked()
         try:
-            with self._locked():
-                old_text = None
-                if os.path.exists(self.settings.config_file):
-                    with open(self.settings.config_file, encoding="utf-8") as f:
-                        old_text = f.read()
-                current = self.load()
+            with guard:  # a preview reads openwaf.yml once and never waits for a running apply
+                old_text = self._read_config_text()
+                self._check_expected(old_text)
+                current = config.loads(old_text) if old_text is not None else Config()
                 data = config.to_dict(current)
                 summary = mutate(data)
                 new = config.parse(data)
                 files = self.generate(new)
                 if self.dry_run:
-                    return self._preview(current, new, summary, files)
+                    return self._preview(current, new, summary, files, config_hash(old_text))
                 config.save(new, self.settings.config_file)
                 result = {"ok": True, "change": summary}
                 if apply_now:
@@ -251,7 +314,7 @@ class Service:
         return result  # type: ignore[return-value]
 
     @staticmethod
-    def _preview(old: Config, new: Config, summary: Any, files: dict[str, str]) -> ChangeResult:
+    def _preview(old: Config, new: Config, summary: Any, files: dict[str, str], digest: str) -> ChangeResult:
         """Dry run result: what would change in openwaf.yml (unified diff of the normalised files)."""
         diff = difflib.unified_diff(
             config.dumps(old).splitlines(keepends=True),
@@ -265,19 +328,25 @@ class Service:
             "dry_run": True,
             "diff": "".join(diff),
             "files": {name: len(content) for name, content in files.items()},
+            "config_hash": digest,
         }
 
     def collect(self) -> int:
         """Read new audit log entries into the database now. Returns the number of stored events."""
         audit_reader = collector.Collector(
-            self.settings.audit_log, self.settings.db_file, self.settings.state_dir, self.lists.lookup
+            self.settings.audit_log,
+            self.settings.db_file,
+            self.settings.state_dir,
+            self.lists.lookup,
+            secrets=[enginekey.read(self.settings.engine_key_file)],
         )
         return audit_reader.run(self.load())
 
     def _collect_quietly(self) -> None:
+        """Collect new events before a read; a failure (also an invalid openwaf.yml) leaves the stored events."""
         try:
             self.collect()
-        except OSError as error:
+        except (OSError, ConfigError) as error:
             log.warning("collecting the audit log failed: %s", error)
 
     # ------------------------------------------------------------------ read-only
@@ -293,8 +362,14 @@ class Service:
             ).status(),
             "lists": self.lists.summary(),
             "lists_auto": self.lists_auto_status(),
+            "engine_key": bool(self.engine_key_sha1()),
             "warnings": self._warnings(),
         }
+        out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
+            str(item["refused"].get("reason", f"{name}: update refused"))
+            for name, item in out["lists"].items()
+            if isinstance(item.get("refused"), dict)
+        ]
         try:
             cfg = self.load()
         except ConfigError as error:
@@ -316,6 +391,7 @@ class Service:
                 },
             }
         )
+        out["warnings"] += self._label_warnings(cfg)
         try:
             expected = {k: v.encode() for k, v in self.generate(cfg).items()}
             out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected
@@ -324,10 +400,34 @@ class Service:
             out["rules_in_sync"] = False
         return out
 
+    def engine_key_sha1(self) -> str:
+        """Digest of the engine key ("" = none). The key itself never leaves `engine_key()`."""
+        if self._key_override:
+            return enginekey.digest(self._key_override)
+        return enginekey.digest(enginekey.read(self.settings.engine_key_file))
+
     def lists_auto_status(self) -> dict[str, Any]:
         """Automatic list updates by `openwaf serve`: schedule, last round, its error."""
         settings = self.settings
         return autoupdate.status(settings.state_dir, settings.lists_update_interval, settings.lists_update_jitter)
+
+    def _label_warnings(self, cfg: Config) -> list[str]:
+        """Apps with per-app settings the engine ignores because the engine key is missing or wrong (needs the
+        Traefik API; read-only)."""
+        if not self.settings.traefik_api or not cfg.labels.allowed:
+            return []
+        try:
+            found = self.sites()["discovered"]
+        except (OSError, ValueError, ConfigError, OpError) as error:
+            log.info("label check skipped: %s", error)
+            return []
+        problems: dict[str, set[str]] = {}
+        for item in found:
+            for ignored in (item.get("labels") or {}).get("ignored") or []:
+                reason = str(ignored.get("reason", ""))
+                if "engine key" in reason or "engineKey" in reason:
+                    problems.setdefault(reason, set()).add(item.get("router", ""))
+        return [f"per-app settings of {', '.join(sorted(routers))}: {reason}" for reason, routers in problems.items()]
 
     def _warnings(self) -> list[str]:
         """Problems worth a look that do not make the status fail."""
@@ -380,7 +480,7 @@ class Service:
         for found in out["discovered"]:
             mode = sites.host_mode(modes, found["host"])
             found["mode"] = mode
-            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels)
+            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels, self.engine_key_sha1())
             if chain is not None:
                 found["labels"] = dict(chain)
                 found["mode"] = labels.effective_mode(mode, chain["applied"])
@@ -445,10 +545,21 @@ class Service:
         day."""
         if not 0 < hours <= STATS_MAX_HOURS:
             raise OpError(f"hours must be more than 0 and at most {STATS_MAX_HOURS}", status=400)
+        key = (self.settings.db_file, float(hours))
+        with _stats_lock:
+            cached = _stats_cache.get(key)
+        if cached and time.monotonic() - cached[0] < STATS_CACHE_SECONDS:  # a polling client costs one query a 30 s
+            return cached[1]
         self._collect_quietly()
         bucket = 300 if hours <= 6 else 3600 if hours <= 24 * 7 else 86400
         now = int(time.time())
-        return collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
+        result = collector.stats(self.settings.db_file, now - int(hours * 3600), now, bucket)
+        with _stats_lock:
+            now_m = time.monotonic()
+            for stale in [k for k, (stamp, _) in _stats_cache.items() if now_m - stamp >= STATS_CACHE_SECONDS]:
+                del _stats_cache[stale]
+            _stats_cache[key] = (now_m, result)
+        return result
 
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
         """Recent changes (who, what, when, result), oldest first."""
@@ -556,7 +667,10 @@ class Service:
         result: dict[str, Any]
         try:
             with self._locked():
-                outcome = self._apply_files(self.generate(self.load()))
+                text = self._read_config_text()
+                files = self.generate(config.loads(text) if text is not None else Config())
+                self._check_expected(text, files)
+                outcome = self._apply_files(files)
             result = outcome.as_dict()
             if not outcome.ok:
                 result["error"] = (
@@ -572,15 +686,18 @@ class Service:
     def apply_preview(self) -> ApplyPreview:
         """What `apply` would do: the rule files that would be written or removed (nothing is written). Raises
         OpError for an invalid config."""
+        text = self._read_config_text()
         try:
-            expected = {k: v.encode() for k, v in self.generate(self.load()).items()}
+            cfg = config.loads(text) if text is not None else Config()
+            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
         except generator.GenerateError as error:
             raise OpError(str(error), {"errors": [str(error)]}) from None
         current = applymod.managed_files(self.settings.rules_dir)
         changed = sorted(name for name in expected.keys() | current.keys() if expected.get(name) != current.get(name))
-        return {"ok": True, "dry_run": True, "changed": changed}
+        files = {name: content.decode() for name, content in expected.items()}
+        return {"ok": True, "dry_run": True, "changed": changed, "config_hash": config_hash(text, files)}
 
     def site_set(
         self,
@@ -669,17 +786,21 @@ class Service:
             return {"exclusion": exclusion, "index": len(data["exclusions"]) - 1}
 
         result = self._change("exclusion add", exclusion, mutate, apply_now)
-        warning = self.target_warning(target, site, path, match)
+        warning = self.target_warning(target, site, path, match, collect=not self.dry_run)
         if warning:
             result["warnings"] = [warning]
         return result
 
-    def target_warning(self, target: str, site: str = "", path: str = "", match: str = "prefix") -> str:
+    def target_warning(
+        self, target: str, site: str = "", path: str = "", match: str = "prefix", collect: bool = True
+    ) -> str:
         """A warning if `target` never appeared as a matched variable in the events of the last TARGET_CHECK_DAYS
-        days for this site / path, else ""."""
+        days for this site / path, else "". collect=False (dry runs): only the events stored so far, nothing is
+        written."""
         if not target:
             return ""
-        self._collect_quietly()
+        if collect:
+            self._collect_quietly()
         since = int(time.time()) - TARGET_CHECK_DAYS * 86400
         try:
             events = collector.event_messages(self.settings.db_file, site, since, TARGET_CHECK_EVENTS)
@@ -708,16 +829,27 @@ class Service:
             "not ARGS:json.sql (`openwaf explain <event>` prints the exact one)"
         )
 
-    def exclusion_remove(self, index: int, apply_now: bool = True) -> ChangeResult:
-        """Remove exclusion number `index`."""
+    def exclusion_remove(
+        self, index: int, expected: dict[str, Any] | None = None, apply_now: bool = True
+    ) -> ChangeResult:
+        """Remove exclusion number `index`. `expected`: the fields the exclusion at that position must have (e.g.
+        `{"rules": "942100"}`, compared after validation) - refused when the list changed and another exclusion is
+        at that position now."""
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             position = int(index)
-            if not 0 <= position < len(data["exclusions"]):
-                raise ValueError(f"no exclusion #{position} (there are {len(data['exclusions'])})")
-            return {"removed": data["exclusions"].pop(position)}
+            exclusions = data["exclusions"]
+            if not 0 <= position < len(exclusions):
+                raise ValueError(f"no exclusion #{position} (there are {len(exclusions)})")
+            if expected:
+                wanted = config.Exclusion.model_validate({**exclusions[position], **expected}).model_dump()
+                if wanted != config.Exclusion.model_validate(exclusions[position]).model_dump():
+                    raise ValueError(
+                        f"exclusion #{position} is not the expected one (the list changed?) - nothing was removed"
+                    )
+            return {"removed": exclusions.pop(position)}
 
-        return self._change("exclusion remove", {"index": index}, mutate, apply_now)
+        return self._change("exclusion remove", {"index": index, "expected": expected}, mutate, apply_now)
 
     def custom_rules_set(self, text: str, apply_now: bool = True) -> ChangeResult:
         """Replace the custom ModSecurity rules (validated; checked by `httpd -t`, rolled back if rejected)."""
@@ -767,13 +899,17 @@ class Service:
         return self.rate_add(rule, replace=replace, apply_now=apply_now)
 
     def rate_remove(self, name: str, apply_now: bool = True) -> ChangeResult:
-        """Remove a rate limit rule by name (case-insensitive) or position."""
+        """Remove a rate limit rule by name (case-insensitive); a number is a position (`rate_list` index) only when
+        no rule has that name - names may be digits."""
+        wanted = name.strip()
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             rules = data["rate_limits"]
             for n, rule in enumerate(rules):
-                if rule["name"].lower() == name.strip().lower() or name.strip() == str(n):
+                if rule["name"].lower() == wanted.lower():
                     return {"removed": rules.pop(n)}
+            if wanted.isascii() and wanted.isdigit() and int(wanted) < len(rules):
+                return {"removed": rules.pop(int(wanted))}
             raise ValueError(f"no rate limit named {name!r}")
 
         return self._change("rate remove", {"name": name}, mutate, apply_now)
@@ -802,23 +938,73 @@ class Service:
         arguments = {"allowed": allowed, "stricter_only": stricter_only, "exclude_rules": exclude_rules}
         return self._change("labels set", arguments, mutate, apply_now)
 
-    def lists_update(self, names: list[str] | None = None, force: bool = False) -> dict[str, Any]:
+    def engine_key(self, new: bool = False) -> tuple[str, dict[str, Any]]:
+        """The engine key for the plugin's `engineKey` (created when missing; `new` replaces it), and the result of
+        re-applying the rules when it was created or replaced. CLI only - no other interface returns the key; the
+        audit trail records the command, never the key.
+
+        A new key is stored only after the rules with its digest were applied (under the apply lock): when the
+        engine rejects them, the previous key file and rules stay as they were. A key file that exists but is not a
+        valid key (e.g. a mounted secret) is never overwritten. Raises OpError."""
+        path = self.settings.engine_key_file
+        if not new:
+            key = enginekey.read(path)
+            if key:
+                return key, {"ok": True, "created": False, "file": path}
+            if os.path.exists(path):
+                raise OpError(f"{path} exists but is not a valid engine key (32-128 characters A-Z a-z 0-9 _ -) - "
+                              "fix or remove it, or replace it with --new", status=409)  # fmt: skip
+        key = enginekey.new_key()
+        result: dict[str, Any] = {"ok": False, "created": True, "file": path}
+        try:
+            with self._locked():
+                self._key_override = key  # generate the rules with the new key's digest
+                try:
+                    outcome = self._apply_files(self.generate(self.load()))
+                finally:
+                    self._key_override = None
+                result["apply"] = outcome.as_dict()
+                if outcome.ok:
+                    enginekey.write(path, key)
+                    result["ok"] = True
+                else:
+                    result["error"] = f"the engine rejected the rules ({outcome.result}): the key was not changed"
+        except (ConfigError, generator.GenerateError, OSError) as error:
+            result["apply"] = {"ok": False, "error": str(error)}
+            result["error"] = f"the key was not changed: {error}"
+        self._audit("labels key", {"new": new}, result)
+        if not result["ok"]:
+            raise OpError(result["error"], result)
+        return key, result
+
+    def lists_update(
+        self, names: list[str] | None = None, force: bool = False, accept_large_change: bool = False
+    ) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
-        OpError if any list failed or the re-apply failed (lists in use are kept)."""
+        OpError if any list failed or the re-apply failed (lists in use are kept). `force` downloads even unchanged
+        lists. `accept_large_change` applies lists the change check refused (lists.change_problem) - only for lists
+        named explicitly, after an admin looked at them."""
+        if accept_large_change and not names:
+            raise OpError("accept_large_change needs the names of the lists to accept", status=400)
         cfg = self.load()
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
-        downloaded = self.lists.update(selected, cfg.countries.database, force)
+        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change)
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
-        if any(r.get("updated") for r in downloaded.values()) and lists.needed(cfg):
+        if any(r.get("updated") for r in downloaded.values()):
             try:
                 with self._locked():
-                    outcome = self._apply_files(self.generate(cfg))
-                result["apply"] = outcome.as_dict()
-                result["ok"] = result["ok"] and outcome.ok
+                    # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
+                    # in the meantime (CLI, MCP, REST API) is not replaced by the rules of the config read before
+                    current = self.load()
+                    if lists.needed(current):
+                        outcome = self._apply_files(self.generate(current))
+                        result["apply"] = outcome.as_dict()
+                        result["ok"] = result["ok"] and outcome.ok
             except (ConfigError, generator.GenerateError, OSError) as error:
                 result["apply"] = {"ok": False, "error": str(error)}
                 result["ok"] = False
-        self._audit("lists update", {"names": selected, "force": force}, result)
+        arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change}
+        self._audit("lists update", arguments, result)
         if not result["ok"]:
             failed = [name for name, r in downloaded.items() if "error" in r]
             reason = f"lists failed: {', '.join(failed)}" if failed else "re-applying the rules failed"

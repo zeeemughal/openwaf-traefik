@@ -1,11 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- A "top N" table with a proportional bar (labels come from logs: text only, links built with href()). -->
 <script lang="ts" module>
+  import { href } from '../router.svelte';
+
   export interface TopRow {
     label: string;
     sub?: string;
     count: number;
-    link?: string;
+    /** href() arguments (page, parameter, query): links are built here, never taken as a URL. */
+    link?: Parameters<typeof href>;
   }
 </script>
 
@@ -21,7 +24,7 @@
       {#each rows as row, i (i)}
         <li>
           <div class="text">
-            {#if row.link}<a href={row.link}>{row.label}</a>{:else}<span>{row.label}</span>{/if}
+            {#if row.link}<a href={href(...row.link)}>{row.label}</a>{:else}<span>{row.label}</span>{/if}
             {#if row.sub}<span class="muted sub">{row.sub}</span>{/if}
           </div>
           <meter min="0" {max} value={row.count} aria-label="{row.count} events"></meter>

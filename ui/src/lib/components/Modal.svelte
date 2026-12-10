@@ -1,5 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- In-page modal (no browser dialogs). Escape closes it; focus moves into it when it opens. -->
+<!--
+  In-page modal (no browser dialogs) on the native <dialog> with showModal(): the page behind it is inert (Tab stays
+  in the dialog, screen readers see only the dialog), Escape closes it wherever the focus is, focus returns to where
+  it was when it closes.
+-->
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
 
@@ -12,64 +16,71 @@
   }
 
   let { title, onclose, children, footer, wide = false }: Props = $props();
-  let box: HTMLDivElement | undefined = $state();
+  let box: HTMLDialogElement | undefined = $state();
   const id = `modal-${Math.random().toString(36).slice(2)}`;
 
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
+    if (box && typeof box.showModal === 'function') box.showModal();
+    else box?.setAttribute('open', ''); // test DOMs without showModal
     box?.focus();
-    return () => previous?.focus?.();
+    return () => {
+      if (box?.open && typeof box.close === 'function') box.close();
+      previous?.focus?.();
+    };
   });
 
   function onkeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
+      event.preventDefault(); // the parent decides whether to close (not while a change is being applied)
       event.stopPropagation();
       onclose();
     }
   }
+
+  function oncancel(event: Event) {
+    event.preventDefault(); // other close requests (e.g. a platform gesture): same as Escape
+    onclose();
+  }
 </script>
 
-<div class="backdrop" role="presentation">
-  <div
-    class="modal"
-    class:wide
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby={id}
-    tabindex="-1"
-    bind:this={box}
-    {onkeydown}
-  >
-    <h2 {id}>{title}</h2>
-    <div class="body">{@render children()}</div>
-    {#if footer}<div class="footer">{@render footer()}</div>{/if}
-  </div>
-</div>
+<dialog
+  class="modal"
+  class:wide
+  aria-modal="true"
+  aria-labelledby={id}
+  tabindex="-1"
+  bind:this={box}
+  {onkeydown}
+  {oncancel}
+>
+  <h2 {id}>{title}</h2>
+  <div class="body">{@render children()}</div>
+  {#if footer}<div class="footer">{@render footer()}</div>{/if}
+</dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 45%);
-    display: grid;
-    place-items: center;
-    padding: 16px;
-    z-index: 50;
-  }
-
   .modal {
     background: var(--surface);
+    color: inherit;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    width: min(560px, 100%);
+    width: min(560px, calc(100% - 32px));
     max-height: calc(100vh - 32px);
+    padding: 16px;
+  }
+
+  .modal[open] {
     display: flex;
     flex-direction: column;
-    padding: 16px;
+  }
+
+  .modal::backdrop {
+    background: rgb(0 0 0 / 45%);
   }
 
   .modal.wide {
-    width: min(900px, 100%);
+    width: min(900px, calc(100% - 32px));
   }
 
   .modal:focus {

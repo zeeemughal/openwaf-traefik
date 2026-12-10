@@ -26,8 +26,8 @@
       description:
         'The rules are validated now; the engine checks their syntax (httpd -t) when they are applied and the ' +
         'previous rules are restored if it rejects them.',
-      preview: () => api.setCustomRules(rules, true),
-      commit: () => api.setCustomRules(rules),
+      preview: () => api.setCustomRules(rules, { dryRun: true }),
+      commit: (expect) => api.setCustomRules(rules, { expect }),
       successText: 'Custom rules saved and applied',
     };
   }

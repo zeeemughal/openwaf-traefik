@@ -35,8 +35,8 @@
     const body = { mode: form.mode, paranoia: form.paranoia, inbound_threshold: form.inbound_threshold };
     change = {
       title: `Settings for ${host}`,
-      preview: () => api.setSite(host, body, true),
-      commit: () => api.setSite(host, body),
+      preview: () => api.setSite(host, body, { dryRun: true }),
+      commit: (expect) => api.setSite(host, body, { expect }),
       successText: `${host} saved and applied`,
     };
   }
@@ -45,8 +45,8 @@
     change = {
       title: `Remove the settings of ${host}`,
       description: `${host} then follows the global settings.`,
-      preview: () => api.removeSite(host, true),
-      commit: () => api.removeSite(host),
+      preview: () => api.removeSite(host, { dryRun: true }),
+      commit: (expect) => api.removeSite(host, { expect }),
       destructive: true,
       confirmLabel: 'Remove',
       successText: `${host} now follows the global settings`,

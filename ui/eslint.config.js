@@ -38,9 +38,19 @@ export default ts.config(
         },
         { selector: "CallExpression[callee.name='alert']", message: 'Use the in-page dialogs.' },
         { selector: "CallExpression[callee.name='confirm']", message: 'Use ConfirmDialog.' },
+        // links from data (e.g. a host from the logs) could be `javascript:` URLs: build every href with href()
+        // from lib/router.svelte.ts, which always yields `#/...`
+        {
+          selector: "SvelteAttribute[key.name='href'] > SvelteMustacheTag[expression.callee.name!='href']",
+          message: 'Build links with href() from lib/router.svelte.ts (never a URL from data).',
+        },
+        {
+          selector: "SvelteShorthandAttribute[key.name='href']",
+          message: 'Build links with href() from lib/router.svelte.ts (never a URL from data).',
+        },
       ],
       'no-console': ['error', { allow: ['error'] }],
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', ignoreRestSiblings: true }],
     },
   },
 );

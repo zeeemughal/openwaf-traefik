@@ -9,10 +9,19 @@ Anonymous networks and exemptions: see ANON_SOURCES.
 
 Every download goes through `http_get` (tests replace it). A failed or implausibly small download keeps the list in
 use. Ranges are merged (adjacent / overlapping networks collapsed) to keep Apache's memory and start-up time down.
+
+Downloads are applied without review (daily, by `openwaf serve`), so they are checked first (`sane`): entries that
+overlap private, loopback, link-local, multicast or otherwise special address space (Traefik's own network, the
+LAN) and implausibly wide prefixes are dropped and logged (also after merging), and an update that changes too much
+(`change_problem`: more than half of the entries added or removed, more than half of the addresses removed, or more
+address space added than ADDED_SPACE_CAP) is refused - the list in use is kept and the refusal is recorded in the
+state (`openwaf status`, the UI) until an admin accepts it: `openwaf lists update --accept-large-change NAME`.
+`force` only means "download again".
 """
 
 from __future__ import annotations
 
+import bisect
 import csv
 import gzip
 import io
@@ -42,6 +51,22 @@ UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 INSERT_BATCH = 50000  # rows per executemany while building the country database
 MIN_GEO_RANGES = 100000  # sanity check: a real country database has several hundred thousand ranges
+# Never in a downloaded list: special-purpose address space (RFC 6890). A block / VPN / datacenter rule on one of these
+# would hit Traefik's own network, the LAN or loopback; an exemption list containing them would exempt them.
+SPECIAL_NETS = [
+    ipaddress.ip_network(n)
+    for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+              "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96",
+              "fc00::/7", "fe80::/10", "ff00::/8")
+]  # fmt: skip
+# Shortest prefix accepted per IP version (the real lists: datacenter /8 and /20, countries /7 - legacy US blocks)
+MIN_PREFIX = {4: 8, 6: 16}
+MIN_GEO_PREFIX = {4: 6, 6: 12}
+MAX_CHANGE = 0.5  # share of the entries (added or removed) / addresses (removed) an update may change
+MIN_ENTRY_CHANGE = 20  # ... but always this many entries (small lists, e.g. crawlers, change by a few)
+# address space an update may add (in addresses, per IP version; a new IP version counts as added): a /8, a /32
+ADDED_SPACE_CAP = {4: 2**24, 6: 2**96}
+LOGGED_REJECTS = 10  # rejected entries named in the log (the rest are counted)
 
 
 class Source(TypedDict):
@@ -130,6 +155,112 @@ def parse(kind: str, text: str) -> list[str]:
     return out
 
 
+def special(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
+    """The network overlaps special-purpose address space (private, loopback, link-local, multicast, ...)."""
+    return any(net.version == other.version and net.overlaps(other) for other in SPECIAL_NETS)
+
+
+def sane(entries: Iterable[str], min_prefix: dict[int, int] | None = None) -> tuple[list[str], list[str]]:
+    """(accepted, rejected): entries overlapping special address space or wider than `min_prefix` are rejected."""
+    min_prefix = min_prefix or MIN_PREFIX
+    accepted: list[str] = []
+    rejected: list[str] = []
+    for entry in entries:
+        net = ipaddress.ip_network(entry, strict=False)
+        if net.prefixlen < min_prefix[net.version] or special(net):
+            rejected.append(entry)
+        else:
+            accepted.append(entry)
+    return accepted, rejected
+
+
+def log_rejected(name: str, rejected: list[str]) -> None:
+    if rejected:
+        more = f" and {len(rejected) - LOGGED_REJECTS} more" if len(rejected) > LOGGED_REJECTS else ""
+        log.warning(
+            "%s: %d entries rejected (special address space or prefix too wide): %s%s",
+            name,
+            len(rejected),
+            ", ".join(rejected[:LOGGED_REJECTS]),
+            more,
+        )
+
+
+def _intervals(entries: Iterable[str], version: int) -> list[tuple[int, int]]:
+    nets = [ipaddress.ip_network(e, strict=False) for e in entries]
+    out: list[tuple[int, int]] = []
+    for net in sorted(n for n in nets if n.version == version):
+        first, last = int(net.network_address), int(net.broadcast_address)
+        if out and first <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], last))
+        else:
+            out.append((first, last))
+    return out
+
+
+def _size(intervals: list[tuple[int, int]]) -> int:
+    return sum(last - first + 1 for first, last in intervals)
+
+
+def _overlap(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> int:
+    total, i, j = 0, 0, 0
+    while i < len(a) and j < len(b):
+        low, high = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if low <= high:
+            total += high - low + 1
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return total
+
+
+def _covered(nets: list[str], intervals_by_version: dict[int, list[tuple[int, int]]]) -> int:
+    """How many of `nets` are completely covered by the (merged, sorted) intervals - O(n log m)."""
+    starts = {version: [first for first, _last in spans] for version, spans in intervals_by_version.items()}
+    count = 0
+    for entry in nets:
+        net = ipaddress.ip_network(entry, strict=False)
+        spans = intervals_by_version[net.version]
+        i = bisect.bisect_right(starts[net.version], int(net.network_address)) - 1
+        if i >= 0 and spans[i][1] >= int(net.broadcast_address):  # merged intervals: one must hold it all
+            count += 1
+    return count
+
+
+def change_problem(old: Iterable[str], new: Iterable[str]) -> str:
+    """Why an update from `old` to `new` is too large to apply unattended ("" = fine). Counted in entries (a new
+    entry is one that adds coverage, so a different merge changes nothing) and in addresses per IP version (a new IP
+    version is added space)."""
+    old, new = list(old), list(new)
+    if not old:
+        return ""  # nothing to compare with (sane() limits the width)
+    by_version = {v: (_intervals(old, v), _intervals(new, v)) for v in (4, 6)}
+    added = len(new) - _covered(new, {v: before for v, (before, _after) in by_version.items()})
+    removed = len(old) - _covered(old, {v: after for v, (_before, after) in by_version.items()})
+    allowed = max(MAX_CHANGE * len(old), MIN_ENTRY_CHANGE)
+    if added > allowed:
+        return f"{added} new entries (of {len(new)})"
+    if removed > allowed:
+        return f"{removed} of {len(old)} entries removed"
+    for version, (before, after) in by_version.items():
+        common = _overlap(before, after)
+        more, less = _size(after) - common, _size(before) - common
+        if more > ADDED_SPACE_CAP[version]:
+            return f"{more} more IPv{version} addresses (more than {ADDED_SPACE_CAP[version]})"
+        if before and less > MAX_CHANGE * _size(before):
+            return f"{less} of {_size(before)} IPv{version} addresses removed"
+    return ""
+
+
+def too_different(old: Iterable[str], new: Iterable[str]) -> bool:
+    return bool(change_problem(old, new))
+
+
+class ChangeRefused(RuntimeError):
+    """An update changes too much to be applied unattended (change_problem); the list in use is kept."""
+
+
 class Lists:
     """Lists stored under <data>/lists: <name>.txt, geo/geo.db (lookups), geo/cc/<CC>.txt, state.json."""
 
@@ -166,19 +297,36 @@ class Lists:
         except OSError:
             return None
 
-    def update_anon(self, name: str) -> tuple[int, bool]:
-        """Download and merge one list. Returns (entries, changed): an unchanged list is not rewritten."""
+    def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool]:
+        """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed): an
+        unchanged list is not rewritten. Raises RuntimeError (the list in use is kept) for a list that is too small,
+        too wide after merging or - unless `accept_large_change` - too different from the one in use
+        (ChangeRefused)."""
         source = ANON_SOURCES[name]
         entries: list[str] = []
         for url in source["urls"]:
             body, _ = http_get(url)
             entries += parse(source["parser"], body.decode("utf-8", "replace"))
+        entries, rejected = sane(entries)
+        log_rejected(name, rejected)
         if len(entries) < source["min_entries"]:
             raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
         entries = merge(entries)
+        _, too_wide = sane(entries)
+        if too_wide:  # adjacent entries merged into a range wider than MIN_PREFIX: refuse the whole update
+            raise RuntimeError(f"{name}: entries merge into too wide ranges ({', '.join(too_wide[:5])}) - keeping "
+                               "the previous list")  # fmt: skip
         text = "".join(entry + "\n" for entry in entries)
-        if self.text(name) == text:
+        old_text = self.text(name)
+        if old_text == text:
             return len(entries), False
+        old = old_text.split() if old_text else []
+        problem = "" if accept_large_change else change_problem(old, entries)
+        if problem:
+            raise ChangeRefused(
+                f"{name}: the new list changes too much ({problem}; {len(old)} entries in use) - keeping the previous "
+                f"list; check it and accept it with `openwaf lists update --accept-large-change {name}`"
+            )
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.path(name) + ".tmp"
         with open(tmp, "w") as f:
@@ -233,14 +381,19 @@ class Lists:
             parts.append(data.decode("utf-8"))
         return version, "\n".join(parts)
 
-    def build_geo(self, text: str, min_ranges: int | None = None) -> tuple[int, int]:
-        """Build geo.db and per-country files from start,end,cc CSV. Returns (ranges, countries)."""
+    def build_geo(
+        self, text: str, min_ranges: int | None = None, previous: int = 0, accept_large_change: bool = False
+    ) -> tuple[int, int]:
+        """Build geo.db and per-country files from start,end,cc CSV. Returns (ranges, countries). Rows in special
+        address space or wider than MIN_GEO_PREFIX are dropped; a database with far fewer or far more ranges than
+        the `previous` one is refused unless `accept_large_change` (ChangeRefused, the database in use is kept)."""
         min_ranges = MIN_GEO_RANGES if min_ranges is None else min_ranges
         tmp_dir = self.geo_dir + ".new"
         shutil.rmtree(tmp_dir, ignore_errors=True)
         os.makedirs(tmp_dir + "/cc")
         handles: dict[str, IO[str]] = {}
         ranges = 0
+        rejected: list[str] = []
         try:
             with closing(sqlite3.connect(tmp_dir + "/geo.db")) as conn:
                 conn.executescript(
@@ -261,6 +414,11 @@ class Lists:
                         continue
                     if first.version != last.version or int(first) > int(last):
                         continue
+                    nets = [_net_str(net) for net in ipaddress.summarize_address_range(first, last)]
+                    accepted, bad = sane(nets, MIN_GEO_PREFIX)
+                    if bad:  # the whole row: a lookup must not report a country for special address space either
+                        rejected.append(f"{start}-{end} {code}")
+                        continue
                     if first.version == 4:
                         rows4.append((int(first), int(last), code))
                     else:
@@ -268,8 +426,8 @@ class Lists:
                     handle = handles.get(code)
                     if handle is None:
                         handle = handles[code] = open(f"{tmp_dir}/cc/{code}.txt", "w")
-                    for net in ipaddress.summarize_address_range(first, last):
-                        handle.write(_net_str(net) + "\n")
+                    for entry in accepted:
+                        handle.write(entry + "\n")
                     ranges += 1
                     if len(rows4) >= INSERT_BATCH:
                         conn.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
@@ -283,9 +441,20 @@ class Lists:
         finally:
             for handle in handles.values():
                 handle.close()
+        log_rejected("geo", rejected)
         if ranges < min_ranges:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise RuntimeError(f"country database looks incomplete ({ranges} ranges) - keeping the one in use")
+        if (
+            previous
+            and not accept_large_change
+            and not ((1 - MAX_CHANGE) * previous <= ranges <= previous / (1 - MAX_CHANGE))
+        ):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise ChangeRefused(
+                f"country database: {ranges} ranges instead of {previous} - keeping the one in use; check it and "
+                "accept it with `openwaf lists update --accept-large-change geo`"
+            )
         for code in handles:  # merge adjacent / overlapping ranges per country
             path = f"{tmp_dir}/cc/{code}.txt"
             with open(path) as f:
@@ -301,7 +470,7 @@ class Lists:
         _lookup_cached.cache_clear()
         return ranges, len(handles)
 
-    def update_geo(self, source: str, force: bool = False) -> dict[str, Any]:
+    def update_geo(self, source: str, force: bool = False, accept_large_change: bool = False) -> dict[str, Any]:
         if source not in GEO_SOURCES:
             raise RuntimeError("unknown country database: " + source)
         state = self.state().get("geo") or {}
@@ -310,7 +479,8 @@ class Lists:
         version, text = (self._download_dbip if source == "dbip" else self._download_user)(have)
         if text is None:
             return {"source": source, "version": version, "updated": False}
-        ranges, count = self.build_geo(text)
+        previous = int(state.get("ranges") or 0) if state.get("source") == source and self.geo_nets_available() else 0
+        ranges, count = self.build_geo(text, previous=previous, accept_large_change=accept_large_change)
         return {"source": source, "version": version, "updated": True, "ranges": ranges, "countries": count}
 
     def geo_nets_available(self) -> bool:
@@ -335,21 +505,28 @@ class Lists:
 
     # ---------------------------------------------------------------- everything
     def update(
-        self, names: Iterable[str] | None = None, geo_source: str = "user", force: bool = False
+        self,
+        names: Iterable[str] | None = None,
+        geo_source: str = "user",
+        force: bool = False,
+        accept_large_change: bool = False,
     ) -> dict[str, Any]:
-        """Update the given lists (default: all). Returns {name: result}; errors are reported per list."""
+        """Update the given lists (default: all). Returns {name: result}; errors are reported per list. `force`:
+        download even when unchanged (country database); `accept_large_change`: apply an update the change check
+        refuses (an admin looked at it). A refusal is kept in the state (`refused`) until a later update applies."""
         names = list(names or ["geo", *ANON_SOURCES])
         state = self.state()
         out: dict[str, Any] = {}
         for name in names:
             try:
                 if name == "geo":
-                    result = self.update_geo(geo_source, force)
+                    result = self.update_geo(geo_source, force, accept_large_change)
+                    ranges = result.get("ranges") or (state.get("geo") or {}).get("ranges")
                     state["geo"] = {"source": result["source"], "version": result["version"],
-                                    "updated": int(time.time()), "error": ""}  # fmt: skip
+                                    "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
                     out[name] = result
                 elif name in ANON_SOURCES:
-                    count, changed = self.update_anon(name)
+                    count, changed = self.update_anon(name, accept_large_change)
                     state[name] = {"entries": count, "updated": int(time.time()), "error": ""}
                     out[name] = {"entries": count, "updated": changed}
                 else:
@@ -357,6 +534,8 @@ class Lists:
                 log.info("%s: %s", name, out[name])
             except (OSError, RuntimeError, ValueError) as error:  # keep the list in use, report the error
                 state.setdefault(name, {})["error"] = str(error)
+                if isinstance(error, ChangeRefused):
+                    state[name]["refused"] = {"time": int(time.time()), "reason": str(error)}
                 out[name] = {"error": str(error), "updated": False}
                 log.error("%s: %s", name, error)
         self._save_state(state)

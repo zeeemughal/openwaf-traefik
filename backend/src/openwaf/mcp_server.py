@@ -37,7 +37,7 @@ from .choices import (
     RatePreset,
     SiteMode,
 )
-from .config import ConfigError
+from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import OpError, Service
 from .settings import Settings
@@ -200,9 +200,11 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         return dict(_run(make().exclusion_add, rules, site, path, match, target, comment))
 
     @mcp.tool(annotations=CHANGE)
-    def exclusion_remove(index: int) -> dict[str, Any]:
-        """Remove exclusion number `index` (see show_config.exclusions). Applies immediately."""
-        return dict(_run(make().exclusion_remove, index))
+    def exclusion_remove(index: int, expected_rules: str = "") -> dict[str, Any]:
+        """Remove exclusion number `index` (see show_config.exclusions). expected_rules (e.g. "942100"): refuse unless
+        the exclusion at that position has exactly these rules - use it, the list may have changed since you read
+        it. Applies immediately."""
+        return dict(_run(make().exclusion_remove, index, {"rules": expected_rules} if expected_rules else None))
 
     @mcp.tool(annotations=CHANGE)
     def custom_rules_set(rules: str) -> dict[str, Any]:
@@ -214,16 +216,16 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
     def rate_add(
         name: str,
         limit: int,
-        window: int = 60,
-        site: str = "",
-        path: str = "",
-        match: MatchType = "prefix",
+        window: int = RATE_DEFAULTS["window"],
+        site: str = RATE_DEFAULTS["site"],
+        path: str = RATE_DEFAULTS["path"],
+        match: MatchType = RATE_DEFAULTS["match"],
         methods: list[str] | None = None,
-        count_static: bool = False,
-        action: RateAction = "block",
-        penalty: int = 0,
-        status: int = 429,
-        enabled: bool = True,
+        count_static: bool = RATE_DEFAULTS["count_static"],
+        action: RateAction = RATE_DEFAULTS["action"],
+        penalty: int = RATE_DEFAULTS["penalty"],
+        status: int = RATE_DEFAULTS["status"],
+        enabled: bool = RATE_DEFAULTS["enabled"],
         replace: bool = False,
     ) -> dict[str, Any]:
         """Add a rate limit: more than `limit` requests per `window` seconds (10, 30, 60, 120, 300 or 600) from one
@@ -254,7 +256,8 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=CHANGE)
     def rate_remove(name: str) -> dict[str, Any]:
-        """Remove a rate limit by name (or number from rate_limits). Applies immediately."""
+        """Remove a rate limit by name, or by its number from rate_limits when no rule has that name. Applies
+        immediately."""
         return dict(_run(make().rate_remove, name))
 
     @mcp.tool(annotations=CHANGE)
@@ -267,10 +270,15 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         return dict(_run(make().labels_set, allowed, stricter_only, exclude_rules))
 
     @mcp.tool(annotations=CHANGE_NET)
-    def lists_update(names: list[ListName] | None = None, force: bool = False) -> dict[str, Any]:
+    def lists_update(
+        names: list[ListName] | None = None, force: bool = False, accept_large_change: bool = False
+    ) -> dict[str, Any]:
         """Download country / Tor / VPN / datacenter / crawler / iCloud relay lists (default: the ones the config
-        uses) and re-apply the rules if they changed."""
-        return _run(make().lists_update, names, force)
+        uses) and re-apply the rules if they changed. force: download again even when unchanged. An update that
+        changes a list a lot is refused (safety check against a broken or compromised source); accept_large_change
+        applies it for the named lists - only when a human asked for it after looking at the refusal, never to
+        make an error go away."""
+        return _run(make().lists_update, names, force, accept_large_change)
 
     return mcp
 
@@ -318,4 +326,10 @@ def run(settings: Settings, transport: str = "stdio", host: str | None = None, p
     if not token:
         raise SystemExit("MCP over HTTP needs a token: set OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")
     settings.mcp_host = host or settings.mcp_host
-    uvicorn.run(http_app(token, settings), host=settings.mcp_host, port=port or settings.mcp_port, log_level="warning")
+    uvicorn.run(
+        http_app(token, settings),
+        host=settings.mcp_host,
+        port=port or settings.mcp_port,
+        log_level="warning",
+        proxy_headers=False,  # the client address is the peer, never X-Forwarded-For
+    )

@@ -30,20 +30,25 @@ from .choices import (
     RATE_WINDOWS,
     SITE_MODES,
 )
-from .ruleids import LIMITS
+from .ruleids import LIMITS, RATE_RULES_PER_COLLECTION, rate_collection
 from .util import norm_host, norm_ip
 
-HOST_RE = re.compile(r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
-PATH_SAFE_RE = re.compile(r"^/[A-Za-z0-9_\-\./~%+=:@!,;()*]{0,500}$")
-TARGET_RE = re.compile(
-    r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
-    r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_URI_RAW|"
-    r"REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?$"
+# Validation patterns: ASCII only and anchored with \A ... \Z (`$` would also match before a trailing newline, which
+# would end a generated ModSecurity directive early). Use them with .match().
+HOST_RE = re.compile(
+    r"\A(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z", re.ASCII
 )
-RULE_RE = re.compile(r"^(\d{1,9}(-\d{1,9})?)$")
-TAG_RE = re.compile(r"^tag:[A-Za-z0-9_\-/\.]{1,100}$")
-COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
-NAME_RE = re.compile(r"^[A-Za-z0-9 _\-\.()/]{1,60}$")
+PATH_SAFE_RE = re.compile(r"\A/[A-Za-z0-9_\-\./~%+=:@!,;()*]{0,500}\Z", re.ASCII)
+TARGET_RE = re.compile(
+    r"\A(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
+    r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_URI_RAW|"
+    r"REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?\Z",
+    re.ASCII,
+)
+RULE_RE = re.compile(r"\A([0-9]{1,9}(-[0-9]{1,9})?)\Z", re.ASCII)
+TAG_RE = re.compile(r"\Atag:[A-Za-z0-9_\-/\.]{1,100}\Z", re.ASCII)
+COUNTRY_RE = re.compile(r"\A[A-Z]{2}\Z", re.ASCII)
+NAME_RE = re.compile(r"\A[A-Za-z0-9 _\-\.()/]{1,60}\Z", re.ASCII)
 RESERVED_ID_RANGES = ((4100000, 4199999), (900000, 999999), (200000, 200099), (9000000, 9999999))
 CUSTOM_MAX = 256 * 1024
 # directives allowed in custom rules (everything else - Include, LoadModule, Apache directives, engine/log
@@ -204,7 +209,7 @@ def check_custom_rules(body: str) -> str:
                 f"custom rules line {no}: directive {word!r} is not allowed "
                 f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
             )
-        for found in re.finditer(r"\bid\s*:\s*'?(\d+)", text):
+        for found in re.finditer(r"\bid\s*:\s*'?([0-9]+)", text):
             rule_id = int(found.group(1))
             for low, high in RESERVED_ID_RANGES:
                 if low <= rule_id <= high:
@@ -459,6 +464,15 @@ class RateLimit(Strict):
         return self
 
 
+# The defaults of a rate limit rule, for the interfaces that list the fields themselves (REST body, MCP tool, CLI
+# options): one source, checked by tests/test_rate_and_labels_interfaces.py.
+RATE_DEFAULTS: dict[str, Any] = {
+    name: info.get_default(call_default_factory=True)
+    for name, info in RateLimit.model_fields.items()
+    if not info.is_required()
+}
+
+
 class Labels(Strict):
     """What per-app settings from Traefik / Docker labels (plugin options mode, paranoia, excludeRules, failOpen,
     skipStaticFiles) may do. Enforced by the generated engine rules."""
@@ -528,6 +542,16 @@ class Config(Strict):
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"rate_limits: names must be unique (case-insensitive): {', '.join(duplicates)}")
+        groups: dict[str, list[str]] = {}
+        for rule in self.rate_limits:
+            if rule.enabled:
+                groups.setdefault(rate_collection(rule.name), []).append(rule.name)
+        for names_in_group in groups.values():
+            if len(names_in_group) > RATE_RULES_PER_COLLECTION:
+                raise ValueError(
+                    f"rate_limits: {', '.join(names_in_group)} share one counter record of the engine (at most "
+                    f"{RATE_RULES_PER_COLLECTION} enabled rules each, chosen by the name) - rename or disable one"
+                )
         hosts: set[str] = set()
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:

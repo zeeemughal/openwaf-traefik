@@ -95,7 +95,17 @@ function withQuery(path: string, query?: Query): string {
   return text ? `${path}?${text}` : path;
 }
 
-const dry = (dryRun: boolean): Query | undefined => (dryRun ? { dry_run: true } : undefined);
+/**
+ * How a change is sent: `dryRun` previews it (nothing saved); `expect` is the preview's `config_hash` - the backend
+ * then refuses the real change (409, `stale_preview`) if openwaf.yml changed since that preview.
+ */
+export interface ChangeOptions {
+  dryRun?: boolean;
+  expect?: string;
+}
+
+const changeQuery = ({ dryRun = false, expect }: ChangeOptions = {}): Query =>
+  dryRun ? { dry_run: true } : { expect };
 
 export function createApi(options: ApiOptions) {
   const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
@@ -138,8 +148,6 @@ export function createApi(options: ApiOptions) {
   const get = <T>(path: string, query?: Query) => request<T>('GET', path, { query });
 
   return {
-    request,
-
     /** Checks a token before it is stored (sign-in). */
     checkToken: (token: string) => request<Status>('GET', '/api/status', { token }),
 
@@ -160,36 +168,47 @@ export function createApi(options: ApiOptions) {
 
     // ---------------------------------------------------------------- changes (dryRun = preview only)
     applyPreview: () => request<ApplyPreview>('POST', '/api/apply', { query: { dry_run: true } }),
-    apply: () => request<ApplyOutcome>('POST', '/api/apply'),
-    setMode: (mode: GlobalMode, dryRun = false) =>
-      request<ChangeResult>('PUT', '/api/mode', { body: { mode }, query: dry(dryRun) }),
-    setSite: (host: string, site: SiteInput, dryRun = false) =>
-      request<ChangeResult>('PUT', apiPath('sites', host), { body: site, query: dry(dryRun) }),
-    removeSite: (host: string, dryRun = false) =>
-      request<ChangeResult>('DELETE', apiPath('sites', host), { query: dry(dryRun) }),
-    addIp: (list: IpListName, ip: string, dryRun = false) =>
-      request<ChangeResult>('POST', apiPath('ip', list), { body: { ip }, query: dry(dryRun) }),
-    removeIp: (list: IpListName, ip: string, dryRun = false) =>
-      request<ChangeResult>('DELETE', apiPath('ip', list, ip), { query: dry(dryRun) }),
-    addExclusion: (exclusion: ExclusionInput, dryRun = false) =>
-      request<ChangeResult>('POST', '/api/exclusions', { body: exclusion, query: dry(dryRun) }),
-    removeExclusion: (index: number, dryRun = false) =>
-      request<ChangeResult>('DELETE', apiPath('exclusions', index), { query: dry(dryRun) }),
-    setCustomRules: (rules: string, dryRun = false) =>
-      request<ChangeResult>('PUT', '/api/custom-rules', { body: { rules }, query: dry(dryRun) }),
-    addRateLimit: (rule: RateLimitInput, dryRun = false) =>
-      request<ChangeResult>('POST', '/api/rate-limits', { body: rule, query: dry(dryRun) }),
-    addRatePreset: (preset: RatePreset, site = '', dryRun = false) =>
+    apply: (opts: ChangeOptions = {}) =>
+      request<ApplyOutcome>('POST', '/api/apply', { query: changeQuery(opts) }),
+    setMode: (mode: GlobalMode, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('PUT', '/api/mode', { body: { mode }, query: changeQuery(opts) }),
+    setSite: (host: string, site: SiteInput, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('PUT', apiPath('sites', host), { body: site, query: changeQuery(opts) }),
+    removeSite: (host: string, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('DELETE', apiPath('sites', host), { query: changeQuery(opts) }),
+    addIp: (list: IpListName, ip: string, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('POST', apiPath('ip', list), { body: { ip }, query: changeQuery(opts) }),
+    removeIp: (list: IpListName, ip: string, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('DELETE', apiPath('ip', list, ip), { query: changeQuery(opts) }),
+    addExclusion: (exclusion: ExclusionInput, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('POST', '/api/exclusions', { body: exclusion, query: changeQuery(opts) }),
+    /** `expected`: the exclusion shown at `index` - refused if another one is there now. */
+    removeExclusion: (index: number, opts: ChangeOptions = {}, expected?: ExclusionInput) =>
+      request<ChangeResult>('DELETE', apiPath('exclusions', index), {
+        query: changeQuery(opts),
+        body: expected,
+      }),
+    setCustomRules: (rules: string, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('PUT', '/api/custom-rules', { body: { rules }, query: changeQuery(opts) }),
+    addRateLimit: (rule: RateLimitInput, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('POST', '/api/rate-limits', { body: rule, query: changeQuery(opts) }),
+    addRatePreset: (preset: RatePreset, site = '', opts: ChangeOptions = {}) =>
       request<ChangeResult>('POST', apiPath('rate-limits', 'presets', preset), {
         body: { site },
-        query: dry(dryRun),
+        query: changeQuery(opts),
       }),
-    removeRateLimit: (name: string, dryRun = false) =>
-      request<ChangeResult>('DELETE', apiPath('rate-limits', name), { query: dry(dryRun) }),
-    setLabels: (labels: LabelsInput, dryRun = false) =>
-      request<ChangeResult>('PUT', '/api/labels', { body: labels, query: dry(dryRun) }),
-    updateLists: (names?: ListName[], force = false) =>
-      request<ListsUpdateResult>('POST', '/api/lists/update', { body: { names: names ?? null, force } }),
+    removeRateLimit: (name: string, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('DELETE', apiPath('rate-limits', name), { query: changeQuery(opts) }),
+    setLabels: (labels: LabelsInput, opts: ChangeOptions = {}) =>
+      request<ChangeResult>('PUT', '/api/labels', { body: labels, query: changeQuery(opts) }),
+    /**
+     * `force` downloads again even when unchanged; `acceptLargeChange` applies the named lists the safety check
+     * refused (only on an explicit admin decision - never to make an error go away).
+     */
+    updateLists: (names?: ListName[], force = false, acceptLargeChange = false) =>
+      request<ListsUpdateResult>('POST', '/api/lists/update', {
+        body: { names: names ?? null, force, accept_large_change: acceptLargeChange },
+      }),
   };
 }
 

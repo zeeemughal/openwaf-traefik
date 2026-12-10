@@ -19,7 +19,7 @@ from typing import Any
 import uvicorn
 
 from .api import create_app
-from .autoupdate import ListsAuto
+from .autoupdate import ListsAuto, effective_interval
 from .mcp_server import http_app
 from .service import Service
 from .settings import Settings, configure_logging
@@ -42,10 +42,12 @@ def _collector_loop(settings: Settings, stop: threading.Event) -> None:
 
 
 def _lists_loop(settings: Settings, stop: threading.Event) -> None:
-    auto = ListsAuto(Service(settings, interface="serve", actor="lists auto-update"), settings.lists_update_interval,
-                     settings.lists_update_jitter)  # fmt: skip
+    auto: ListsAuto | None = None
     while not stop.is_set():
         try:
+            if auto is None:  # in the loop: a failure here (e.g. a damaged state file) must not end the thread
+                auto = ListsAuto(Service(settings, interface="serve", actor="lists auto-update"),
+                                 settings.lists_update_interval, settings.lists_update_jitter)  # fmt: skip
             auto.tick()
         except Exception:  # keep running: the next round may work
             log.exception("list update round failed")
@@ -58,14 +60,26 @@ def _servers(settings: Settings, token: str) -> list[Any]:
         api_app = create_app(token, settings)
         servers.append(
             uvicorn.Server(
-                uvicorn.Config(api_app, host=settings.listen_host, port=settings.listen_port, log_level="warning")
+                # proxy_headers off: uvicorn would otherwise take X-Forwarded-For from 127.0.0.1 (the UI's dev
+                # server) as the client address in the audit trail
+                uvicorn.Config(
+                    api_app,
+                    host=settings.listen_host,
+                    port=settings.listen_port,
+                    log_level="warning",
+                    proxy_headers=False,
+                )
             )
         )
         log.info("REST API on http://%s:%d/api", settings.listen_host, settings.listen_port)
     if settings.mcp_http_enabled:
         mcp_app = http_app(token, settings)
         servers.append(
-            uvicorn.Server(uvicorn.Config(mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning"))
+            uvicorn.Server(
+                uvicorn.Config(
+                    mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning", proxy_headers=False
+                )
+            )
         )
         log.info("MCP (streamable HTTP) on http://%s:%d/mcp", settings.mcp_host, settings.mcp_port)
     return servers
@@ -97,8 +111,11 @@ def serve(settings: Settings) -> int:
     if settings.lists_update_interval > 0:
         updater = threading.Thread(target=_lists_loop, args=(settings, stop), daemon=True)
         updater.start()
-        log.info("lists: automatic updates every %g s (+ up to %g s)", settings.lists_update_interval,
-                 settings.lists_update_jitter)  # fmt: skip
+        interval = effective_interval(settings.lists_update_interval)
+        if interval != settings.lists_update_interval:
+            log.warning("OPENWAF_LISTS_UPDATE_INTERVAL %g s is below the minimum: using %g s",
+                        settings.lists_update_interval, interval)  # fmt: skip
+        log.info("lists: automatic updates every %g s (+ up to %g s)", interval, settings.lists_update_jitter)
     try:
         if servers:
 

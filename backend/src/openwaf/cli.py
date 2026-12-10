@@ -78,12 +78,21 @@ def render_status(status: dict[str, Any]) -> str:
     collected = status["collector"]
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
     lines.append("lists:      " + render_lists_auto(status.get("lists_auto") or {}))
+    lines.append(
+        "labels:     engine key set"
+        if status.get("engine_key")
+        else "labels:     no engine key - per-app settings are ignored (`openwaf labels key`)"
+    )
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 
 
 def _when(timestamp: Any) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(timestamp))) if timestamp else "never"
+    try:
+        stamp = int(float(timestamp or 0))
+    except (TypeError, ValueError):  # a damaged state file
+        return "unknown"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)) if stamp else "never"
 
 
 def render_lists_auto(auto: dict[str, Any]) -> str:
@@ -91,9 +100,9 @@ def render_lists_auto(auto: dict[str, Any]) -> str:
         return "automatic updates off (OPENWAF_LISTS_UPDATE_INTERVAL=0)"
     text = f"automatic updates every {auto['interval'] / 3600:g} h, last {_when(auto.get('last_run'))}"
     if auto.get("last_run"):
-        text += " ok" if auto.get("ok") else f" ERROR: {auto.get('error', '')[:160]}"
-        if auto.get("changed"):
-            text += f" (changed: {', '.join(auto['changed'])})"
+        text += " ok" if auto.get("ok") else f" ERROR: {str(auto.get('error', ''))[:160]}"
+        if auto.get("changed") and isinstance(auto["changed"], list):
+            text += f" (changed: {', '.join(map(str, auto['changed']))})"
     if auto.get("next_run"):
         text += f", next {_when(auto['next_run'])}"
     return text
@@ -253,7 +262,8 @@ def cmd_exclusion_add(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_exclusion_del(service: Service, args: argparse.Namespace) -> int:
-    result = service.exclusion_remove(args.index, apply_now=not args.no_apply)
+    expected = {"rules": args.rules} if args.rules else None
+    result = service.exclusion_remove(args.index, expected, apply_now=not args.no_apply)
     return _changed(dict(result), args, f"exclusion #{args.index} removed")
 
 
@@ -345,6 +355,18 @@ def cmd_labels_set(service: Service, args: argparse.Namespace) -> int:
     )
 
 
+def cmd_labels_key(service: Service, args: argparse.Namespace) -> int:
+    """Print the engine key (only the key on stdout, so `$(openwaf labels key)` works); notes go to stderr."""
+    key, result = service.engine_key(new=args.new)
+    print(key)
+    if result["created"]:
+        print(f"engine key {'replaced' if args.new else 'created'} in {result['file']}, rules applied",
+              file=sys.stderr)  # fmt: skip
+    print("set it as `engineKey` on the inspecting OpenWAF middleware (Traefik dynamic configuration); keep it "
+          "secret", file=sys.stderr)  # fmt: skip
+    return 0
+
+
 def cmd_labels_show(service: Service, args: argparse.Namespace) -> int:
     policy = service.show_config()["labels"]
     if args.json:
@@ -388,7 +410,7 @@ def cmd_explain(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_lists_update(service: Service, args: argparse.Namespace) -> int:
-    emit(service.lists_update(args.names or None, args.force))
+    emit(service.lists_update(args.names or None, args.force, args.accept_large_change))
     return 0
 
 
@@ -540,8 +562,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
     add.add_argument("--target", default="", help="only for this variable, e.g. ARGS:comment")
     add.add_argument("--comment", default="")
-    _sub(exclusion, "del", "remove exclusion number N", cmd_exclusion_del, no_apply=True).add_argument(
-        "index", type=int
+    exclusion_del = _sub(exclusion, "del", "remove exclusion number N", cmd_exclusion_del, no_apply=True)
+    exclusion_del.add_argument("index", type=int)
+    exclusion_del.add_argument(
+        "--rules", help="only if exclusion N has exactly these rules (the list may have changed)"
     )
 
     custom = build.group("custom-rules", "custom ModSecurity rules")
@@ -555,15 +579,18 @@ def build_parser() -> argparse.ArgumentParser:
     rate_add = _sub(rate, "add", "add a rate limit (--replace: change the one with that name)", cmd_rate_add, True)
     rate_add.add_argument("--name", required=True)
     rate_add.add_argument("--limit", type=int, required=True, help="requests per window and client IP")
-    rate_add.add_argument("--window", type=int, default=60, choices=RATE_WINDOWS, help="seconds (default 60)")
-    rate_add.add_argument("--site", default="", help="host (default: all sites)")
-    rate_add.add_argument("--path", default="")
-    rate_add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
+    defaults = configmod.RATE_DEFAULTS
+    rate_add.add_argument("--window", type=int, default=defaults["window"], choices=RATE_WINDOWS,
+                          help=f"seconds (default {defaults['window']})")  # fmt: skip
+    rate_add.add_argument("--site", default=defaults["site"], help="host (default: all sites)")
+    rate_add.add_argument("--path", default=defaults["path"])
+    rate_add.add_argument("--match", choices=MATCH_TYPES, default=defaults["match"])
     rate_add.add_argument("--methods", default="", help="e.g. POST or GET,POST (default: all)")
     rate_add.add_argument("--count-static", action="store_true", help="also count static files (css, js, images)")
-    rate_add.add_argument("--action", choices=RATE_ACTIONS, default="block", help="count = log only")
-    rate_add.add_argument("--penalty", type=int, default=0, help="ban seconds once over the limit (block only)")
-    rate_add.add_argument("--status", type=int, default=429)
+    rate_add.add_argument("--action", choices=RATE_ACTIONS, default=defaults["action"], help="count = log only")
+    rate_add.add_argument("--penalty", type=int, default=defaults["penalty"],
+                          help="ban seconds once over the limit (block only)")  # fmt: skip
+    rate_add.add_argument("--status", type=int, default=defaults["status"])
     rate_add.add_argument("--disabled", action="store_true")
     rate_add.add_argument("--replace", action="store_true")
     preset = _sub(rate, "preset", "add a preset: login (brute force, with a ban) or api", cmd_rate_preset, True)
@@ -571,10 +598,14 @@ def build_parser() -> argparse.ArgumentParser:
     preset.add_argument("--site", default="", help="only for this host")
     preset.add_argument("--name", default="")
     preset.add_argument("--replace", action="store_true")
-    _sub(rate, "del", "remove a rate limit (name or number)", cmd_rate_del, no_apply=True).add_argument("name")
+    _sub(rate, "del", "remove a rate limit by name (or number, if no rule has that name)", cmd_rate_del,
+         no_apply=True).add_argument("name")  # fmt: skip
 
     labels = build.group("labels", "what per-app settings from Traefik / Docker labels may do")
     _sub(labels, "show", "print the labels policy (openwaf.yml labels:)", cmd_labels_show)
+    labels_key = _sub(labels, "key", "print the engine key for the plugin's engineKey (created when missing)",
+                      cmd_labels_key)  # fmt: skip
+    labels_key.add_argument("--new", action="store_true", help="replace the key (then update engineKey in Traefik)")
     labels_set = _sub(labels, "set", "change the labels policy", cmd_labels_set, no_apply=True)
     labels_set.add_argument("--allowed", choices=["on", "off"], help="off: label settings are ignored")
     labels_set.add_argument("--stricter-only", choices=["on", "off"], help="on: labels may only tighten protection")
@@ -597,7 +628,12 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(lists_group, "update", "download lists (default: the ones the config uses)", cmd_lists_update).add_argument(
         "names", nargs="*", help="geo, tor, vpn, datacenter, crawlers, relay"
     )
-    lists_group.choices["update"].add_argument("--force", action="store_true")
+    lists_group.choices["update"].add_argument("--force", action="store_true", help="download even when unchanged")
+    lists_group.choices["update"].add_argument(
+        "--accept-large-change",
+        action="store_true",
+        help="apply the named lists although they change a lot (the safety check refused them; check them first)",
+    )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 
     test = build.command("test", "canary: a fake attack through Traefik must be blocked", cmd_test)
