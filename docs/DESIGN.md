@@ -201,15 +201,21 @@ Made while building the backend (simplest secure option where the spec left a ch
   fixed window, block only while over the limit, optional penalty ban, one log event per episode (repeats `nolog`
   + `ctl:auditEngine=Off`; `count` rules have no repeat rule at all, so attacks in the same request are still
   audit-logged). One variable per rule and IP, keyed by a hash of the rule name (stable across edits of other rules):
-  the counter, created with the window as its expiry, counting up to limit + 2 and then stopping (limit + 1 = the
-  first request over the limit, logged; a `penalty` moves its expiry to `penalty` s from then - the ban; limit + 2 =
-  repeats). `Retry-After` = the counter's expiry minus now (`%{ip.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
+  the counter, created (relative +0) with the window as its expiry, counting up to limit + 1; the first request
+  that finds it over the limit is answered and logged and sets it to a sentinel (a `penalty` moves its expiry to
+  `penalty` s from then - the ban); requests that find the sentinel are repeats. "Over", not "exactly limit + 1":
+  ModSecurity merges parallel increments, so the counter can skip values. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
   the e2e engine: ModSecurity 2 keeps all variables of one collection key in one SDBM record of ~1 KB and silently
   does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
   rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
-  spread over the four collections that can be keyed by the client IP (`ip`, `resource`, `session` via `setsid`,
-  `user` via `setuid`), 10 per collection, at most 40 rules; a collection is opened only when one of its rules
-  applies (custom rules must not initialise these collections). Custom collection names (`initcol:foo=...`) are
+  spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
+  `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
+  applies (custom rules must not initialise these collections). A rule's collection is a hash of its name
+  (`ruleids.rate_collection`) - with the position, removing a rule moved others to another collection, resetting
+  their counters and lifting bans (review of #13; e2e: a ban survives removing four rules before it). `ip` is left
+  to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
+  before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
+  record. Custom collection names (`initcol:foo=...`) are
   created but cannot be read back in ModSecurity 2 (tested). Counters live in the image's `SecDataDir`
   (`/tmp/modsecurity/data`, writable by `httpd`; no mount needed) and start from zero when the engine restarts; there
   is no "reset counters" command (the backend cannot reach the engine's data dir; restart the engine). `penalty` is

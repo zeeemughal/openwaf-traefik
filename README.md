@@ -135,7 +135,7 @@ openwaf labels key [--new]           # the engine key for the plugin's engineKey
 openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
 openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
-openwaf lists update [geo tor vpn datacenter crawlers relay] [--force]
+openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
 openwaf lists status                 # state, sources and credits of the downloaded lists
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
                                      # (defaults: settings, else Traefik's host + a discovered/configured site)

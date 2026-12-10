@@ -8,15 +8,21 @@ once there is a first release.
 
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
-  rules on one path were enough, verified in the engine). One counter per rule, spread over four IP-keyed
-  collections; at most **40** rules (was 50). The first request *over* the limit is logged and starts the ban
+  rules on one path were enough, verified in the engine). One counter per rule, in one of three IP-keyed
+  collections chosen by the rule's name (editing other rules never resets a counter or lifts a ban; `ip` is left to
+  the CRS); at most **30** rules (was 50), at most 10 enabled per collection (a clear validation error). The first request *over* the limit is logged and starts the ban
   (parallel requests can make the counter skip values). `Retry-After` is the time left; a `penalty` shorter than the window
   is honoured; methods are matched exactly; `/api/x;.js` is not a static file.
-- **Lists**: downloaded lists are checked before they are applied (no special-purpose / private ranges, no
-  prefixes wider than /8 / /16, no update that changes more than half of a list in use without `--force`); the
+- **Lists**: downloaded lists are checked before they are applied: no special-purpose / private ranges, no
+  prefixes wider than /8 / /16 (also after merging), no update that adds or removes more than half of the entries,
+  removes more than half of the addresses or adds more than a /8 / /32 of address space. A refused update is shown
+  in `openwaf status` and the UI and applied only with `--accept-large-change NAME` (REST / MCP
+  `accept_large_change`, UI **Accept new list…**); `force` only downloads again. The
   automatic update applies the config as it is after the downloads; a damaged scheduler state no longer stops it;
   `OPENWAF_LISTS_UPDATE_INTERVAL` is at least 3600.
-- **Per-app settings need the engine key** (breaking for label users): the engine applied `X-OpenWAF-*` headers
+- **Per-app settings that relax protection need the engine key** (breaking for label users of `stricter_only: false`;
+  `mode: block` and a higher paranoia level apply without a key, and `openwaf status` / the UI warn about apps whose
+  settings are ignored for a missing or wrong key): the engine applied `X-OpenWAF-*` headers
   from anybody who reached it - with the catalog plugin v0.1.0 (it does not strip them) or another proxy in front,
   a client could send `X-OpenWAF-Mode: off`. The generated label rules now act only on requests with the backend's
   engine key (`openwaf labels key`, plugin option `engineKey`); without a key file no label rule is generated. The
@@ -27,6 +33,13 @@ once there is a first release.
   before the backend's first apply; the backend's own rules do it too).
 - Plugin `skipStaticFiles` no longer skips `/wp-login.php/x.css`, `/api/x;.js`, encoded `/` or `\` and backslashes;
   an instance that fails open marks the request, so a later instance does not ask the engine again.
+  Also `.asmx`, `.ashx`, `.axd`, `.svc`, `.jspx`, `.do`, `.action`, `.cfm` before the file name (also with trailing
+  dots) and a `%` left after decoding; the lists are shared with the rate limits (`plugin/testdata/static-files.json`).
+  configuration.md now says plainly that front-controller apps must not use `skipStaticFiles`.
+- The engine key never reaches the events database, wherever an audit log entry quotes it; `openwaf labels key --new`
+  stores the new key only after the rules with it were applied, and never overwrites an invalid key file. An apply
+  preview's `config_hash` also covers the generated rules (lists, key); the UI refuses to confirm a preview without
+  one. The audit actor from `OPENWAF_API_ACTOR_HEADER` cannot contain `@`.
 - Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
 - **REST API: a change is bound to its preview** - dry runs return `config_hash`, the real change takes
   `?expect=<hash>` and is refused with 409 (`stale_preview`) if `openwaf.yml` changed in between (the UI could remove an exclusion

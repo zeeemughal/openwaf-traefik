@@ -104,15 +104,17 @@ Needs the lists: `openwaf lists update`.
 | `exempt_sites` | `[]` | Hosts the rules do not apply to. |
 | `status` | `403` | HTTP status when blocked. |
 
-## `rate_limits` (list, at most 40)
+## `rate_limits` (list, at most 30)
 
 Rate limits per client IP, like AWS WAF rate-based rules (ported from OpenWAF for aaPanel): every rule counts the
 requests of each client IP (the real visitor address, `REMOTE_ADDR` after the engine's `mod_remoteip`) in a fixed
 window. While an IP is over the limit, its requests get `status` (429) with `Retry-After` (the seconds left), until
 the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
 pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
-per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 40
-rules (ModSecurity stores the counters of one IP in a few small records - more rules would silently stop counting). Requests of one
+per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 30
+rules, and at most 10 enabled rules per counter record (ModSecurity stores the counters of one IP in three small
+records; the record of a rule is chosen by its name, so editing, disabling or removing other rules never moves it -
+a validation error names the rules that share a full record: rename or disable one). Requests of one
 IP that arrive at the same moment read the same stored counter: a burst of parallel requests can pass before it is
 counted (the next request is then refused), and can end a `penalty` ban at the end of the window - a limit of
 ModSecurity's persistent collections. Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
@@ -130,7 +132,7 @@ has that name).
 | `path` | `""` | Path; empty = all paths. Matched decoded, normalised and case-insensitively, like access rules. |
 | `match` | `prefix` | `prefix`, `exact` or `regex`. |
 | `methods` | `[]` | e.g. `[POST]`; empty = all methods. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. |
-| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css`, and nothing with a `;`, such as `/api/x;.js`, which Java servers route to `/api/x`). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
+| `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css` or `/default.aspx./x.css`, nothing with a `;` such as `/api/x;.js` (Java servers route it to `/api/x`), nothing still encoded after decoding). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
 | `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked. |
@@ -157,12 +159,18 @@ docker exec openwaf-backend openwaf labels key        # creates the key (first t
 
 and put it on the inspecting middleware in Traefik's dynamic configuration (`deploy/dynamic/openwaf.yml`):
 `engineKey: <key>`. The key file is `$OPENWAF_DATA/engine-key` (0600, `OPENWAF_ENGINE_KEY_FILE` to use another one,
-e.g. a Docker secret). No key file = no label rules at all: label headers are ignored (fail safe), and so are
-`failOpen` / `skipStaticFiles` from settings instances. The generated rules contain only the key's SHA-1; the engine
+e.g. a Docker secret). The key is needed for settings that **relax** protection (`mode: monitor|off`, exclusions,
+setting a lower paranoia level, `failOpen` / `skipStaticFiles` from settings instances): without the right key
+they are ignored (fail safe). Settings that only **tighten** protection (`mode: block`, a higher paranoia level)
+apply without a key - whoever sends them only tightens their own request - so an app's `mode: block` keeps working
+during an upgrade or a key rotation. `openwaf status` and the UI overview warn when discovered apps have settings
+that are ignored for a missing or wrong key. The generated rules contain only the key's SHA-1; the engine
 masks the header in its audit log, the collector never stores it, and no REST / MCP answer or audit entry contains
 it (only `openwaf labels key` on the CLI prints it). Rule files written by hand (without the backend) should keep the
-`sanitiseRequestHeader:X-OpenWAF-Key` line of `engine/rules/openwaf-before.conf` when the plugin sends a key. `openwaf labels key --new` replaces it (and re-applies the
-rules) - update `engineKey` in Traefik right after; until then per-app settings are ignored. The key is in Traefik's
+`sanitiseRequestHeader:X-OpenWAF-Key` line of `engine/rules/openwaf-before.conf` when the plugin sends a key. `openwaf labels key --new` replaces it: the new key is stored only after
+the rules with it were applied (if the engine rejects them, the old key and rules stay); update `engineKey` in
+Traefik right after - until then relaxing per-app settings are ignored. A key file that is not a valid key is never
+overwritten by `openwaf labels key` (fix it, or replace it with `--new`). The key is in Traefik's
 dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
 this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`
 (after v0.1.0); older plugins send no key, so their label settings are ignored. `openwaf sites` reports an
@@ -198,7 +206,7 @@ or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<v
 | `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
 | `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
 | `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
-| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine. |
+| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding. |
 | `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
 | `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
@@ -246,7 +254,7 @@ instance that fails open marks the request as handled: a later instance in the c
 | `OPENWAF_AUDIT_LOG` | `/var/log/modsec/audit.log` | ModSecurity JSON audit log. |
 | `OPENWAF_RELOAD_TIMEOUT` | `20` | Seconds to wait for the engine to confirm new rules before rolling back. |
 | `OPENWAF_COLLECT_INTERVAL` | `10` | Seconds between log collection rounds (`openwaf serve`). |
-| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use; the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
+| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use, and so does an update that changes a list too much (more than half of its entries added or removed, more than half of its addresses removed, more than a /8 (IPv4) or a /32 (IPv6) of addresses added, or ranges that merge wider than /8 / /16): `openwaf status` and the UI show the refusal; after checking it, `openwaf lists update --accept-large-change NAME` (or **Accept new list…** in the UI) applies it (`--force` only downloads again); the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
 | `OPENWAF_LISTS_UPDATE_JITTER` | `3600` | Random extra seconds added to each interval (spreads the downloads; the first round on a new install comes within 5 minutes). |
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |
