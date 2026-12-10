@@ -112,9 +112,9 @@ window. While an IP is over the limit, its requests get `status` (429) with `Ret
 the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
 pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
 per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 30
-rules, and at most 10 enabled rules per counter record (ModSecurity stores the counters of one IP in three small
-records; the record of a rule is chosen by its name, so editing, disabling or removing other rules never moves it -
-a validation error names the rules that share a full record: rename or disable one). Requests of one
+rules - any names (ModSecurity stores the counters of one IP in three small records of 10 rules each; OpenWAF
+assigns every new rule the least-full record, stores it as `collection` and never changes it, so editing, disabling,
+reordering or removing other rules never moves a counter). Requests of one
 IP that arrive at the same moment read the same stored counter: a burst of parallel requests can pass before it is
 counted (the next request is then refused), and can end a `penalty` ban at the end of the window - a limit of
 ModSecurity's persistent collections. Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
@@ -136,6 +136,7 @@ has that name).
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
 | `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked. |
+| `collection` | (assigned) | The engine collection of the rule's counters: `resource`, `session` or `user`. Set by OpenWAF when the rule is created (the least-full one) and kept; leave it alone. A config without it (older versions) is assigned in list order. |
 
 Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages
 (`^/(?:wp-login\.php|xmlrpc\.php|.*log-?in.*|.*sign-?in.*)`), 20 per 300 s, then a 900 s ban; `api` - `/api/`, 300
@@ -254,7 +255,7 @@ instance that fails open marks the request as handled: a later instance in the c
 | `OPENWAF_AUDIT_LOG` | `/var/log/modsec/audit.log` | ModSecurity JSON audit log. |
 | `OPENWAF_RELOAD_TIMEOUT` | `20` | Seconds to wait for the engine to confirm new rules before rolling back. |
 | `OPENWAF_COLLECT_INTERVAL` | `10` | Seconds between log collection rounds (`openwaf serve`). |
-| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use, and so does an update that changes a list too much (more than half of its entries added or removed, more than half of its addresses removed, more than a /8 (IPv4) or a /32 (IPv6) of addresses added, or ranges that merge wider than /8 / /16): `openwaf status` and the UI show the refusal; after checking it, `openwaf lists update --accept-large-change NAME` (or **Accept new list…** in the UI) applies it (`--force` only downloads again); the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
+| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use, and so does an update that changes a list too much (more than half of its entries added or removed, more than half of its addresses removed, more addresses added than half of the list's (at least a /16 / /44, at most a /8 / /32), ranges that merge wider than /8 / /16; the country database: half / double the ranges, or more than 10% of the IPv4 addresses changing country): `openwaf status` and the UI show the refusal and the refused list is kept as `lists/<name>.refused.txt`; after checking it, `openwaf lists update --accept-large-change NAME` (or **Accept new list…** in the UI) applies exactly that list - a download with other content is refused again, and nothing that adds more than four /8s / a /20 is ever applied (`--force` only downloads again); the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
 | `OPENWAF_LISTS_UPDATE_JITTER` | `3600` | Random extra seconds added to each interval (spreads the downloads; the first round on a new install comes within 5 minutes). |
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |

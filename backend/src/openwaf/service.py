@@ -19,6 +19,7 @@ CLI, MCP) - the user confirms exactly the change that was shown.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import http.client
@@ -169,6 +170,8 @@ def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
 
 _stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
 _stats_lock = threading.Lock()  # REST handlers run in a thread pool
+LABEL_WARNINGS_SECONDS = 60.0  # `status` (polled by the UI) asks the Traefik API for the label check at most this often
+_label_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
 
 
 def traefik_entrypoint_url(traefik_api: str) -> str:
@@ -416,6 +419,18 @@ class Service:
         Traefik API; read-only)."""
         if not self.settings.traefik_api or not cfg.labels.allowed:
             return []
+        key = (self.settings.traefik_api, config_hash(config.dumps(cfg)), self.engine_key_sha1())
+        with _stats_lock:
+            cached = _label_cache.get(key)
+        if cached and time.monotonic() - cached[0] < LABEL_WARNINGS_SECONDS:
+            return cached[1]
+        warnings = self._label_warnings_now()
+        with _stats_lock:
+            _label_cache.clear()  # one entry: the newest
+            _label_cache[key] = (time.monotonic(), warnings)
+        return warnings
+
+    def _label_warnings_now(self) -> list[str]:
         try:
             found = self.sites()["discovered"]
         except (OSError, ValueError, ConfigError, OpError) as error:
@@ -424,9 +439,8 @@ class Service:
         problems: dict[str, set[str]] = {}
         for item in found:
             for ignored in (item.get("labels") or {}).get("ignored") or []:
-                reason = str(ignored.get("reason", ""))
-                if "engine key" in reason or "engineKey" in reason:
-                    problems.setdefault(reason, set()).add(item.get("router", ""))
+                if ignored.get("kind") == "key":
+                    problems.setdefault(str(ignored.get("reason", "")), set()).add(item.get("router", ""))
         return [f"per-app settings of {', '.join(sorted(routers))}: {reason}" for reason, routers in problems.items()]
 
     def _warnings(self) -> list[str]:
@@ -877,7 +891,8 @@ class Service:
             if same and not replace:
                 raise ValueError(f"a rate limit named {rules[same[0]]['name']!r} exists (use replace to change it)")
             if same:
-                rules[same[0]] = rule
+                # the same counter collection: replacing a rule keeps its counters (and running bans)
+                rules[same[0]] = {**rule, "collection": rules[same[0]].get("collection", "")}
                 return {"rule": rule, "index": same[0], "replaced": True}
             rules.append(rule)
             return {"rule": rule, "index": len(rules) - 1, "replaced": False}
@@ -943,39 +958,61 @@ class Service:
         re-applying the rules when it was created or replaced. CLI only - no other interface returns the key; the
         audit trail records the command, never the key.
 
-        A new key is stored only after the rules with its digest were applied (under the apply lock): when the
-        engine rejects them, the previous key file and rules stay as they were. A key file that exists but is not a
-        valid key (e.g. a mounted secret) is never overwritten. Raises OpError."""
+        Everything runs under the apply lock (two concurrent calls never create two keys). A new key is written to a
+        temp file first, the rules with its digest are applied, and only then the file is renamed into place: when
+        the engine rejects the rules, nothing changes; when the rename fails, the rules of the previous key are
+        applied again. A key file that exists but is not a valid key (e.g. a mounted secret) is never overwritten.
+        Raises OpError."""
         path = self.settings.engine_key_file
-        if not new:
-            key = enginekey.read(path)
-            if key:
-                return key, {"ok": True, "created": False, "file": path}
-            if os.path.exists(path):
-                raise OpError(f"{path} exists but is not a valid engine key (32-128 characters A-Z a-z 0-9 _ -) - "
-                              "fix or remove it, or replace it with --new", status=409)  # fmt: skip
-        key = enginekey.new_key()
         result: dict[str, Any] = {"ok": False, "created": True, "file": path}
-        try:
-            with self._locked():
-                self._key_override = key  # generate the rules with the new key's digest
-                try:
-                    outcome = self._apply_files(self.generate(self.load()))
-                finally:
-                    self._key_override = None
-                result["apply"] = outcome.as_dict()
-                if outcome.ok:
-                    enginekey.write(path, key)
-                    result["ok"] = True
-                else:
-                    result["error"] = f"the engine rejected the rules ({outcome.result}): the key was not changed"
-        except (ConfigError, generator.GenerateError, OSError) as error:
-            result["apply"] = {"ok": False, "error": str(error)}
-            result["error"] = f"the key was not changed: {error}"
-        self._audit("labels key", {"new": new}, result)
+        with self._locked():
+            if not new:
+                key = enginekey.read(path)
+                if key:
+                    return key, {"ok": True, "created": False, "file": path}
+                if os.path.exists(path):
+                    raise OpError(f"{path} exists but is not a valid engine key (32-128 characters A-Z a-z 0-9 _ -) "
+                                  "- fix or remove it, or replace it with --new", status=409)  # fmt: skip
+            key = enginekey.new_key()
+            try:
+                tmp = enginekey.write_temp(path, key)
+            except OSError as error:
+                result["error"] = f"cannot write the engine key next to {path}: {error} - nothing was changed"
+            else:
+                result.update(self._install_key(path, key, tmp))
+        self._audit("labels key", {"new": new}, {k: v for k, v in result.items() if k != "key"})
         if not result["ok"]:
             raise OpError(result["error"], result)
         return key, result
+
+    def _install_key(self, path: str, key: str, tmp: str) -> dict[str, Any]:
+        """(Under the lock.) Apply the rules for `key`, then move its temp file into place."""
+        try:
+            self._key_override = key  # generate the rules with the new key's digest
+            try:
+                outcome = self._apply_files(self.generate(self.load()))
+            finally:
+                self._key_override = None
+        except (ConfigError, generator.GenerateError, OSError) as error:
+            os.remove(tmp)
+            return {"apply": {"ok": False, "error": str(error)}, "error": f"the key was not changed: {error}"}
+        if not outcome.ok:
+            os.remove(tmp)
+            return {"apply": outcome.as_dict(),
+                    "error": f"the engine rejected the rules ({outcome.result}): the key was not changed"}  # fmt: skip
+        try:
+            os.replace(tmp, path)
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            try:
+                restored = self._apply_files(self.generate(self.load())).ok  # the rules of the key file again
+            except (ConfigError, generator.GenerateError, OSError):
+                restored = False
+            again = "the rules of the previous key were applied again" if restored else (
+                "re-applying the rules of the previous key FAILED - run `openwaf apply`")  # fmt: skip
+            return {"apply": outcome.as_dict(), "error": f"cannot store the new key in {path}: {error}; {again}"}
+        return {"ok": True, "apply": outcome.as_dict()}
 
     def lists_update(
         self, names: list[str] | None = None, force: bool = False, accept_large_change: bool = False

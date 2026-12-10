@@ -33,6 +33,9 @@ class Ignored(TypedDict):
     setting: str
     value: Any
     reason: str
+    # why, for code (reasons are for people): "order" (inspected earlier in the chain), "chain" (nothing inspects),
+    # "policy" (openwaf.yml labels:), "note" (applies only partly), "key" (needs the right engine key)
+    kind: str
 
 
 class ChainLabels(TypedDict):
@@ -126,6 +129,7 @@ def analyse(
                         "reason": f"request already inspected by {out['inspected_by']} (earlier in the chain, e.g. "
                         "the entrypoint): set this app's settings in openwaf.yml `sites:` or use a settingsOnly "
                         "instance before an inspecting one",
+                        "kind": "order",
                     }
                 )
             continue
@@ -145,13 +149,19 @@ def analyse(
         out["settings_from"] = [*pending, *([name] if own else [])]
         out["requested"] = merged
         problem = key_problem(options, name, key_sha1)
+        out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, policy)
         if problem and policy.allowed and not policy.stricter_only:
-            # without the right key only what tightens protection applies (as with stricter_only)
-            out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
-            out["ignored"] = [{**item, "reason": problem} for item in ignored if "only where" not in item["reason"]]
-            out["ignored"] += [item for item in ignored if "only where" in item["reason"]]
-        else:
-            out["applied"], out["ignored"] = _apply_policy(merged, relaxed_by_settings, policy)
+            # without the right key only what tightens protection applies (as with stricter_only): what the key
+            # would add is reported as a key problem; everything else keeps its own reason
+            strict, strict_ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
+            lost: list[Ignored] = [
+                {"setting": key, "value": value, "reason": problem, "kind": "key"}
+                for key, value in out["applied"].items()
+                if strict.get(key) != value
+            ]
+            notes = [item for item in strict_ignored if item["kind"] == "note"]
+            out["applied"], ignored = strict, [*lost, *ignored, *notes]
+        out["ignored"] = ignored
     if not out["inspected_by"] and pending:
         out["settings_from"] = pending
         out["ignored"].append(
@@ -160,6 +170,7 @@ def analyse(
                 "value": None,
                 "reason": "no inspecting OpenWAF middleware after the settingsOnly instance: requests on this router "
                 "are not inspected",
+                "kind": "chain",
             }
         )
     return out
@@ -170,8 +181,8 @@ def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) 
     applied: Settings = {}
     ignored: list[Ignored] = []
 
-    def ignore(setting: str, value: Any, reason: str) -> None:
-        ignored.append({"setting": setting, "value": value, "reason": reason})
+    def ignore(setting: str, value: Any, reason: str, kind: str = "policy") -> None:
+        ignored.append({"setting": setting, "value": value, "reason": reason, "kind": kind})
 
     for key in ("fail_open", "skip_static_files"):  # plugin-side: an inspecting instance's own options always apply
         if requested.get(key):
@@ -197,7 +208,9 @@ def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) 
         else:
             applied["paranoia"] = paranoia
             if policy.stricter_only:  # the engine rule raises the level only
-                ignore("paranoia", paranoia, "labels.stricter_only: applies only where the site's level is lower")
+                ignore(
+                    "paranoia", paranoia, "labels.stricter_only: applies only where the site's level is lower", "note"
+                )
     refs = requested.get("exclude_rules") or []
     if refs and policy.stricter_only:
         ignore("exclude_rules", refs, "labels.stricter_only: no exclusions")

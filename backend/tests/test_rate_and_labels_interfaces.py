@@ -200,7 +200,12 @@ def test_analyse_orders_and_policy():
     assert chain["inspected_by"] == "waf@file" and chain["settings_from"] == ["app-waf@docker"]
     assert chain["applied"] == {"mode": "monitor", "paranoia": 2, "exclude_rules": ["913100"]}
     assert chain["ignored"] == [
-        {"setting": "exclude_rules", "value": ["942100"], "reason": "not listed in labels.exclude_rules"}
+        {
+            "setting": "exclude_rules",
+            "value": ["942100"],
+            "reason": "not listed in labels.exclude_rules",
+            "kind": "policy",
+        }
     ]
     # entrypoint inspector first: the app's instance comes too late
     chain = labels.analyse(["waf@file", "app-waf@docker"], mws, permissive)
@@ -309,11 +314,11 @@ def test_rate_defaults_have_one_source():
     fields = set(RateLimit.model_fields)
     assert RATE_DEFAULTS["window"] == 60 and RATE_DEFAULTS["status"] == 429 and RATE_DEFAULTS["methods"] == []
     body = api.RateBody.model_fields
-    assert set(body) == fields | {"replace"}
+    assert set(body) == fields - {"collection"} | {"replace"}  # the collection is assigned by OpenWAF
     for name, value in RATE_DEFAULTS.items():
         assert body[name].get_default(call_default_factory=True) == value, name
     tool = inspect.signature(_mcp_tool("rate_add"))
-    assert set(tool.parameters) == fields | {"replace"}
+    assert set(tool.parameters) == fields - {"collection"} | {"replace"}
     for name, value in RATE_DEFAULTS.items():
         expected = None if name == "methods" else value  # None = [] (a mutable default in a signature)
         assert tool.parameters[name].default == expected, name
@@ -461,3 +466,66 @@ def test_an_invalid_key_file_is_not_overwritten(basic_config):
         svc(basic_config).engine_key()
     with open(basic_config.engine_key_file) as f:
         assert f.read() == "not a key\n"
+
+
+# review of #13 (2), N1: replacing a rule (same name) keeps its counter collection
+def test_rate_replace_keeps_the_collection(basic_config, watcher):
+    s = svc(basic_config)
+    for name in ("a", "b", "c", "d"):
+        s.rate_add({"name": name, "limit": 5})
+    before_replace = {r["name"]: r["collection"] for r in s.rate_list()}
+    s.rate_remove("a")
+    s.rate_add({"name": "d", "limit": 9}, replace=True)
+    after = {r["name"]: r["collection"] for r in s.rate_list()}
+    assert after == {n: before_replace[n] for n in ("b", "c", "d")}
+
+
+# review of #13 (2), N4: a failed rename after the apply leaves rules and key file in step
+def test_key_rotation_when_storing_the_key_fails(basic_config, monkeypatch):
+    from conftest import FakeWatcher
+
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")
+    watcher = FakeWatcher(basic_config)
+    watcher.t.start()
+    try:
+        old, _ = svc(basic_config).engine_key()
+        real_replace = os.replace
+
+        def failing_replace(src, dst):
+            if dst == basic_config.engine_key_file:
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+        with pytest.raises(OpError, match=r"cannot store the new key .*disk full.*previous key were applied again"):
+            svc(basic_config).engine_key(new=True)
+        monkeypatch.setattr(os, "replace", real_replace)
+        assert enginekey.read(basic_config.engine_key_file) == old
+        assert enginekey.digest(old) in before(basic_config)  # the rules match the key file again
+    finally:
+        watcher.stop.set()
+        watcher.t.join(2)
+
+
+def test_concurrent_key_creation_gives_one_key(basic_config, watcher):
+    import threading
+
+    keys = []
+    threads = [threading.Thread(target=lambda: keys.append(svc(basic_config).engine_key()[0])) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert len(keys) == 3 and len(set(keys)) == 1 and enginekey.read(basic_config.engine_key_file) == keys[0]
+
+
+# review of #13 (2), nit: without the key, a ref that is not in labels.exclude_rules is a policy matter, not a key one
+def test_ignored_kinds_without_the_key():
+    permissive = Labels(stricter_only=False, exclude_rules=["913100"])
+    app = {"settingsOnly": "true", "mode": "monitor", "excludeRules": "913100,942100", "paranoia": "3"}
+    chain = labels.analyse(["app", "waf"], {"app": app, "waf": {"wafUrl": "http://e"}}, permissive, "a" * 40)
+    kinds = {(i["setting"], str(i["value"])): i["kind"] for i in chain["ignored"]}
+    assert kinds[("mode", "monitor")] == "key" and kinds[("exclude_rules", "['913100']")] == "key"
+    assert kinds[("exclude_rules", "['942100']")] == "policy"  # not listed: ignored with the key too
+    assert chain["applied"] == {"paranoia": 3} and kinds[("paranoia", "3")] == "note"

@@ -158,7 +158,7 @@ def test_engine_key_file(tmp_path, caplog):
     assert (tmp_path / "data" / "engine-key").stat().st_mode & 0o777 == 0o600
     assert enginekey.create(path) != key  # a new one each time (rotation)
     (tmp_path / "data" / "engine-key").write_text("short\n")
-    assert enginekey.read(path) == "" and "per-app settings (labels) are ignored" in caplog.text
+    assert enginekey.read(path) == "" and "per-app settings that relax protection are ignored" in caplog.text
     assert "short" not in caplog.text  # the (invalid) key is never logged
     assert enginekey.digest("") == "" and len(enginekey.digest(key)) == 40
 

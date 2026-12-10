@@ -105,3 +105,29 @@ ARABIC_942100 = "\u0669\u0664\u0662\u0661\u0660\u0660"
 def test_validation_is_ascii_and_anchored_at_the_very_end(data):
     with pytest.raises(ConfigError):
         config.parse(data)
+
+
+# review of #13 (2), nit: custom rules must not open the rate limits' collections
+@pytest.mark.parametrize(
+    "rule",
+    [
+        'SecAction "id:10010,phase:1,pass,nolog,initcol:resource=%{REMOTE_ADDR}"',
+        'SecAction "id:10010,phase:1,pass,nolog,initcol: Session=x"',
+        'SecAction "id:10010,phase:1,pass,nolog,setsid:%{REQUEST_COOKIES.s}"',
+        'SecAction "id:10010,phase:1,pass,nolog,setuid:%{ARGS.u}"',
+    ],
+)
+def test_custom_rules_cannot_open_the_rate_limit_collections(rule):
+    with pytest.raises(ConfigError, match="not allowed"):
+        config.parse({"custom_rules": rule})
+    config.parse({"custom_rules": 'SecAction "id:10011,phase:1,pass,nolog,initcol:global=global"'})  # others fine
+
+
+def test_an_invalid_key_file_is_logged_once(tmp_path, caplog):
+    from openwaf import enginekey
+
+    path = tmp_path / "engine-key"
+    path.write_text("short\n")
+    for _ in range(3):
+        assert enginekey.read(str(path)) == ""
+    assert caplog.text.count("engine key") == 1
