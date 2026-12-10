@@ -47,9 +47,8 @@ from .choices import (
 from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import STATS_MAX_HOURS, OpError, Service
-from .settings import Settings
+from .settings import MIN_TOKEN_LENGTH, Settings
 
-MIN_TOKEN_LENGTH = 16
 CONFIG_HASH = r"^[0-9a-f]{64}$"
 ACTOR_RE = re.compile(r"[^A-Za-z0-9._+-]")  # what is kept of a user name; "@" becomes "_at_" (see auth)
 

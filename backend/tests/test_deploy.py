@@ -72,3 +72,35 @@ def test_images_are_pushed_only_from_tag_jobs():
             pushes = any(str((step.get("with") or {}).get("push", "")).lower() == "true" for step in job["steps"])
             on_tags = job.get("if") == "startsWith(github.ref, 'refs/tags/v')"
             assert writes == pushes == on_tags, (name, job_name)
+
+
+# docs review of #14, M1: every setting the docs tell users to put in .env must reach the backend
+def test_every_backend_variable_is_passed_on_by_the_compose_file():
+    import re
+
+    from openwaf import settings as settings_module
+
+    read = set(re.findall(r'"(OPENWAF_[A-Z_]+)"', Path(settings_module.__file__).read_text()))
+    assert {"OPENWAF_TEST_URL", "OPENWAF_MCP_HTTP", "OPENWAF_LISTS_UPDATE_INTERVAL"} <= read
+    environment = compose("deploy/docker-compose.yml")["services"]["openwaf-backend"]["environment"]
+    passed = {item.split("=", 1)[0] for item in environment}
+    assert read - passed == set()
+    for item in environment:  # .env decides; unset = the backend's default (empty values are treated as unset)
+        assert item.split("=", 1)[1].startswith("${"), item
+
+
+def test_empty_variables_mean_the_default(monkeypatch):
+    from openwaf.settings import Settings
+
+    for name in (
+        "OPENWAF_LISTS_UPDATE_INTERVAL",
+        "OPENWAF_LISTEN_PORT",
+        "OPENWAF_DATA",
+        "OPENWAF_MCP_HOST",
+        "OPENWAF_API",
+    ):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("OPENWAF_LISTEN_HOST", "openwaf-api")
+    s = Settings.from_env()
+    assert (s.lists_update_interval, s.listen_port, s.data_dir) == (86400.0, 8080, "/data")
+    assert s.mcp_host == "openwaf-api" and s.api_enabled is False

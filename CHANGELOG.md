@@ -15,6 +15,11 @@ First release.
   builds both from the source tree instead. The engine and `openwaf-allow` stay the official images, pinned by
   digest. The Traefik plugin: this repository's `plugin/` (local plugin) - the catalog repo `traefik-openwaf` needs
   the plugin of this release for per-app settings that relax protection.
+- `deploy/docker-compose.yml` passes every backend setting on from `.env` (`OPENWAF_TEST_URL`, `OPENWAF_MCP_*`,
+  `OPENWAF_LISTS_UPDATE_*`, `OPENWAF_API_ACTOR_HEADER`, ...; empty = the default - an empty variable now means the
+  default everywhere). `deploy/docker-compose.mcp.yml` enables MCP over HTTP for an AI client through an SSH tunnel
+  (published on 127.0.0.1:8091, only that Host accepted). MCP over HTTP needs a token of at least 16 characters,
+  like the REST API.
 
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8

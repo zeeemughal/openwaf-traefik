@@ -22,7 +22,7 @@ from .api import create_app
 from .autoupdate import ListsAuto, effective_interval
 from .mcp_server import http_app
 from .service import Service
-from .settings import Settings, configure_logging
+from .settings import MIN_TOKEN_LENGTH, Settings, configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -91,8 +91,9 @@ def serve(settings: Settings) -> int:
     servers: list[Any] = []
     if settings.api_enabled or settings.mcp_http_enabled:
         token = settings.api_token()
-        if not token:
-            log.error("the REST API / MCP over HTTP need OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")
+        if len(token) < MIN_TOKEN_LENGTH:
+            log.error("the REST API / MCP over HTTP need OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE) of at least %d "
+                      "characters", MIN_TOKEN_LENGTH)  # fmt: skip
             return EXIT_USAGE
         servers = _servers(settings, token)
     stop = threading.Event()

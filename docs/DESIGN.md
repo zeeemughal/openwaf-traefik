@@ -209,12 +209,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
   rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
   spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
-  `setuid`), 10 rules each, at most 30 rules; a collection is opened only when one of its rules applies (custom rules
-  cannot initialise these collections: validation refuses `initcol:resource|session|user`, `setsid`, `setuid`). A
-  rule's collection is stored in openwaf.yml (`collection`): the least-full one when the rule is created, never
-  changed (replacing a rule keeps it). By position, removing a rule moved others to another collection, resetting
-  their counters and lifting bans; by a hash of the name (an intermediate version) any 30 names did not fit (21
-  could fail). A config without `collection` is assigned in list order - deterministic. `ip` is left
+  `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
+  applies (custom rules must not initialise these collections). A rule's collection is a hash of its name
+  (`ruleids.rate_collection`) - with the position, removing a rule moved others to another collection, resetting
+  their counters and lifting bans (review of #13; e2e: a ban survives removing four rules before it). `ip` is left
   to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
   before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
   record. Custom collection names (`initcol:foo=...`) are
@@ -237,11 +235,8 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
   pull requests in a job with a read-only token (no push), and a separate tag-only job pushes
   `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN` (`packages: write` only there, so a pull
-  request's Dockerfile steps never run next to a write token). `.github/workflows/ui-image.yml` does the same for
-  `ghcr.io/zeeemughal/openwaf-ui` (built on pull requests and main, pushed on `v*` tags). `deploy/docker-compose.yml`
-  uses both images at the version of the checkout (a test keeps the image tags, `backend/pyproject.toml`,
-  `ui/package.json` and the CHANGELOG in step); `deploy/docker-compose.build.yml` builds them from source instead.
-  Every action in every workflow is pinned by commit SHA and no job persists the checkout token.
+  request's Dockerfile steps never run next to a write token). Every action in every workflow is pinned by commit SHA
+  and no job persists the checkout token.
 
 ## Web UI decisions
 - **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +

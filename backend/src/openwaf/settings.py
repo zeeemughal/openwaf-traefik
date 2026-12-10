@@ -11,16 +11,20 @@ from dataclasses import dataclass, field
 DEFAULT_DATA = "/data"
 DEFAULT_ENGINE_RULES_DIR = "/etc/modsecurity.d/owasp-crs/plugins"
 TRUE_WORDS = ("1", "on", "true", "yes")
+MIN_TOKEN_LENGTH = 16  # the bearer token of the REST API and of MCP over HTTP
 
 
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default)
+    """The variable, or `default` when it is unset or empty (deploy/docker-compose.yml passes every variable on,
+    `${NAME:-}` = empty when .env does not set it)."""
+    value = os.environ.get(name, "").strip()
+    return value or default
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    """on|true|1|yes -> True; unset -> default."""
-    value = os.environ.get(name)
-    return default if value is None else value.strip().lower() in TRUE_WORDS
+    """on|true|1|yes -> True; unset or empty -> default."""
+    value = _env(name)
+    return default if not value else value.lower() in TRUE_WORDS
 
 
 def _env_list(name: str) -> list[str]:

@@ -108,3 +108,61 @@ def test_streamable_http_client(http_server):
     tools, st = anyio.run(main)
     assert len(tools) == len(READ_ONLY | CHANGING)
     assert st.structured_content["mode"] == "block"
+
+
+# MCP over HTTP: the same minimum token length as the REST API (docs review of #14, M6)
+def test_mcp_over_http_needs_a_token_of_16_characters(basic_config, monkeypatch):
+    from openwaf import server as serve_module
+
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        mcp_server.http_app("short-token", basic_config, server(basic_config))
+    basic_config.mcp_http_enabled = True
+    monkeypatch.setenv("OPENWAF_API_TOKEN", "fifteen-chars-x")
+    assert serve_module.serve(basic_config) == serve_module.EXIT_USAGE  # refuses to start (logged)
+
+
+# deploy/docker-compose.mcp.yml: the documented MCP-over-HTTP setup is reachable through its published port (the
+# Host of the SSH tunnel) and refused for the address other containers would use
+def test_the_documented_mcp_http_setup(basic_config):
+    import os
+
+    import uvicorn
+    import yaml
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(root, "deploy", "docker-compose.mcp.yml")) as f:
+        backend = yaml.safe_load(f)["services"]["openwaf-backend"]
+    env = dict(item.split("=", 1) for item in backend["environment"])
+    published, _, container = backend["ports"][0].replace("${OPENWAF_MCP_PUBLISHED_PORT:-8091}", "8091").rpartition(":")
+    assert published == "127.0.0.1:8091" and container == env["OPENWAF_MCP_PORT"]
+    assert env["OPENWAF_MCP_HOST"] == "0.0.0.0"  # inside the container: so the published port reaches it
+    basic_config.mcp_host = env["OPENWAF_MCP_HOST"]
+    basic_config.mcp_allowed_hosts = (
+        env["OPENWAF_MCP_ALLOWED_HOSTS"].replace("${OPENWAF_MCP_PUBLISHED_PORT:-8091}", "8091").split(",")
+    )
+    token = "t" * 32
+    port = free_port()
+    srv = uvicorn.Server(
+        uvicorn.Config(
+            mcp_server.http_app(token, basic_config, server(basic_config)), host="0.0.0.0", port=port, log_level="error"
+        )
+    )
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(100):
+            if srv.started:
+                break
+            time.sleep(0.05)
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "t", "version": "1"}}}  # fmt: skip
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+        url = f"http://127.0.0.1:{port}/mcp"
+        tunnel = httpx.post(url, json=init, headers={**headers, "Host": "127.0.0.1:8091"})
+        assert tunnel.status_code == 200, tunnel.text
+        other = httpx.post(url, json=init, headers={**headers, "Host": "openwaf-backend:8081"})
+        assert other.status_code in (400, 403, 421), other.status_code  # another container: refused
+    finally:
+        srv.should_exit = True
+        t.join(5)
