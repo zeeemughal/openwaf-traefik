@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck -x engine/watcher.sh tests/e2e/*.sh
+        run: shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh
   e2e:
     runs-on: ubuntu-latest
     steps:

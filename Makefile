@@ -24,7 +24,7 @@ setup:
 
 lint:
 	cd $(BACKEND) && ../$(BIN)/ruff check src tests && ../$(BIN)/ruff format --check src tests && ../$(BIN)/mypy
-	shellcheck -x engine/watcher.sh tests/e2e/*.sh
+	shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh
 	test -z "$$(gofmt -l plugin 2>/dev/null || docker run --rm -v $$PWD/plugin:/p -w /p $(GO_IMAGE) gofmt -l .)"
 
 fmt:
