@@ -132,8 +132,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   compared with `hmac.compare_digest`; both refuse to start without it (REST: min. 16 characters). They listen on
   127.0.0.1 unless `OPENWAF_LISTEN_HOST` is set; MCP DNS-rebinding host allowlist via `OPENWAF_MCP_ALLOWED_HOSTS`.
   REST API docs pages are disabled.
-- **MCP SDK**: official `mcp` 2.x (`MCPServer`), pinned `<3`. Read-only tools: `readOnlyHint=true`; changing tools:
-  `readOnlyHint=false, destructiveHint=true`. Anticipated failures are returned as tool errors with the reason.
+- **MCP SDK**: official `mcp` 2.x (`MCPServer`), pinned `<3`. Read-only tools: `read_only_hint=True`; changing tools:
+  `read_only_hint=False, destructive_hint=True` (snake_case in the SDK 2.x, `readOnlyHint` / `destructiveHint` on the
+  wire; the canonical name sets are `mcp_server.READ_ONLY_TOOLS` / `CHANGING_TOOLS`, checked by `openwaf mcp-check`).
+  Anticipated failures are returned as tool errors with the reason (`result.is_error`).
 - **Measured with real lists** (2026-12-10, Docker Desktop): `openwaf lists update` (all six sources) 36 s –
   ip-location-db user-country 597k ranges / 253 countries, Tor 760, VPN 12k, datacenter 54k, crawlers 88, iCloud relay
   14k merged entries. Apply with 4 large countries + Tor + VPN + datacenter (432k list lines, 8 MB rules dir):

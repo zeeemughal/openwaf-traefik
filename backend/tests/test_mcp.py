@@ -11,18 +11,8 @@ from mcp import Client
 from openwaf import audit, mcp_server
 from openwaf.service import Service
 
-READ_ONLY = {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection"}
-CHANGING = {
-    "apply",
-    "site_set",
-    "site_remove",
-    "mode_set",
-    "ip_list",
-    "exclusion_add",
-    "exclusion_remove",
-    "custom_rules_set",
-    "lists_update",
-}
+READ_ONLY = mcp_server.READ_ONLY_TOOLS
+CHANGING = mcp_server.CHANGING_TOOLS
 
 
 def server(settings):

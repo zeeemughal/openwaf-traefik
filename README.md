@@ -122,6 +122,7 @@ openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake 
 openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)
 openwaf collect                      # read new audit log entries into the database now
 openwaf mcp [--transport stdio|http] # MCP server (stdio by default)
+openwaf mcp-check                    # start the MCP server over stdio, check tools + annotations, call status/sites
 openwaf serve [--api] [--mcp-http]   # the container's process: log collector (+ optional REST API / MCP over HTTP)
 ```
 `logs --action attacks` (the default) shows blocked and monitored requests. If the engine rejects new rules

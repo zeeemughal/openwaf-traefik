@@ -309,6 +309,18 @@ def cmd_mcp(service: Service, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp_check(service: Service, args: argparse.Namespace) -> int:
+    from .mcp_check import run
+
+    report = run()
+    if args.json:
+        emit(report)
+    else:
+        for check in report["checks"]:
+            print(f"{'OK  ' if check['ok'] else 'FAIL'} {check['name']:<7} {check['detail']}")
+    return 0 if report["ok"] else 1
+
+
 def cmd_serve(service: Service, args: argparse.Namespace) -> int:
     from .server import serve
 
@@ -443,6 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     mcp.add_argument("--host", default=None, help="HTTP: listen address (default OPENWAF_MCP_HOST / 127.0.0.1)")
     mcp.add_argument("--port", type=int, default=None, help="HTTP: port (default OPENWAF_MCP_PORT / 8081)")
+    build.command(
+        "mcp-check",
+        "start the MCP server over stdio, check tools and annotations, call status + sites (changes nothing)",
+        cmd_mcp_check,
+    )
 
     serve = build.command(
         "serve", "background service: log collector; REST API / MCP over HTTP only when enabled", cmd_serve

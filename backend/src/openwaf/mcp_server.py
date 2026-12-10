@@ -44,6 +44,24 @@ READ_NET = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempote
 CHANGE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
 CHANGE_NET = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
 
+# every tool, by kind (`openwaf mcp-check` and the tests verify the annotations against these)
+READ_ONLY_TOOLS = frozenset(
+    {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection"}
+)
+CHANGING_TOOLS = frozenset(
+    {
+        "apply",
+        "site_set",
+        "site_remove",
+        "mode_set",
+        "ip_list",
+        "exclusion_add",
+        "exclusion_remove",
+        "custom_rules_set",
+        "lists_update",
+    }
+)
+
 INSTRUCTIONS = """OpenWAF for Traefik: a web application firewall (OWASP ModSecurity Core Rule Set) in front of the
 sites on a Traefik entrypoint. Sites are identified by their host name. Typical workflow for a false positive: `logs` ->
 `explain` an event -> `exclusion_add` with the narrowest scope (site + path + target). Changing tools apply the rules
