@@ -16,7 +16,7 @@ def write_log(path, entries, mode="w"):
 
 def test_fixture_classification(events):
     # recorded from the e2e stack by tests/e2e/record-fixtures.sh; expectations come from the recorder's table
-    # and rate limiting do not exist in OpenWAF for Traefik
+    # (rate limit events: test_rate_limit_* below)
     for ev in events:
         act, cat, rid, _msg, ids, _score = collector.classify(ev["entry"], MODES)
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
@@ -93,3 +93,49 @@ def test_large_log_is_parsed_in_linear_time(settings):
     assert c.run(CFG) == 0
     assert time.monotonic() - t < 3  # quadratic slicing: ~15 s
     assert c._state()["offset"] == 2_000_000
+
+
+# recorded from the engine (tests/e2e rate limit section): the first over-limit request of a block rule and of a
+# count rule (repeats are not audit-logged)
+RATE_BLOCK_MSG = (
+    'Access denied with code 429 (phase 1). Operator EQ matched 0 at IP. [file "/etc/modsecurity.d/owasp-crs/plugins/'
+    'openwaf-before.conf"] [line "24"] [id "4104014"] [msg "Rate limit exceeded [Login]: more than 3 requests in 60 s"]'
+    ' [data "4 requests in the current window"] [severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/ratelimit"]'
+)
+RATE_COUNT_MSG = (
+    'Warning. Operator EQ matched 0 at IP. [file "/etc/modsecurity.d/owasp-crs/plugins/openwaf-before.conf"] '
+    '[line "33"] [id "4104024"] [msg "Rate limit exceeded [API count]: more than 2 requests in 10 s"] '
+    '[data "3 requests in the current window"] [severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/ratelimit"]'
+)
+
+
+def rate_entry(message, status, intercepted, action_message=""):
+    return {
+        "transaction": {"transaction_id": f"rate-{status}-{intercepted}", "remote_address": "192.0.2.7"},
+        "request": {"request_line": "POST /login HTTP/1.1", "headers": {"Host": "app.localhost"}},
+        "response": {"status": status},
+        "audit_data": {
+            "messages": [message] if message else [],
+            "action": {"intercepted": intercepted, "phase": 1, "message": action_message} if intercepted else None,
+        },
+    }
+
+
+def test_rate_limit_block_and_count_labels():
+    act, cat, rid, msg, *_ = collector.classify(rate_entry(RATE_BLOCK_MSG, 429, True), MODES)
+    assert (act, cat, rid) == ("blocked", "Rate limit", "4104014") and "Login" in msg
+    act, cat, rid, *_ = collector.classify(rate_entry(RATE_COUNT_MSG, 200, False), MODES)
+    assert (act, cat, rid) == ("counted", "Rate limit", "4104024")
+
+
+def test_rate_limit_repeat_hit_without_message_is_rate_limit():
+    entry = rate_entry("", 429, True, "Operator GT matched 20 at IP:rl1a2b3c4d5e_c.")
+    assert collector.classify(entry, MODES)[:2] == ("blocked", "Rate limit")
+
+
+def test_counted_events_are_attacks(settings):
+    write_log(settings.audit_log, [rate_entry(RATE_COUNT_MSG, 200, False)])
+    collector.Collector(settings.audit_log, settings.db_file, settings.state_dir).run(CFG)
+    assert [e["action"] for e in collector.query(settings.db_file, action="attacks")] == ["counted"]
+    assert collector.query(settings.db_file, action="counted")[0]["category"] == "Rate limit"
+    assert collector.query(settings.db_file, action="monitored") == []

@@ -121,8 +121,8 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         hours: float = DEFAULT_LOG_HOURS,
         limit: int = DEFAULT_LOG_LIMIT,
     ) -> dict[str, Any]:
-        """Recent WAF events, newest first. Filter by host, client IP, action (attacks = blocked + monitored) and rule
-        id. hours=0: no time limit."""
+        """Recent WAF events, newest first. Filter by host, client IP, action (attacks = blocked + monitored +
+        counted, i.e. rate limits in count mode) and rule id. hours=0: no time limit."""
         events = _run(make().logs, site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit)
         return {"events": events}
 

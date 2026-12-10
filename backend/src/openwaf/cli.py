@@ -424,7 +424,9 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("--site", help="host")
     logs.add_argument("--ip")
     logs.add_argument("--rule", help="rule id")
-    logs.add_argument("--action", default="attacks", choices=LOG_ACTIONS, help="attacks = blocked + monitored")
+    logs.add_argument(
+        "--action", default="attacks", choices=LOG_ACTIONS, help="attacks = blocked + monitored + counted"
+    )
     logs.add_argument("--hours", type=float, default=0, help="only the last N hours (0 = all)")
     logs.add_argument("--limit", type=int, default=DEFAULT_LOG_LIMIT, help=f"max events (up to {MAX_LOG_LIMIT})")
 
