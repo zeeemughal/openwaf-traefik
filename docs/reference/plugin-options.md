@@ -4,6 +4,9 @@ Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/ope
 or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<value>`. Traefik picks up changes to
 the dynamic configuration without a restart.
 
+The plugin inspects every HTTP request, including WebSocket handshakes; once a WebSocket is upgraded (`101`), the
+messages that follow are passed on without inspection.
+
 ```yaml title="deploy/dynamic/openwaf.yml"
 --8<-- "deploy/dynamic/openwaf.yml"
 ```

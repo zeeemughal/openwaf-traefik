@@ -38,7 +38,7 @@ flowchart LR
 
 | Boundary | Protection |
 |---|---|
-| Client → plugin | Every request is inspected, WebSocket handshakes too; no header skips inspection. `X-OpenWAF-*` headers from clients are removed. Hop-by-hop headers are not forwarded. Bodies over `maxBodyBytes` get 413. |
+| Client → plugin | Every request is inspected, WebSocket handshakes too; no header skips inspection. WebSocket messages after the upgrade (`101`) are not inspected. `X-OpenWAF-*` headers from clients are removed. Hop-by-hop headers are not forwarded. Bodies over `maxBodyBytes` get 413. |
 | Plugin → engine | Engine unreachable: `502` by default (`failOpen: false`). Per-app settings that relax protection apply only with the **engine key** (`X-OpenWAF-Key`, checked as a SHA-1 in the rules; masked in the audit log). |
 | Backend → engine | Shared files only, no Docker socket. Rules are tested with `httpd -t` before a graceful reload; an invalid set is rolled back. Custom rules are an allowlist of plain directives (no `exec:`, no file operators, no OpenWAF / CRS id ranges). |
 | Admin → backend | CLI through `docker exec` (no port). REST API and MCP over HTTP are **off** unless enabled, need a bearer token (compared in constant time), and listen on `127.0.0.1` unless configured. |

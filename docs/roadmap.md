@@ -7,7 +7,7 @@ servers, in the order we plan to do it.
 
 | # | Item | What "done" means |
 |---|---|---|
-| 1 | **Review fixes merged** | All findings from the security and code reviews fixed, tested, reviewed again. |
+| 1 | **Review fixes merged** (done) | All findings from the security and code reviews fixed, tested, reviewed again. |
 | 2 | **First release** | Tagged pre-release, backend and UI images on GHCR, compose uses the images (no build from source), catalog plugin v0.2.0. |
 | 3 | **Simple install** | One `install.sh` (or `openwaf install`) that detects Traefik/Dokploy, creates folders with the right owner, writes `.env`, generates the API token and engine key, adds the plugin and middleware, and starts in **monitor** mode. Goal: as simple as the aaPanel plugin. |
 | 4 | **Documentation website** | GitHub Pages site: quick starts, task guides, reference, troubleshooting. |

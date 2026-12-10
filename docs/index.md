@@ -36,7 +36,7 @@ flowchart LR
 2. The engine runs the OWASP Core Rule Set and your own rules, and answers "allowed" or "blocked".
 3. Allowed requests go on to your app. Blocked requests get `403 Forbidden` and never reach your app.
 
-Every request is checked, including WebSocket handshakes. If the engine is down, sites answer `502` (safe default)
+Every request is checked, including WebSocket handshakes. After the upgrade, WebSocket **messages** are not inspected (only the handshake is). If the engine is down, sites answer `502` (safe default)
 or stay online unprotected - [your choice](getting-started/turn-off.md).
 
 ## What it protects against

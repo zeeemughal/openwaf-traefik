@@ -67,6 +67,11 @@ docker exec openwaf-backend openwaf apply              # generate the rules and 
 docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on a test server
 ```
 
+!!! warning "Still enforced in monitor mode: requests to the bare IP address"
+    `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing, also in monitor
+    mode. Uptime monitors or health checks that call `http://<server IP>/` get `403`: give them a host name, or see
+    [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+
 Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
 
 ## 5. Add OpenWAF to Traefik
@@ -171,7 +176,8 @@ cd ~/openwaf-traefik/deploy
 
 Then follow steps 2-6 with `~/openwaf-traefik` instead of `/opt/openwaf-traefik` and `~/traefik` instead of
 `/opt/traefik` (in the compose file: `${HOME}/openwaf-traefik/plugin:...` and `${HOME}/traefik/dynamic:/dynamic:ro`).
-Skip the `chown` and `sudo` - Docker Desktop does not need them. Add a test app to the Traefik compose file:
+On Docker Desktop (Mac, Windows) skip the `chown` and `sudo`. On Linux with Docker Engine keep `sudo chown -R 999:999
+data`: the engine and the backend run as uid 999. Add a test app to the Traefik compose file:
 
 ```yaml
   whoami:

@@ -23,12 +23,13 @@ This takes about 10 minutes. At the end, every site behind your Traefik is check
 Both take the same steps:
 
 1. **Start the engine and the backend** next to Traefik (`deploy/docker-compose.yml`).
-2. **Give Traefik the plugin** and turn it on for the entrypoints (`web`, `websecure`).
-3. **Check it**: a fake attack must be blocked ([Verify it works](verify.md)).
+2. **Switch to monitor mode** if the server has real visitors: attacks are logged, not blocked.
+3. **Give Traefik the plugin** and turn it on for the entrypoints (`web`, `websecure`).
+4. **Check it**: a fake attack against a site in block mode must be blocked ([Verify it works](verify.md)).
 
 Then read [Turn it off quickly](turn-off.md) - before you need it.
 
 ## After the install
 
-The WAF starts in **block** mode. On a site with real visitors, switch to **monitor** mode first, watch the logs for
-a few days and fix false positives: [Monitor first, then block](../guides/monitor-then-block.md).
+With real visitors you are now in **monitor** mode (step 2). Watch the logs for a few days, fix false positives,
+then switch to block: [Monitor first, then block](../guides/monitor-then-block.md).

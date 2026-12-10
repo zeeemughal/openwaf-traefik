@@ -27,7 +27,7 @@ class Page(HTMLParser):
         for name, value in attrs:
             if value is None:
                 continue
-            if name in ("id", "name"):
+            if name == "id" or (name == "name" and tag == "a"):  # anchors; not <meta name=...>
                 self.ids.add(value)
             elif name in ("href", "src"):
                 self.links.append(value)
@@ -56,7 +56,9 @@ def main() -> int:
     broken: list[str] = []
     checked = 0
     for page in pages:
-        parsed = cache.setdefault(page, parse(page))
+        if page not in cache:
+            cache[page] = parse(page)
+        parsed = cache[page]
         for link in parsed.links:
             parts = urlsplit(link)
             if parts.scheme or parts.netloc or link.startswith(("mailto:", "javascript:", "data:")):
@@ -69,7 +71,9 @@ def main() -> int:
             elif not target.is_file():
                 broken.append(f"{where} (no such file)")
             elif parts.fragment and target.suffix == ".html":
-                ids = cache.setdefault(target, parse(target)).ids
+                if target not in cache:
+                    cache[target] = parse(target)
+                ids = cache[target].ids
                 if unquote(parts.fragment) not in ids:
                     broken.append(f"{where} (no anchor #{parts.fragment})")
     for line in broken:

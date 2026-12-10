@@ -70,6 +70,11 @@ docker exec openwaf-backend openwaf apply              # generate the rules and 
 docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on a test server
 ```
 
+!!! warning "Still enforced in monitor mode: requests to the bare IP address"
+    `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing, also in monitor
+    mode. Uptime monitors or health checks that call `http://<server IP>/` get `403`: give them a host name, or see
+    [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+
 Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
 
 ## 4. Add the middleware (dynamic configuration)
@@ -158,7 +163,7 @@ Open one of your sites in a browser, then run
 `docker exec openwaf-backend openwaf logs --action all --hours 1`. The IP column must show **your** address, not one
 from `10.0.1.0/24`. More checks: [Verify it works](verify.md).
 
-**Next:** on a site with real visitors, start in monitor mode -
+**Next:** watch the logs, fix false positives, and when the logs look clean, switch to block -
 [Monitor first, then block](../guides/monitor-then-block.md). Optional web UI: [Web UI](../guides/web-ui.md).
 
 ## Per-app settings (labels) on Dokploy
