@@ -35,6 +35,8 @@ log = logging.getLogger(__name__)
 CANARY_QUERY = "/?openwaf_canary=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 CANARY_TIMEOUT = 10.0
 EXPLAIN_IP_EVENTS = 20
+TARGET_CHECK_DAYS = 7  # `exclusion add --target`: look for the variable in the events of the last N days
+TARGET_CHECK_EVENTS = 2000  # ... at most this many (the most recent)
 
 
 class OpError(Exception):
@@ -53,6 +55,7 @@ class ChangeResult(TypedDict):
     ok: bool
     change: Any
     apply: NotRequired[dict[str, Any]]
+    warnings: NotRequired[list[str]]
 
 
 class ApplyOutcome(TypedDict):
@@ -567,14 +570,54 @@ class Service:
         comment: str = "",
         apply_now: bool = True,
     ) -> ChangeResult:
-        """Add a rule exclusion (false positive), as narrow as possible: site, path, target."""
+        """Add a rule exclusion (false positive), as narrow as possible: site, path, target. The result has
+        `warnings` when the target never appeared as a matched variable in the recent events of that site / path
+        (a misspelt target silently excludes nothing)."""
         exclusion = {"rules": rules, "site": site, "path": path, "match": match, "target": target, "comment": comment}
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             data["exclusions"].append(exclusion)
             return {"exclusion": exclusion, "index": len(data["exclusions"]) - 1}
 
-        return self._change("exclusion add", exclusion, mutate, apply_now)
+        result = self._change("exclusion add", exclusion, mutate, apply_now)
+        warning = self.target_warning(target, site, path, match)
+        if warning:
+            result["warnings"] = [warning]
+        return result
+
+    def target_warning(self, target: str, site: str = "", path: str = "", match: str = "prefix") -> str:
+        """A warning if `target` never appeared as a matched variable in the events of the last TARGET_CHECK_DAYS
+        days for this site / path, else ""."""
+        if not target:
+            return ""
+        self._collect_quietly()
+        since = int(time.time()) - TARGET_CHECK_DAYS * 86400
+        try:
+            events = collector.event_messages(self.settings.db_file, site, since, TARGET_CHECK_EVENTS)
+        except (OSError, sqlite3.Error) as error:
+            log.info("target check skipped: %s", error)
+            return ""
+        seen: set[str] = set()
+        count = 0
+        for uri, messages in events:
+            if suggest.path_matches(suggest.request_path(uri), path, match):
+                count += 1
+                seen |= suggest.seen_variables(messages)
+        if suggest.target_seen(target, seen):
+            return ""
+        scope = " ".join(x for x in (f"site {site}" if site else "all sites", f"path {path}" if path else "") if x)
+        if not count:
+            return (
+                f"no events for {scope} in the last {TARGET_CHECK_DAYS} days, so target {target} could not be "
+                "checked - make sure it is the name ModSecurity reports (`openwaf explain`), e.g. ARGS:sql, "
+                "not ARGS:json.sql"
+            )
+        return (
+            f"target {target} never seen - it was not a matched variable in {count} event{'s' if count != 1 else ''} "
+            f"for {scope} in the last "
+            f"{TARGET_CHECK_DAYS} days (seen: {', '.join(sorted(seen)) or 'none'}): check the name, e.g. ARGS:sql "
+            "not ARGS:json.sql (`openwaf explain <event>` prints the exact one)"
+        )
 
     def exclusion_remove(self, index: int, apply_now: bool = True) -> ChangeResult:
         """Remove exclusion number `index`."""

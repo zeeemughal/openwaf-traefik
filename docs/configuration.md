@@ -60,7 +60,7 @@ Switch rules off for false positives - as narrowly as possible.
 | Field | Default | Meaning |
 |---|---|---|
 | `rules` | – | Rule ids (`942100`), ranges (`942100-942999`) or tags (`tag:attack-sqli`), list or comma-separated. |
-| `target` | `""` | Only for this variable, e.g. `ARGS:comment`, `REQUEST_COOKIES:session`. |
+| `target` | `""` | Only for this variable, e.g. `ARGS:comment`, `REQUEST_COOKIES:session` - named exactly as ModSecurity reports it (`openwaf explain` prints it). JSON body fields are `ARGS:<key>` (nested: `ARGS:query.sql`), **not** `ARGS:json.<key>`. `openwaf exclusion add` warns when the target never matched in the last 7 days of events for that site / path. |
 | `site` | `""` | Only for this host. |
 | `path` | `""` | Only for this path. |
 | `match` | `prefix` | `prefix`, `exact` or `regex` (for `path`). |

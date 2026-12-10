@@ -162,7 +162,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         rules: str, site: str = "", path: str = "", match: MatchType = "prefix", target: str = "", comment: str = ""
     ) -> dict[str, Any]:
         """Add a rule exclusion for a false positive. rules: ids, ranges or tag:..., comma separated. Narrow it down
-        with site (host), path and target (e.g. ARGS:comment) whenever possible. Applies immediately."""
+        with site (host), path and target (e.g. ARGS:comment) whenever possible - use the values from `explain`'s
+        suggested_exclusions (the target exactly as ModSecurity names it: a JSON body field is ARGS:<key>). Applies
+        immediately; `warnings` in the result means the target never matched in recent events (check the name)."""
         return dict(_run(make().exclusion_add, rules, site, path, match, target, comment))
 
     @mcp.tool(annotations=CHANGE)

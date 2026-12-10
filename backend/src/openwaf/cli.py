@@ -109,6 +109,8 @@ def _changed(result: dict[str, Any], args: argparse.Namespace, text: str) -> int
     else:
         outcome = result.get("apply")
         print(text + (f" - rules {outcome['result']}" if outcome else " - saved (not applied)"))
+        for warning in result.get("warnings") or []:
+            print("WARNING: " + warning, file=sys.stderr)
     return 0
 
 

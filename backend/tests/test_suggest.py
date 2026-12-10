@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`openwaf explain` exclusion suggestions, on audit log entries recorded
+"""`openwaf explain` exclusion suggestions and the `exclusion add --target` check, on audit log entries recorded
 from the real engine (tests/e2e/record-fixtures.sh): query string, form body, JSON body, nested JSON body."""
 
 import json
@@ -169,3 +169,56 @@ def test_explain_rest(basic_config, events):
         f"/api/explain/{entry['transaction']['transaction_id']}", headers={"Authorization": f"Bearer {token}"}
     )
     assert r.status_code == 200 and r.json()["suggested_exclusions"][0]["target"] == "ARGS:sql"
+
+
+# ------------------------------------------------------------------ exclusion add --target check
+def test_target_warning(basic_config, events, watcher):
+    write_audit_log(basic_config.audit_log, [fixture_entry(events, "fx-sqlijson-block")])
+    s = Service(basic_config, actor="tester")
+    path = "/fx-sqlijson-block/"
+    wrong = s.exclusion_add("tag:attack-sqli", "app.localhost", path, "exact", "ARGS:json.sql")
+    assert wrong["ok"] and len(wrong["warnings"]) == 1
+    assert "ARGS:json.sql never seen" in wrong["warnings"][0] and "seen: ARGS:sql" in wrong["warnings"][0]
+    right = s.exclusion_add("tag:attack-sqli", "app.localhost", path, "exact", "ARGS:sql")
+    assert right["ok"] and "warnings" not in right
+    assert "warnings" not in s.exclusion_add("942100", "app.localhost", "/fx-", "prefix", "ARGS:SQL")  # any case
+    assert "warnings" not in s.exclusion_add("942100", "app.localhost", "", "prefix", "ARGS")  # whole collection
+    assert "warnings" not in s.exclusion_add("942100", "*.localhost", "^/fx-sqli", "regex", "ARGS:sql")
+    assert "warnings" not in s.exclusion_add("942100", site="app.localhost")  # no target: nothing to check
+    other_path = s.exclusion_add("942100", "app.localhost", "/other", "prefix", "ARGS:sql")
+    assert "no events for site app.localhost path /other" in other_path["warnings"][0]
+    assert len(s.show_config()["exclusions"]) == 7  # warnings never stop the change
+
+
+def test_target_warning_cli_and_mcp(basic_config, events, watcher, capsys):
+    import anyio
+    from mcp import Client
+
+    from openwaf import mcp_server
+
+    write_audit_log(basic_config.audit_log, [fixture_entry(events, "fx-sqlijson-block")])
+    args = ["exclusion", "add", "--rule", "942100", "--site", "app.localhost", "--target", "ARGS:json.sql"]
+    assert cli.main(args) == 0
+    out, err = capsys.readouterr()
+    assert "added" in out and "WARNING: target ARGS:json.sql never seen" in err
+    assert cli.main(["--json", *args]) == 0
+    assert "never seen" in json.loads(capsys.readouterr().out)["warnings"][0]
+
+    async def main():
+        server = mcp_server.build(lambda: Service(basic_config, interface="mcp"))
+        async with Client(server) as c:
+            return await c.call_tool(
+                "exclusion_add", {"rules": "942100", "site": "app.localhost", "target": "ARGS:json.sql"}
+            )
+
+    result = anyio.run(main)
+    assert not result.is_error and "never seen" in result.structured_content["warnings"][0]
+
+
+def test_target_warning_rest(basic_config, events, watcher):
+    write_audit_log(basic_config.audit_log, [fixture_entry(events, "fx-sqlijson-block")])
+    token = "test-token-0123456789abcdef"
+    client = TestClient(create_app(token, basic_config))
+    body = {"rules": "942100", "site": "app.localhost", "target": "ARGS:json.sql"}
+    r = client.post("/api/exclusions", headers={"Authorization": f"Bearer {token}"}, json=body)
+    assert r.status_code == 200 and "never seen" in r.json()["warnings"][0]
