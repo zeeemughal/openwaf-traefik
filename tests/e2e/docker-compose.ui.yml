@@ -1,0 +1,22 @@
+# Web UI end-to-end stack (tests/e2e/ui-test.sh): docker-compose.yml plus the UI container, set up like
+# deploy/docker-compose.yml - the UI is the only container on the `ui` network, the backend's REST API listens only
+# there (OPENWAF_LISTEN_HOST=openwaf-api, an alias on that network), the UI is published on 127.0.0.1 only and runs
+# read-only, unprivileged, without capabilities.
+services:
+  backend:
+    environment:
+      - OPENWAF_LISTEN_HOST=openwaf-api
+    networks:
+      default: {}
+      ui:
+        aliases: [openwaf-api, openwaf-backend]
+  ui:
+    build: ../../ui
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:8090:8080"]
+    networks: [ui]
+networks:
+  ui: {}

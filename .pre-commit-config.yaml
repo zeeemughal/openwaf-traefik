@@ -30,3 +30,9 @@ repos:
         language: system
         files: ^plugin/.*\.go$
         pass_filenames: false
+      - id: ui-lint
+        name: ui (eslint, prettier, svelte-check)
+        entry: sh -c 'npm --prefix ui run lint && npm --prefix ui run check'
+        language: system
+        files: ^ui/
+        pass_filenames: false
