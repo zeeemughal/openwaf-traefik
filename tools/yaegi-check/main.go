@@ -26,6 +26,7 @@ type engine struct {
 	mu    sync.Mutex
 	calls int
 	modes []string
+	keys  []string
 	srv   *httptest.Server
 }
 
@@ -35,6 +36,7 @@ func newEngine() *engine {
 		e.mu.Lock()
 		e.calls++
 		e.modes = append(e.modes, r.Header.Get("X-Openwaf-Mode"))
+		e.keys = append(e.keys, r.Header.Get("X-Openwaf-Key"))
 		e.mu.Unlock()
 		w.Header().Set("X-OpenWAF-Labels-Relax", "1")
 		if strings.Contains(r.URL.RawQuery, "attack") {
@@ -50,7 +52,7 @@ func (e *engine) take() (int, []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	calls, modes := e.calls, e.modes
-	e.calls, e.modes = 0, nil
+	e.calls, e.modes, e.keys = 0, nil, nil
 	return calls, modes
 }
 
@@ -152,7 +154,25 @@ func main() {
 	code = run(chain, "/?q=attack")
 	check("inspector -> inspector: blocked", code == 403, fmt.Sprintf("code=%d", code))
 
-	check("app reached by every allowed request", reached == 4, fmt.Sprintf("reached=%d", reached))
+	// the engine key goes to the engine with the app's settings; a client's forged key does not
+	eng.take()
+	key := "yaegi-check-engine-key-0123456789abcdef"
+	chain = mk(wrap(mk(app, map[string]interface{}{"WafURL": eng.srv.URL, "EngineKey": key})), settings)
+	code = run(chain, "/")
+	eng.mu.Lock()
+	keys := eng.keys
+	eng.mu.Unlock()
+	calls, modes = eng.take()
+	check("engineKey sent with the app's settings", code == 200 && calls == 1 && modes[0] == "monitor" &&
+		len(keys) == 1 && keys[0] == key, fmt.Sprintf("code=%d calls=%d modes=%v keys=%d", code, calls, modes, len(keys)))
+
+	// fail open marks the request: the next inspecting instance neither asks the engine again nor answers 502
+	down := map[string]interface{}{"WafURL": "http://127.0.0.1:1", "FailOpen": true}
+	chain = mk(wrap(mk(app, map[string]interface{}{"WafURL": "http://127.0.0.1:1"})), down)
+	code = run(chain, "/")
+	check("fail open, then another inspecting instance: passed on", code == 200, fmt.Sprintf("code=%d", code))
+
+	check("app reached by every allowed request", reached == 6, fmt.Sprintf("reached=%d", reached))
 	if failed > 0 {
 		os.Exit(1)
 	}

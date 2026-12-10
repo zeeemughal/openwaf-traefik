@@ -43,6 +43,9 @@ for file in "$src"/*.go; do
     "$file" > "$out/$(basename "$file")"
 done
 
+# test fixtures (shared with the backend's tests)
+if [ -d "$src/testdata" ]; then cp -R "$src/testdata" "$out/"; fi
+
 # manifest: import path
 sed -e "s#^import: $OLD_MODULE\$#import: $NEW_MODULE#" "$src/.traefik.yml" > "$out/.traefik.yml"
 

@@ -1,0 +1,60 @@
+{
+  "comment": "Per-app settings of a middleware chain: which instance inspects, what reaches the engine, which relaxing plugin-side settings apply. Shared by plugin/openwaf_test.go (the plugin) and backend/tests/test_labels_fixture.py (labels.analyse, what `openwaf sites` reports). relax = the engine allows relaxing settings (labels.allowed and stricter_only: false). Instances are listed in chain order (entrypoint first); expected.inspectedBy is the index of the inspecting instance (-1 = none).",
+  "cases": [
+    {
+      "name": "settings instance, then the inspecting one",
+      "relax": false,
+      "chain": [{"settingsOnly": true, "mode": "monitor", "paranoia": 2}, {}],
+      "expected": {"inspectedBy": 1, "mode": "monitor", "paranoia": 2, "exclude": [], "failOpen": false, "static": false}
+    },
+    {
+      "name": "the inspecting instance first: the app's settings come too late",
+      "relax": true,
+      "chain": [{}, {"settingsOnly": true, "mode": "monitor", "skipStaticFiles": true}],
+      "expected": {"inspectedBy": 0, "mode": "", "paranoia": 0, "exclude": [], "failOpen": false, "static": false}
+    },
+    {
+      "name": "two settings instances: the one closer to the app wins per field",
+      "relax": false,
+      "chain": [{"settingsOnly": true, "mode": "monitor", "paranoia": 3, "excludeRules": ["942100"]},
+                {"settingsOnly": true, "mode": "block"}, {}],
+      "expected": {"inspectedBy": 2, "mode": "block", "paranoia": 3, "exclude": ["942100"], "failOpen": false, "static": false}
+    },
+    {
+      "name": "the app's settings win over the inspecting instance's own",
+      "relax": false,
+      "chain": [{"settingsOnly": true, "paranoia": 2}, {"mode": "block", "paranoia": 4}],
+      "expected": {"inspectedBy": 1, "mode": "block", "paranoia": 2, "exclude": [], "failOpen": false, "static": false}
+    },
+    {
+      "name": "relaxing settings from a settings instance need the engine's consent",
+      "relax": false,
+      "chain": [{"settingsOnly": true, "failOpen": true, "skipStaticFiles": true}, {}],
+      "expected": {"inspectedBy": 1, "mode": "", "paranoia": 0, "exclude": [], "failOpen": false, "static": false}
+    },
+    {
+      "name": "relaxing settings with the engine's consent",
+      "relax": true,
+      "chain": [{"settingsOnly": true, "failOpen": true, "skipStaticFiles": true}, {}],
+      "expected": {"inspectedBy": 1, "mode": "", "paranoia": 0, "exclude": [], "failOpen": true, "static": true}
+    },
+    {
+      "name": "the inspecting instance's own relaxing options always apply",
+      "relax": false,
+      "chain": [{"failOpen": true, "skipStaticFiles": true}],
+      "expected": {"inspectedBy": 0, "mode": "", "paranoia": 0, "exclude": [], "failOpen": true, "static": true}
+    },
+    {
+      "name": "two inspecting instances: only the first asks the engine",
+      "relax": false,
+      "chain": [{"mode": "monitor"}, {"mode": "block", "paranoia": 4}],
+      "expected": {"inspectedBy": 0, "mode": "monitor", "paranoia": 0, "exclude": [], "failOpen": false, "static": false}
+    },
+    {
+      "name": "settings instance without an inspecting one: not inspected",
+      "relax": true,
+      "chain": [{"settingsOnly": true, "mode": "monitor"}],
+      "expected": {"inspectedBy": -1, "mode": "", "paranoia": 0, "exclude": [], "failOpen": false, "static": false}
+    }
+  ]
+}
