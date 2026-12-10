@@ -51,7 +51,7 @@ from .settings import Settings
 
 MIN_TOKEN_LENGTH = 16
 CONFIG_HASH = r"^[0-9a-f]{64}$"
-ACTOR_RE = re.compile(r"[^A-Za-z0-9@._+-]")  # what may appear of a user name from OPENWAF_API_ACTOR_HEADER
+ACTOR_RE = re.compile(r"[^A-Za-z0-9._+-]")  # what is kept of a user name (no "@": user@address stays unambiguous)
 
 
 class StrictQueryRoute(APIRoute):
@@ -129,7 +129,8 @@ class ValidateBody(StrictBody):
 
 class ListsBody(StrictBody):
     names: list[ListName] | None = None
-    force: bool = False
+    force: bool = False  # download again even when unchanged
+    accept_large_change: bool = False  # apply the named lists the change check refused (names required)
 
 
 class RateBody(StrictBody):
@@ -334,6 +335,6 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         if svc.expect is not None:  # nor be bound to a preview: refuse rather than ignore it
             raise OpError("lists update takes no expect (it has no preview)", status=400)
         body = body or ListsBody()
-        return svc.lists_update(list(body.names) if body.names else None, body.force)
+        return svc.lists_update(list(body.names) if body.names else None, body.force, body.accept_large_change)
 
     return app

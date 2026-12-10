@@ -168,9 +168,9 @@ def test_update_anon_refuses_a_list_that_changes_too_much(settings, net):
     before = lst.text("tor")
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))  # a different list
     result = lst.update(["tor"])["tor"]
-    assert "changes more than 50%" in result["error"] and "--force" in result["error"]
+    assert "changes too much" in result["error"] and "--accept-large-change tor" in result["error"]
     assert lst.text("tor") == before  # the list in use is kept
-    assert lst.update(["tor"], force=True)["tor"]["updated"]  # an admin can accept it
+    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # an admin can accept it
     assert (lst.text("tor") or "").startswith("203.0.113.")
 
 
@@ -204,7 +204,7 @@ def test_geo_refuses_a_database_of_a_very_different_size(settings, net, monkeypa
     with pytest.raises(RuntimeError, match="16 ranges instead of 49"):
         lst.build_geo(shrunk, min_ranges=10, previous=49)
     assert lst.geo_nets("RU")  # the database in use is kept
-    assert lst.build_geo(shrunk, min_ranges=10, previous=49, force=True) == (16, 1)
+    assert lst.build_geo(shrunk, min_ranges=10, previous=49, accept_large_change=True) == (16, 1)
     assert not lst.geo_nets("RU")
 
 
@@ -213,6 +213,46 @@ def test_too_different_counts_addresses_per_ip_version():
     assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/25", "2001:db8::/32"])  # same coverage
     assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/26", "2001:db8::/32"])  # 25% gone
     assert lists.too_different(old, ["198.51.100.0/26", "2001:db8::/32"])  # 75% gone
-    assert lists.too_different(old, ["198.51.100.0/24", "198.51.101.0/24", "2001:db8::/32"])  # doubled
+    assert not lists.too_different(old, ["198.51.100.0/24", "198.51.101.0/24", "2001:db8::/32"])  # +256: small
     assert lists.too_different(old, ["198.51.100.0/24"])  # every IPv6 address gone
     assert not lists.too_different([], ["0.0.0.0/0"])  # nothing to compare with (sane() handles width)
+
+
+# review of #13, M3 / M4
+def test_change_problem_counts_entries_addresses_and_new_versions():
+    old = [f"198.51.100.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
+    # bypass by weight (before): keep the big prefix, swap every small entry
+    swapped = [f"192.0.2.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
+    assert "new entries" in lists.change_problem(old, swapped)
+    # bypass by version (before): an IPv4-only list gains a huge IPv6 range
+    assert "IPv6 addresses" in lists.change_problem(old, [*old, "2a00::/16"])
+    # added address space is capped absolutely (here: a /7 worth of new /16s)
+    wide = [*old, *(f"{n}.0.0.0/8" for n in (11, 12))]
+    assert "more IPv4 addresses" in lists.change_problem(old, wide)
+    # the false refusal (before): 1000 IPv6 /64s plus one new /44 is a normal update
+    v6 = [f"2001:db8:{i:x}::/64" for i in range(1000)]
+    assert lists.change_problem(v6, [*v6, "2001:db8:f000::/44"]) == ""
+    assert lists.change_problem(old, old[10:]) == ""  # a few removed: fine
+    assert "removed" in lists.change_problem(old, old[:20])
+    assert lists.change_problem([], ["203.0.113.0/24"]) == ""  # the first download
+
+
+def test_entries_that_merge_into_a_too_wide_range_refuse_the_update(settings, net):
+    """sane() checks every entry before merging; two adjacent /8s merge into a /7, wider than MIN_PREFIX."""
+    responses, _ = net
+    responses["torbulkexitlist"] = "\n".join(["12.0.0.0/8", "13.0.0.0/8", *(f"198.51.100.{i}" for i in range(1, 200))])
+    lst = lists.Lists(settings.data_dir)
+    result = lst.update(["tor"])["tor"]
+    assert "too wide ranges (12.0.0.0/7)" in result["error"] and lst.text("tor") is None
+
+
+def test_accepting_a_large_change_is_separate_from_downloading_again(settings, net):
+    responses, _ = net
+    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    lst = lists.Lists(settings.data_dir)
+    assert lst.update(["tor"])["tor"]["updated"]
+    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
+    assert "--accept-large-change tor" in lst.update(["tor"], force=True)["tor"]["error"]  # force: no bypass
+    assert lst.state()["tor"]["refused"]["reason"].startswith("tor: the new list changes too much")
+    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]
+    assert "refused" not in lst.state()["tor"]  # applied: the refusal is gone

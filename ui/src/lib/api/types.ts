@@ -32,6 +32,8 @@ export interface ListState {
   updated?: number; // unix time of the last successful download
   entries?: number;
   error?: string;
+  /** The last update changed the list too much and was not applied (the list in use is kept). */
+  refused?: { time: number; reason: string };
   source?: string;
   version?: string;
   source_info?: { title: string; credit: string; license: string; link: string } | null;

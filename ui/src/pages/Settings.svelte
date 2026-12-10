@@ -141,9 +141,9 @@
 
   <section class="card">
     <h2>Per-app settings (labels)</h2>
-    {#if status.data && !status.data.engine_key && config.data?.labels.allowed}
+    {#if status.data && !status.data.engine_key && config.data?.labels.allowed && !config.data.labels.stricter_only}
       <Notice tone="warn">
-        No engine key: the engine ignores every per-app setting. Run
+        No engine key: the engine ignores per-app settings that relax protection (stricter ones apply). Run
         <code>docker exec openwaf-backend openwaf labels key</code> and set the key as <code>engineKey</code> on
         the inspecting OpenWAF middleware in Traefik.
       </Notice>

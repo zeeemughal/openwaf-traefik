@@ -82,8 +82,10 @@ def test_apply_dry_run_lists_the_files_that_would_change(basic_config, watcher):
         "ok": True,
         "dry_run": True,
         "changed": preview["changed"],
-        "config_hash": service.config_hash(Path(basic_config.config_file).read_text()),
+        "config_hash": preview["config_hash"],
     }
+    files = Service(basic_config).generate(config.load(basic_config.config_file))
+    assert preview["config_hash"] == service.config_hash(Path(basic_config.config_file).read_text(), files)
     assert "openwaf-before.conf" in preview["changed"]  # the engine still has the initial placeholder files
     Service(basic_config).apply()
     assert Service(basic_config).apply_preview()["changed"] == []
@@ -168,7 +170,7 @@ def test_preview_hash_binds_the_commit(basic_config, watcher):
     assert stale.value.status == 409 and stale.value.result["stale_preview"]
     assert snapshot(basic_config) == before  # not even audited: nothing was attempted
     now = service.config_hash(Path(basic_config.config_file).read_text())
-    assert Service(basic_config).apply_preview()["config_hash"] == now != service.config_hash(None)
+    assert preview["config_hash"] != now != service.config_hash(None)
 
 
 def test_rest_exclusion_removal_race(client, basic_config, watcher):
@@ -290,6 +292,8 @@ def test_actor_from_a_forward_auth_header(basic_config, watcher):
     c = TestClient(create_app(TOKEN, basic_config))
     assert c.put("/api/mode", headers={**H, "Remote-User": "alice <x>"}, json={"mode": "monitor"}).status_code == 200
     assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "alicex@testclient"
+    assert c.put("/api/mode", headers={**H, "Remote-User": "admin@10.0.0.1"}, json={"mode": "block"}).status_code == 200
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "admin10.0.0.1@testclient"  # no forged address
     assert c.put("/api/mode", headers=H, json={"mode": "block"}).status_code == 200
     assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "testclient"
     plain = TestClient(create_app(TOKEN, dataclasses.replace(basic_config, api_actor_header="")))
@@ -345,3 +349,26 @@ def test_mcp_exclusion_remove_expected_rules(basic_config, watcher):
     wrong, right = anyio.run(main)
     assert wrong.is_error and "not the expected one" in wrong.content[0].text
     assert not right.is_error and right.structured_content["change"]["removed"]["rules"] == ["913100"]
+
+
+# review of #13, L4: an apply preview lists rule files that also depend on the lists and the engine key
+def test_apply_binding_covers_the_generated_rules(client, basic_config, watcher):
+    from openwaf import enginekey
+
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")
+    preview = client.post("/api/apply?dry_run=true", headers=H).json()
+    enginekey.create(basic_config.engine_key_file)  # openwaf.yml unchanged, the generated rules are not
+    r = client.post(f"/api/apply?expect={preview['config_hash']}", headers=H)
+    assert r.status_code == 409 and r.json()["stale_preview"]
+
+
+# review of #13, M3: accepting a large list change is explicit and per list; a refusal is visible
+def test_accept_large_change_needs_names_and_refusals_show_in_status(client, basic_config, monkeypatch):
+    from openwaf import lists
+
+    r = client.post("/api/lists/update", headers=H, json={"accept_large_change": True})
+    assert r.status_code == 400 and "needs the names" in r.json()["error"]
+    lst = lists.Lists(basic_config.data_dir)
+    lst._save_state({"tor": {"error": "x", "refused": {"time": 1, "reason": "tor: the new list changes too much"}}})
+    assert "tor: the new list changes too much" in client.get("/api/status", headers=H).json()["warnings"]

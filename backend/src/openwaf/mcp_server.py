@@ -270,10 +270,15 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         return dict(_run(make().labels_set, allowed, stricter_only, exclude_rules))
 
     @mcp.tool(annotations=CHANGE_NET)
-    def lists_update(names: list[ListName] | None = None, force: bool = False) -> dict[str, Any]:
+    def lists_update(
+        names: list[ListName] | None = None, force: bool = False, accept_large_change: bool = False
+    ) -> dict[str, Any]:
         """Download country / Tor / VPN / datacenter / crawler / iCloud relay lists (default: the ones the config
-        uses) and re-apply the rules if they changed."""
-        return _run(make().lists_update, names, force)
+        uses) and re-apply the rules if they changed. force: download again even when unchanged. An update that
+        changes a list a lot is refused (safety check against a broken or compromised source); accept_large_change
+        applies it for the named lists - only when a human asked for it after looking at the refusal, never to
+        make an error go away."""
+        return _run(make().lists_update, names, force, accept_large_change)
 
     return mcp
 

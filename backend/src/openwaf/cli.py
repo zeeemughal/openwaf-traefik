@@ -360,13 +360,11 @@ def cmd_labels_key(service: Service, args: argparse.Namespace) -> int:
     key, result = service.engine_key(new=args.new)
     print(key)
     if result["created"]:
-        print(f"engine key {'replaced' if args.new else 'created'} in {result['file']}", file=sys.stderr)
-        if not result["ok"]:
-            print(f"WARNING: the rules were not re-applied: {(result.get('apply') or {}).get('error') or result}"
-                  " - run `openwaf apply`", file=sys.stderr)  # fmt: skip
+        print(f"engine key {'replaced' if args.new else 'created'} in {result['file']}, rules applied",
+              file=sys.stderr)  # fmt: skip
     print("set it as `engineKey` on the inspecting OpenWAF middleware (Traefik dynamic configuration); keep it "
           "secret", file=sys.stderr)  # fmt: skip
-    return 0 if result["ok"] else 1
+    return 0
 
 
 def cmd_labels_show(service: Service, args: argparse.Namespace) -> int:
@@ -412,7 +410,7 @@ def cmd_explain(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_lists_update(service: Service, args: argparse.Namespace) -> int:
-    emit(service.lists_update(args.names or None, args.force))
+    emit(service.lists_update(args.names or None, args.force, args.accept_large_change))
     return 0
 
 
@@ -630,7 +628,12 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(lists_group, "update", "download lists (default: the ones the config uses)", cmd_lists_update).add_argument(
         "names", nargs="*", help="geo, tor, vpn, datacenter, crawlers, relay"
     )
-    lists_group.choices["update"].add_argument("--force", action="store_true")
+    lists_group.choices["update"].add_argument("--force", action="store_true", help="download even when unchanged")
+    lists_group.choices["update"].add_argument(
+        "--accept-large-change",
+        action="store_true",
+        help="apply the named lists although they change a lot (the safety check refused them; check them first)",
+    )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 
     test = build.command("test", "canary: a fake attack through Traefik must be blocked", cmd_test)

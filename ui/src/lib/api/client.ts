@@ -201,8 +201,14 @@ export function createApi(options: ApiOptions) {
       request<ChangeResult>('DELETE', apiPath('rate-limits', name), { query: changeQuery(opts) }),
     setLabels: (labels: LabelsInput, opts: ChangeOptions = {}) =>
       request<ChangeResult>('PUT', '/api/labels', { body: labels, query: changeQuery(opts) }),
-    updateLists: (names?: ListName[], force = false) =>
-      request<ListsUpdateResult>('POST', '/api/lists/update', { body: { names: names ?? null, force } }),
+    /**
+     * `force` downloads again even when unchanged; `acceptLargeChange` applies the named lists the safety check
+     * refused (only on an explicit admin decision - never to make an error go away).
+     */
+    updateLists: (names?: ListName[], force = false, acceptLargeChange = false) =>
+      request<ListsUpdateResult>('POST', '/api/lists/update', {
+        body: { names: names ?? null, force, accept_large_change: acceptLargeChange },
+      }),
   };
 }
 

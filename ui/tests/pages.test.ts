@@ -38,7 +38,7 @@ describe('IP lists', () => {
       'GET /api/config': CONFIG,
       'POST /api/ip/block': (call: { query: URLSearchParams }) =>
         call.query.get('dry_run')
-          ? { ok: true, dry_run: true, diff: '+- 192.0.2.1\n', change: {} }
+          ? { ok: true, dry_run: true, config_hash: 'h', diff: '+- 192.0.2.1\n', change: {} }
           : { ok: true },
     });
     render(IpLists);
@@ -50,7 +50,7 @@ describe('IP lists', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Apply change' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const posts = calls.filter((c) => c.method === 'POST');
-    expect(posts.map((c) => c.url)).toEqual(['/api/ip/block?dry_run=true', '/api/ip/block']);
+    expect(posts.map((c) => c.url)).toEqual(['/api/ip/block?dry_run=true', '/api/ip/block?expect=h']); // bound
     expect(posts[1]?.body).toEqual({ ip: '192.0.2.1' });
   });
 
@@ -60,6 +60,7 @@ describe('IP lists', () => {
       'DELETE /api/ip/block/203.0.113.0/24': {
         ok: true,
         dry_run: true,
+        config_hash: 'h',
         diff: '-- 203.0.113.0/24\n',
         change: {},
       },
@@ -69,7 +70,9 @@ describe('IP lists', () => {
     const dialog = await screen.findByRole('dialog');
     await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(2));
-    expect(calls.filter((c) => c.method === 'DELETE')[1]?.url).toBe('/api/ip/block/203.0.113.0%2F24');
+    expect(calls.filter((c) => c.method === 'DELETE')[1]?.url).toBe(
+      '/api/ip/block/203.0.113.0%2F24?expect=h',
+    );
   });
 });
 
@@ -106,7 +109,7 @@ describe('Rate limits', () => {
     };
     const { calls } = fakeBackend({
       'GET /api/rate-limits': { rules: [rule] },
-      'POST /api/rate-limits': { ok: true, dry_run: true, diff: '', change: {} },
+      'POST /api/rate-limits': { ok: true, dry_run: true, config_hash: 'h', diff: '', change: {} },
     });
     render(RateLimits);
     await fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));

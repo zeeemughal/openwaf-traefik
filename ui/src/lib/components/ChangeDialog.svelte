@@ -58,6 +58,14 @@
     result = null;
     try {
       result = await preview();
+      if (!result.config_hash) {
+        // the commit would not be bound to what was shown: refuse rather than apply unbound
+        errorText = 'the preview did not return a config hash, so this change cannot be confirmed';
+        errorList = [];
+        rollback = '';
+        phase = 'invalid';
+        return;
+      }
       phase = 'ready';
     } catch (error) {
       showError(error);

@@ -10,7 +10,9 @@ const DIFF =
 
 describe('ChangeDialog', () => {
   it('shows the dry-run diff, then makes the change only after confirming', async () => {
-    const preview = vi.fn().mockResolvedValue({ ok: true, dry_run: true, diff: DIFF, change: {} });
+    const preview = vi
+      .fn()
+      .mockResolvedValue({ ok: true, dry_run: true, config_hash: 'h', diff: DIFF, change: {} });
     const commit = vi.fn().mockResolvedValue({ ok: true, change: {}, warnings: ['target never seen'] });
     const onclose = vi.fn();
     render(ChangeDialog, { title: 'Block 203.0.113.0/24', preview, commit, onclose });
@@ -26,8 +28,20 @@ describe('ChangeDialog', () => {
   it('commits with the preview hash; a stale preview is previewed again, never applied blindly', async () => {
     const preview = vi
       .fn()
-      .mockResolvedValueOnce({ ok: true, dry_run: true, diff: DIFF, change: {}, config_hash: 'old' })
-      .mockResolvedValueOnce({ ok: true, dry_run: true, diff: DIFF, change: {}, config_hash: 'new' });
+      .mockResolvedValueOnce({
+        ok: true,
+        dry_run: true,
+        diff: DIFF,
+        change: {},
+        config_hash: 'old',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        dry_run: true,
+        diff: DIFF,
+        change: {},
+        config_hash: 'new',
+      });
     const commit = vi
       .fn()
       .mockRejectedValueOnce(
@@ -46,6 +60,19 @@ describe('ChangeDialog', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Apply change' }));
     await waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
     expect(commit).toHaveBeenLastCalledWith('new');
+  });
+
+  it('a preview without config_hash cannot be confirmed (the commit would not be bound to it)', async () => {
+    const commit = vi.fn();
+    render(ChangeDialog, {
+      title: 't',
+      preview: vi.fn().mockResolvedValue({ ok: true, dry_run: true, diff: DIFF, change: {} }),
+      commit,
+      onclose: vi.fn(),
+    });
+    expect(await screen.findByText(/did not return a config hash/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Apply change' })).toBeNull();
+    expect(commit).not.toHaveBeenCalled();
   });
 
   it('an invalid change cannot be confirmed', async () => {
@@ -70,7 +97,9 @@ describe('ChangeDialog', () => {
     const onclose = vi.fn();
     render(ChangeDialog, {
       title: 't',
-      preview: vi.fn().mockResolvedValue({ ok: true, dry_run: true, diff: DIFF, change: {} }),
+      preview: vi
+        .fn()
+        .mockResolvedValue({ ok: true, dry_run: true, config_hash: 'h', diff: DIFF, change: {} }),
       commit,
       onclose,
     });
@@ -84,7 +113,9 @@ describe('ChangeDialog', () => {
     const commit = vi.fn();
     render(ChangeDialog, {
       title: 'Apply',
-      preview: vi.fn().mockResolvedValue({ ok: true, dry_run: true, changed: ['openwaf-before.conf'] }),
+      preview: vi
+        .fn()
+        .mockResolvedValue({ ok: true, dry_run: true, config_hash: 'h', changed: ['openwaf-before.conf'] }),
       commit,
       onclose,
     });

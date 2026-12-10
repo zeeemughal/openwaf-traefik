@@ -257,9 +257,12 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     basic_config.traefik_api = "http://traefik:8080"
     with open(basic_config.config_file, "a") as f:
         f.write("labels: {stricter_only: false, exclude_rules: [913100]}\n")
-    result = svc(basic_config).sites()  # no engine key yet: everything the engine decides is ignored
+    result = svc(basic_config).sites()  # no engine key yet: only what tightens protection applies (paranoia 2)
     early = {d["host"]: d for d in result["discovered"]}["early.example.com"]["labels"]
-    assert early["applied"] == {} and all(i["reason"] == labels.NO_KEY for i in early["ignored"])
+    assert early["applied"] == {"paranoia": 2}
+    assert {i["setting"] for i in early["ignored"] if i["reason"] == labels.NO_KEY} == {"mode", "exclude_rules"}
+    warnings = svc(basic_config).status()["warnings"]  # review of #13, M1: visible in `openwaf status` / the UI
+    assert any("per-app settings of early@docker" in w and "no engine key" in w for w in warnings), warnings
     key = enginekey.create(basic_config.engine_key_file)
     middlewares[0]["plugin"]["openwaf"] = {**ENTRY, "engineKey": key}
     result = svc(basic_config).sites()
@@ -352,6 +355,8 @@ def test_analyse_checks_the_engine_key_of_the_inspecting_middleware():
 
 
 def test_cli_labels_key_creates_prints_rotates(basic_config, watcher, capsys):
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")  # the key rule exists only when labels may relax protection
     code, out, err = run(capsys, "labels", "key")
     key = out.strip()
     assert code == 0 and enginekey.KEY_RE.match(key) and "created" in err and "engineKey" in err
@@ -405,3 +410,54 @@ def test_collector_never_stores_the_engine_key(settings):
     conn.commit()
     detail = collector.detail(settings.db_file, unique_id="k1")
     assert detail and detail["request"]["headers"]["X-OpenWAF-Key"] == "(removed)"
+
+
+# review of #13, L2: the engine masks the key in the request headers only - a rule may quote it elsewhere
+def test_collector_removes_the_engine_key_anywhere(basic_config):
+    from conftest import write_audit_log
+
+    key = enginekey.create(basic_config.engine_key_file)
+    entry = {
+        "transaction": {"transaction_id": "k2", "remote_address": "192.0.2.1"},
+        "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "app.example.com"}},
+        "response": {"status": 403},
+        "audit_data": {"messages": [f'Warning. [msg "custom rule quoting {key}"] [data "Matched Data: {key}"]'],
+                       "action": {"intercepted": True}},
+    }  # fmt: skip
+    write_audit_log(basic_config.audit_log, [entry])
+    svc(basic_config).collect()
+    from openwaf import collector
+
+    detail = collector.detail(basic_config.db_file, unique_id="k2")  # the stored event (compressed in the DB)
+    stored = json.dumps(detail)
+    assert detail and key not in stored and "custom rule quoting (removed)" in stored
+
+
+# review of #13, L3: rotation is atomic; an invalid key file (e.g. a mounted secret) is never overwritten
+def test_key_rotation_keeps_the_old_key_when_the_engine_rejects_the_rules(basic_config, monkeypatch):
+    from conftest import FakeWatcher
+
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")
+    watcher = FakeWatcher(basic_config)
+    watcher.t.start()
+    try:
+        old, _ = svc(basic_config).engine_key()
+        rules = before(basic_config)
+        watcher.broken = True  # the engine rejects the next rules
+        with pytest.raises(OpError, match="the key was not changed"):
+            svc(basic_config).engine_key(new=True)
+        assert enginekey.read(basic_config.engine_key_file) == old and before(basic_config) == rules
+        assert not [n for n in os.listdir(os.path.dirname(basic_config.engine_key_file)) if n.startswith(".engine")]
+    finally:
+        watcher.stop.set()
+        watcher.t.join(2)
+
+
+def test_an_invalid_key_file_is_not_overwritten(basic_config):
+    with open(basic_config.engine_key_file, "w") as f:
+        f.write("not a key\n")
+    with pytest.raises(OpError, match="exists but is not a valid engine key"):
+        svc(basic_config).engine_key()
+    with open(basic_config.engine_key_file) as f:
+        assert f.read() == "not a key\n"

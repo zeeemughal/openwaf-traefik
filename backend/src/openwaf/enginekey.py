@@ -13,11 +13,13 @@ audit log (`sanitiseRequestHeader`), and no interface returns it except `openwaf
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
 import re
 import secrets
+import tempfile
 
 log = logging.getLogger(__name__)
 
@@ -41,15 +43,29 @@ def read(path: str) -> str:
     return key
 
 
+def new_key() -> str:
+    return secrets.token_urlsafe(32)  # 43 characters, 256 bits
+
+
+def write(path: str, key: str) -> None:
+    """Store `key` (0600, atomically, through a temp file with a unique name)."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".engine-key-", dir=directory)  # 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
 def create(path: str) -> str:
-    """Write a new random key (0600, atomically) and return it."""
-    key = secrets.token_urlsafe(32)  # 43 characters, 256 bits
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(key + "\n")
-    os.replace(tmp, path)
+    """Write a new random key and return it."""
+    key = new_key()
+    write(path, key)
     return key
 
 

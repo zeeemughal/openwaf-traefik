@@ -384,9 +384,17 @@ class Collector:
     """Incremental audit log -> SQLite. State (offset, inode) in <state_dir>/collector.json."""
 
     def __init__(
-        self, audit_log: str, db_path: str, state_dir: str, geo_lookup: Callable[[str], str] | None = None
+        self,
+        audit_log: str,
+        db_path: str,
+        state_dir: str,
+        geo_lookup: Callable[[str], str] | None = None,
+        secrets: list[str] | None = None,
     ) -> None:
         self.audit_log = audit_log
+        # values never stored, wherever they appear in an entry (the engine key: a rule's msg / logdata could quote
+        # the header the engine masks only in the request headers)
+        self.secrets = [secret for secret in secrets or [] if secret]
         self.db_path = db_path
         self.state_file = os.path.join(state_dir, "collector.json")
         self.lock_file = os.path.join(state_dir, "collector.lock")
@@ -455,8 +463,11 @@ class Collector:
                     line = raw.strip()
                     if not line:
                         continue
+                    text = line.decode("utf-8", "replace")
+                    for secret in self.secrets:
+                        text = text.replace(secret, "(removed)")
                     try:
-                        entry, _ = decoder.raw_decode(line.decode("utf-8", "replace"))
+                        entry, _ = decoder.raw_decode(text)
                     except ValueError:
                         continue
                     if isinstance(entry, dict) and store(conn, entry, modes, self.geo_lookup, low_score):

@@ -389,7 +389,7 @@ async function mockApi(page: Page) {
       return json({ rules: CONFIG.rate_limits.map((r, index) => ({ index, ...r })) });
     }
     if (url.searchParams.get('dry_run'))
-      return json({ ok: true, dry_run: true, change: {}, diff: DIFF, files: {} });
+      return json({ ok: true, dry_run: true, config_hash: 'h', change: {}, diff: DIFF, files: {} });
     return json({ ok: true });
   });
 }
