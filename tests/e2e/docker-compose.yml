@@ -49,7 +49,7 @@ services:
     entrypoint: ["/bin/sh", "-c", "/openwaf/watcher.sh & exec /docker-entrypoint.sh httpd-foreground"]
   allow:   # answers 200 for everything: "the WAF allowed this request"
     image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
-    volumes: ["../../engine/allow-nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    volumes: ["./allow-nginx.conf:/etc/nginx/conf.d/default.conf:ro"]   # logs allowed requests (engine calls)
   app:
     image: traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
     labels:
@@ -59,6 +59,25 @@ services:
       # second site on the same app: per-site modes are matched by the Host header
       - traefik.http.routers.app2.rule=Host(`monitor.localhost`)
       - traefik.http.routers.app2.entrypoints=web
+      # per-app settings as labels (settings-only instance: the inspecting instance sends them to the engine)
+      - traefik.http.middlewares.waf-labels.plugin.openwaf.settingsOnly=true
+      - traefik.http.middlewares.waf-labels.plugin.openwaf.mode=monitor
+      - traefik.http.middlewares.waf-labels.plugin.openwaf.paranoia=2
+      - traefik.http.middlewares.waf-labels.plugin.openwaf.excludeRules=913100,tag:attack-xss
+      # order "entrypoint inspects, then the app's instance": web has waf@file on the entrypoint
+      - traefik.http.routers.labels-late.rule=Host(`labels.localhost`)
+      - traefik.http.routers.labels-late.entrypoints=web
+      - traefik.http.routers.labels-late.middlewares=waf-labels
+      # order "settings instance, then the inspecting instance" in the router's chain (bare has no entrypoint WAF)
+      - traefik.http.routers.labels.rule=Host(`labels.localhost`)
+      - traefik.http.routers.labels.entrypoints=bare
+      - traefik.http.routers.labels.middlewares=waf-labels,waf@file
+      # rule exclusions only (no mode): the CRS still blocks everything else
+      - traefik.http.middlewares.waf-excl.plugin.openwaf.settingsOnly=true
+      - traefik.http.middlewares.waf-excl.plugin.openwaf.excludeRules=913100
+      - traefik.http.routers.labels-excl.rule=Host(`excl.localhost`)
+      - traefik.http.routers.labels-excl.entrypoints=bare
+      - traefik.http.routers.labels-excl.middlewares=waf-excl,waf@file
   # OpenWAF backend (built from backend/): shares the rules dir, the reload status and the audit log with the engine.
   # No docker.sock. The REST API is enabled here for the tests (it is off by default); the port is not published.
   backend:

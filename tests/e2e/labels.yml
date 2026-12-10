@@ -1,0 +1,6 @@
+# e2e: per-app label settings may relax protection; apps may exclude rule 913100 (scanner user agents)
+mode: block
+sites:
+  app.localhost: {mode: block}
+  monitor.localhost: {mode: monitor}
+labels: {allowed: true, stricter_only: false, exclude_rules: [913100]}
