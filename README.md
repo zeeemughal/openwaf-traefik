@@ -27,22 +27,24 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> OpenWAF engine (offi
   reloads the configuration gracefully when rules change, and keeps the old rules if the new ones are invalid.
 - **Backend** (`backend/`, optional): one core with a CLI, a config file (`openwaf.yml`), an **MCP server for AI
   assistants** and a REST API – per-site modes by host, IP / country / Tor / VPN / datacenter lists (updated daily),
-  access rules, **rate limits**, exclusions, custom rules, logs in SQLite. A web UI comes later as a separate optional
-  container.
+  access rules, **rate limits**, exclusions, custom rules, logs in SQLite.
+- **Web UI** (`ui/`, optional): a separate container for the backend's REST API – status and charts, logs with
+  explanations and one-click (previewed) exclusions, sites, IP lists, rate limits, settings, audit log.
 
 ### Layers – run only what you need
 1. **Plugin + engine** work on their own. Rule files in the engine's CRS plugin directory (`openwaf-config.conf`,
    `openwaf-before.conf`, `openwaf-after.conf`) can be written by hand; the watcher tests and reloads them.
 2. **Backend container** (no web UI): generates those files from `openwaf.yml`, collects logs, CLI. The REST API and
    the network MCP server are **off unless enabled** – a CLI-only install opens no ports.
-3. **Web UI** (later): a separate optional container that calls the REST API.
+3. **Web UI** (optional, compose profile `ui`): a separate container that serves the UI and talks to the REST API
+   on an internal network – see [Web UI](#web-ui).
 
 ## Measured (local prototype, see docs/research-step1-2.md)
 - Plugin + extra hop: ~0 ms. ModSecurity/CRS work: ~1.6 ms per request.
 - Blocks SQLi / XSS / path traversal in URLs, form bodies and JSON; real client IP via `X-Real-Ip`.
 
 ## Try it (development)
-Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests.
+Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests; Node.js (`ui/.nvmrc`) for the UI.
 ```
 make setup && make test    # backend + plugin unit tests
 tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
@@ -226,6 +228,20 @@ returns event counts over time per label and the top rules, IPs, countries, site
 ### Development
 ```
 make setup && make lint && make test       # or: cd backend && pip install -e '.[dev]' && pytest
+```
+
+## Web UI
+An optional container (`openwaf-ui`, compose profile `ui`): sign in with the API token, see what the WAF stopped,
+explain an event and add the suggested exclusion, manage sites, IP lists, exclusions, rate limits, custom rules and
+settings. Every change is previewed (validated, `openwaf.yml` diff) before you confirm it. The REST API listens only
+on the network between the UI and the backend; the UI is published on `127.0.0.1` (use an SSH tunnel, or Traefik
+with an IP allowlist and a login). Setup, security model and remote access: **[docs/ui.md](docs/ui.md)**.
+
+![Overview](docs/img/ui/overview.png)
+
+```
+docker compose --profile backend --profile ui up -d --build    # in deploy/, after the steps in docs/ui.md
+make test-ui && make e2e-ui                                    # vitest; Playwright against the real stack
 ```
 
 ## Security

@@ -222,7 +222,7 @@ false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`.
 | `OPENWAF_API` | off | `on` enables the REST API. |
 | `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). |
 | `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both (REST: at least 16 characters). |
-| `OPENWAF_LISTEN_HOST` | `127.0.0.1` | Listen address of the REST API (and default for MCP over HTTP). |
+| `OPENWAF_LISTEN_HOST` | `127.0.0.1` | Listen address of the REST API (and default for MCP over HTTP): an IP address or a host name. For the web UI: `openwaf-api`, the backend's name on the UI network only (docs/ui.md). |
 | `OPENWAF_LISTEN_PORT` | `8080` | REST API port. |
 | `OPENWAF_MCP_HOST` | `$OPENWAF_LISTEN_HOST` | Listen address of MCP over HTTP. |
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
