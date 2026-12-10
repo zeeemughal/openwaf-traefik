@@ -45,8 +45,9 @@ OPENWAF_LISTEN_HOST=openwaf-api
 OPENWAF_API_TOKEN_FILE=/data/api-token
 EOF
 
-# 3. start backend + UI
-docker compose --profile backend --profile ui up -d --build
+# 3. start backend + UI (the released images from GHCR; to build them from this checkout instead, add
+#    -f docker-compose.yml -f docker-compose.build.yml and --build)
+docker compose --profile backend --profile ui up -d
 
 # 4. from your computer: an SSH tunnel to the UI port (127.0.0.1:8090 on the server), then open http://localhost:8090
 ssh -N -L 8090:127.0.0.1:8090 user@your-server

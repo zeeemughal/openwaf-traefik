@@ -40,7 +40,8 @@ echo 'OPENWAF_TRAEFIK_API=http://dokploy-traefik:8080' >> .env
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # uid/gid of the engine's Apache user and of the backend
-docker compose --profile backend up -d --build
+docker compose --profile backend up -d         # the released backend image (GHCR)
+# or built from this checkout: docker compose -f docker-compose.yml -f docker-compose.build.yml --profile backend up -d --build
 docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
 ```
 

@@ -1,10 +1,20 @@
 # Changelog
 
 All notable changes to this project are documented here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions will follow [Semantic Versioning](https://semver.org/)
-once there is a first release.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.1.0] - YYYY-MM-DD
+
+First release.
+
+### Release
+- Images on GHCR, built for linux/amd64 and linux/arm64 by the `v*` tag: `ghcr.io/zeeemughal/openwaf-backend:0.1.0`
+  and `ghcr.io/zeeemughal/openwaf-ui:0.1.0`. `deploy/docker-compose.yml` uses them; `deploy/docker-compose.build.yml`
+  builds both from the source tree instead. The engine and `openwaf-allow` stay the official images, pinned by
+  digest. The Traefik plugin: this repository's `plugin/` (local plugin) - the catalog repo `traefik-openwaf` needs
+  the plugin of this release for per-app settings that relax protection.
 
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8

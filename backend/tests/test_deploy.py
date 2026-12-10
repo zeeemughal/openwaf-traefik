@@ -32,3 +32,43 @@ def test_the_api_listens_on_the_ui_network_alias_in_both():
     e2e = compose("tests/e2e/docker-compose.ui.yml")["services"]["backend"]
     assert "OPENWAF_LISTEN_HOST=openwaf-api" in e2e["environment"]
     assert "openwaf-api" in e2e["networks"]["ui"]["aliases"]
+
+
+def _released_version() -> str:
+    import re
+
+    match = re.search(r"^## \[(\d+\.\d+\.\d+)\]", (ROOT / "CHANGELOG.md").read_text(), re.M)
+    assert match, "CHANGELOG.md has no released version"
+    return match.group(1)
+
+
+def test_versions_are_consistent_for_the_release():
+    """The backend package, the UI package, the CHANGELOG and the images deploy/docker-compose.yml pulls."""
+    import json
+    import re
+
+    version = _released_version()
+    pyproject = (ROOT / "backend" / "pyproject.toml").read_text()
+    assert re.search(r'^version = "' + re.escape(version) + '"$', pyproject, re.M)
+    assert json.loads((ROOT / "ui" / "package.json").read_text())["version"] == version
+    services = compose("deploy/docker-compose.yml")["services"]
+    assert services["openwaf-backend"]["image"] == f"ghcr.io/zeeemughal/openwaf-backend:{version}"
+    assert services["openwaf-ui"]["image"] == f"ghcr.io/zeeemughal/openwaf-ui:{version}"
+    assert "build" not in services["openwaf-backend"] and "build" not in services["openwaf-ui"]
+
+
+def test_build_from_source_override():
+    override = compose("deploy/docker-compose.build.yml")["services"]
+    assert override == {"openwaf-backend": {"build": "../backend"}, "openwaf-ui": {"build": "../ui"}}
+
+
+def test_images_are_pushed_only_from_tag_jobs():
+    for name, image in (("backend-image.yml", "openwaf-backend"), ("ui-image.yml", "openwaf-ui")):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        assert workflow["permissions"] == {"contents": "read"}
+        assert workflow["env"]["IMAGE"] == f"ghcr.io/zeeemughal/{image}"
+        for job_name, job in workflow["jobs"].items():
+            writes = job.get("permissions", {}).get("packages") == "write"
+            pushes = any(str((step.get("with") or {}).get("push", "")).lower() == "true" for step in job["steps"])
+            on_tags = job.get("if") == "startsWith(github.ref, 'refs/tags/v')"
+            assert writes == pushes == on_tags, (name, job_name)

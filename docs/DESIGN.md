@@ -237,8 +237,11 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Backend image**: `.github/workflows/backend-image.yml` builds `backend/Dockerfile` for linux/amd64 + arm64 on
   pull requests in a job with a read-only token (no push), and a separate tag-only job pushes
   `ghcr.io/zeeemughal/openwaf-backend` on `v*` tags with `GITHUB_TOKEN` (`packages: write` only there, so a pull
-  request's Dockerfile steps never run next to a write token). Every action in every workflow is pinned by commit SHA
-  and no job persists the checkout token.
+  request's Dockerfile steps never run next to a write token). `.github/workflows/ui-image.yml` does the same for
+  `ghcr.io/zeeemughal/openwaf-ui` (built on pull requests and main, pushed on `v*` tags). `deploy/docker-compose.yml`
+  uses both images at the version of the checkout (a test keeps the image tags, `backend/pyproject.toml`,
+  `ui/package.json` and the CHANGELOG in step); `deploy/docker-compose.build.yml` builds them from source instead.
+  Every action in every workflow is pinned by commit SHA and no job persists the checkout token.
 
 ## Web UI decisions
 - **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +

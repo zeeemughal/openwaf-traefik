@@ -1,0 +1,8 @@
+# Build the backend and UI images from this source tree instead of pulling the released ones:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml --profile backend [--profile ui] up -d --build
+# (for changes of your own, or a commit between releases; the images keep the names of docker-compose.yml)
+services:
+  openwaf-backend:
+    build: ../backend
+  openwaf-ui:
+    build: ../ui
