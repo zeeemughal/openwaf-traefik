@@ -113,7 +113,8 @@ def test_logs_explain(basic_config, events):
     assert rows and rows[0]["action"] == "blocked"
     ex = s.explain(rows[0]["unique_id"])
     assert ex["type"] == "event" and ex["messages"]
-    assert ex["suggested_exclusion"]["rules"] and ex["suggested_exclusion"]["site"] == rows[0]["site"]
+    suggestion = ex["suggested_exclusions"][0]
+    assert suggestion["rules"] and suggestion["site"] == rows[0]["site"] and suggestion["match"] == "exact"
     assert s.explain(str(rows[0]["id"]))["unique_id"] == rows[0]["unique_id"]
     ipx = s.explain(rows[0]["ip"])
     assert ipx["type"] == "ip" and ipx["events"]

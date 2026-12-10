@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict
 
 from . import apply as applymod
-from . import audit, collector, config, discovery, generator, lists, remoteip, sites
+from . import audit, collector, config, discovery, generator, lists, remoteip, sites, suggest
 from .choices import DEFAULT_AUDIT_ENTRIES, DEFAULT_LOG_LIMIT, LOG_ACTIONS, MAX_AUDIT_ENTRIES, MAX_LOG_LIMIT
 from .config import Config, ConfigError
 from .lint import lint
@@ -371,23 +371,7 @@ class Service:
             event = collector.detail(self.settings.db_file, event_id=int(key))
         if event is None:
             raise OpError(f"no event {key!r} (unique id or number) and not an IP address", status=404)
-        crs = [
-            m
-            for m in event.get("messages", [])
-            if m["id"] and not m["id"].startswith("41") and m["id"] not in collector.SUMMARY_IDS
-        ]
-        suggestion = None
-        targets = event.get("targets", [])
-        if crs and event["action"] in ("blocked", "monitored"):
-            suggestion = {
-                "rules": sorted({m["id"] for m in crs}),
-                "site": event["site"],
-                "path": urllib.parse.urlsplit(event["uri"]).path or "/",
-                "target": targets[0] if len(targets) == 1 else "",
-                "note": "only if this request was legitimate (a false positive): "
-                "`openwaf exclusion add` with these values",
-            }
-        return {**event, "type": "event", "suggested_exclusion": suggestion}
+        return {**event, "type": "event", "suggested_exclusions": suggest.suggestions(dict(event))}
 
     def audit_trail(self, entries: int = DEFAULT_AUDIT_ENTRIES) -> list[dict[str, Any]]:
         """Recent changes (who, what, when, result), oldest first."""

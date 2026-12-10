@@ -109,8 +109,10 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ)
     def explain(key: str) -> dict[str, Any]:
-        """Explain an event (ModSecurity unique id or event number from `logs`) - matched rules, matched data and a
-        suggested exclusion - or an IP address (country, list membership, recent events)."""
+        """Explain an event (ModSecurity unique id or event number from `logs`) - matched rules, matched data and
+        suggested_exclusions (the narrowest exclusions that would let it through: rules or CRS tag, site, exact path,
+        the matched variable; each with a ready-to-run CLI command) - or an IP address (country, list membership,
+        recent events)."""
         return _run(make().explain, key)
 
     @mcp.tool(annotations=READ)

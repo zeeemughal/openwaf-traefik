@@ -96,15 +96,10 @@ def render_explain(event: dict[str, Any]) -> str:
         lines.append(f"  rule {message['id'] or '-':<8} {message['severity']:<9} {message['msg'][:90]}")
         if message["data"]:
             lines.append(f"           {message['data'][:140]}")
-    suggestion = event.get("suggested_exclusion")
-    if suggestion:
-        command = (
-            f"  openwaf exclusion add --rule {','.join(suggestion['rules'])} --site {suggestion['site']} "
-            f"--path {suggestion['path']}"
-        )
-        if suggestion["target"]:
-            command += f" --target {suggestion['target']}"
-        lines += ["if this was a false positive, an exclusion could be:", command]
+    suggestions = event.get("suggested_exclusions") or []
+    if suggestions:
+        lines.append("if this request was legitimate (a false positive), the narrowest exclusions that let it through:")
+        lines += [f"  {suggestion['command']}" for suggestion in suggestions]
     return "\n".join(lines)
 
 

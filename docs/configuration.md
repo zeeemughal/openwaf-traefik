@@ -66,7 +66,9 @@ Switch rules off for false positives - as narrowly as possible.
 | `match` | `prefix` | `prefix`, `exact` or `regex` (for `path`). |
 | `comment` | `""` | Why (one line). |
 
-Without `site` and `path` an exclusion is global (applied at configuration time).
+Without `site` and `path` an exclusion is global (applied at configuration time). `openwaf explain <event>` prints
+the narrowest exclusion for a blocked request, ready to run (rules or the CRS tag of their family, site, exact path,
+matched variable).
 
 ## `countries`
 
