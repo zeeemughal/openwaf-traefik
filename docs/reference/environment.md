@@ -1,5 +1,23 @@
 # Environment variables
 
+## Set backend variables
+
+`deploy/docker-compose.yml` passes only a few variables from `deploy/.env` to the backend today:
+`OPENWAF_TRAEFIK_API`, `REMOTEIP_INT_PROXY` (as `OPENWAF_REMOTEIP_INT_PROXY`), `OPENWAF_API`, `OPENWAF_LISTEN_HOST`
+and `OPENWAF_API_TOKEN_FILE`. **Any other variable in `.env` is ignored.** Set the others in a
+`docker-compose.override.yml` next to `deploy/docker-compose.yml` (compose reads it automatically):
+
+```yaml title="deploy/docker-compose.override.yml"
+services:
+  openwaf-backend:
+    environment:
+      - OPENWAF_TEST_URL=http://traefik
+      - OPENWAF_TEST_HOST=shop.example.com
+      - OPENWAF_LISTS_UPDATE_INTERVAL=43200
+```
+
+Then re-create the backend: `docker compose --profile backend up -d` (add `--profile ui` if you use the web UI).
+
 ## Backend (`openwaf-backend` container)
 
 | Variable | Default | Meaning |
@@ -12,7 +30,7 @@
 | `OPENWAF_AUDIT_LOG` | `/var/log/modsec/audit.log` | ModSecurity JSON audit log. |
 | `OPENWAF_RELOAD_TIMEOUT` | `20` | Seconds to wait for the engine to confirm new rules before rolling back. |
 | `OPENWAF_COLLECT_INTERVAL` | `10` | Seconds between log collection rounds (`openwaf serve`). |
-| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off. A failed download keeps the list in use, and so does an update that changes a list too much (more than half of its entries added or removed, more than half of its addresses removed, more than a /8 (IPv4) or a /32 (IPv6) of addresses added, or ranges that merge wider than /8 / /16): `openwaf status` and the UI show the refusal; after checking it, `openwaf lists update --accept-large-change NAME` (or **Accept new list…** in the UI) applies it (`--force` only downloads again); the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
+| `OPENWAF_LISTS_UPDATE_INTERVAL` | `86400` | `openwaf serve` updates the lists the config uses (countries, Tor, VPN, datacenter, crawlers, relay) every this many seconds; `0` = off; values below `3600` are raised to `3600`. A failed download keeps the list in use, and so does an update that changes a list too much (more than half of its entries added or removed, more than half of its addresses removed, more than a /8 (IPv4) or a /32 (IPv6) of addresses added, or ranges that merge wider than /8 / /16): `openwaf status` and the UI show the refusal; after checking it, `openwaf lists update --accept-large-change NAME` (or **Accept new list…** in the UI) applies it (`--force` only downloads again); the rules are re-applied only when a list changed. `openwaf status` shows the last round and its error. |
 | `OPENWAF_LISTS_UPDATE_JITTER` | `3600` | Random extra seconds added to each interval (spreads the downloads; the first round on a new install comes within 5 minutes). |
 | `OPENWAF_TRAEFIK_API` | – | Traefik API for site discovery, e.g. `http://traefik:8080` (optional, read-only). |
 | `OPENWAF_TRAEFIK_API_AUTH` | – | `Authorization` header value for the Traefik API (e.g. `Basic ...`). |

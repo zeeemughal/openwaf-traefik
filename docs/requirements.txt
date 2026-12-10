@@ -1,7 +1,6 @@
-# Pinned documentation toolchain (MkDocs + Material for MkDocs), with hashes.
-# Regenerate: in a python:3.12 container, pip-compile --generate-hashes --allow-unsafe --strip-extras on
-#   mkdocs==1.6.1
-#   mkdocs-material==9.8.2
+# Pinned documentation toolchain (MkDocs + Material for MkDocs), with hashes. Generated from docs/requirements.in
+# in a python:3.12 container:
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras -o docs/requirements.txt docs/requirements.in
 babel==2.19.0 \
     --hash=sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b \
     --hash=sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27

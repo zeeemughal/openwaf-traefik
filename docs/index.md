@@ -9,7 +9,8 @@ hide:
 Add one middleware to Traefik and every site behind it is checked for attacks before the request reaches your app.
 It uses the official [OWASP ModSecurity Core Rule Set](https://coreruleset.org) image, unchanged.
 
-Works with plain Docker / Compose, Docker Swarm, [Dokploy](https://dokploy.com) and other Traefik-based platforms.
+Documented and tested with Traefik in Docker Compose and on [Dokploy](https://dokploy.com) (Docker Swarm). Other
+Traefik v3 setups that can load a local plugin should work too.
 Sister project: [OpenWAF for aaPanel](https://github.com/zeeemughal/openwaf-aapanel) (same engine and rules).
 
 !!! warning "Status: early development"

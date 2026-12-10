@@ -51,7 +51,9 @@ Paths are matched URL-decoded, normalised (`//`, `/./`, `/../`) and case-insensi
 
 ## `url_allow` (list, at most 999)
 
-Requests to these paths skip the WAF. Fields: `path`, `match` (`prefix` / `exact` / `regex`), `site` (optional).
+Requests to these paths skip the WAF: the OWASP rules **and** the IP block list, country and Tor / VPN /
+datacenter rules and rate limits (only the global `ip_allow`, access rules and the direct-IP block run before it).
+Fields: `path`, `match` (`prefix` / `exact` / `regex`), `site` (optional).
 Paths are matched URL-decoded and normalised, case-sensitively.
 
 ## `exclusions` (list, at most 999)
@@ -149,10 +151,10 @@ What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`,
 only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
 `openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
 
-**Engine key (required for per-app settings).** The engine applies per-app settings only on requests that carry the
-engine key, sent by the inspecting middleware (plugin option `engineKey`, header `X-OpenWAF-Key`). Without it, an
-older plugin or any other proxy in front of the engine that forwards a client's own `X-OpenWAF-Mode: off` would let
-the client switch the WAF off (with `stricter_only: false`). Set it up once:
+**Engine key (required for per-app settings that relax protection).** The engine applies relaxing per-app settings
+only on requests that carry the engine key, sent by the inspecting middleware (plugin option `engineKey`, header
+`X-OpenWAF-Key`). Without it, an older plugin or any other proxy in front of the engine that forwards a client's own
+`X-OpenWAF-Mode: off` would let the client switch the WAF off (with `stricter_only: false`). Set it up once:
 
 ```
 docker exec openwaf-backend openwaf labels key        # creates the key (first time) and prints it
@@ -174,7 +176,8 @@ Traefik right after - until then relaxing per-app settings are ignored. A key fi
 overwritten by `openwaf labels key` (fix it, or replace it with `--new`). The key is in Traefik's
 dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
 this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`
-(after v0.1.0); older plugins send no key, so their label settings are ignored. `openwaf sites` reports an
+(after v0.1.0); older plugins send no key, so their relaxing label settings are ignored (tightening ones still
+apply). `openwaf sites` reports an
 inspecting middleware without `engineKey` or with a different one.
 
 | Option | Default | Meaning |

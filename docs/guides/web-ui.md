@@ -124,7 +124,8 @@ services:
 - Use a **cookie-based** login (forward auth). HTTP basic auth (`basicauth`) does not work in front of the UI: the UI
   sends its own `Authorization: Bearer` header to `/api/`, which replaces the browser's basic credentials, so Traefik
   would answer every API call with 401.
-- Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets) so the audit trail records
+- Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets;
+  [in an override file](../reference/environment.md#set-backend-variables), not `.env`) so the audit trail records
   `user@address` instead of the UI container's address.
 - Once the UI joins the Traefik network, its `/api/` proxy can be reached by every container on that network. Then
   only the API token protects it (as it would with `OPENWAF_LISTEN_HOST=0.0.0.0`).

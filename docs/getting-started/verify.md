@@ -13,7 +13,9 @@ All commands run on the server, in the backend container.
 docker exec openwaf-backend openwaf test
 ```
 
-It sends a harmless fake SQL injection through Traefik to one of your sites. It must be blocked:
+It sends a harmless fake SQL injection through Traefik to one of your sites. It must be blocked, so the site must be
+in **block** mode (in monitor mode, put a test site in block mode first:
+`docker exec openwaf-backend openwaf site set test.example.com --mode block`):
 
 ```
 PASS: attack blocked - protection is on (http://traefik with Host shop.example.com (from Traefik, mode block))
@@ -52,6 +54,9 @@ logs:       12 events, 3 blocked in 24 h
 lists:      automatic updates every 24 h, last never
 labels:     no engine key - per-app settings are ignored (`openwaf labels key`)
 ```
+
+(The last line only matters for per-app label settings that **relax** protection; tightening ones apply without
+the key.)
 
 Look for: `engine: reloaded`, `rules: in sync`, and **no** `WARNING` about client addresses.
 

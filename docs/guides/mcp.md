@@ -4,8 +4,8 @@ The backend has an [MCP](https://modelcontextprotocol.io) server. AI assistants 
 or Cursor can read the logs, explain blocked requests and - after you confirm - change the WAF.
 
 - The tools mirror the [CLI](../reference/cli.md): status, sites, logs, explain, exclusions, IP lists, rate limits...
-- Read-only tools are marked `readOnlyHint`. Changing tools are marked `destructiveHint`, so clients ask before
-  calling them.
+- Read-only tools are marked `readOnlyHint`. Changing tools are marked `destructiveHint`, so clients that honour
+  these hints (most do) ask before calling them. Check your client's settings - some can auto-approve tools.
 - Every change is written to the audit trail (`openwaf audit`).
 
 ## Local: over `docker exec` (no port)
@@ -46,8 +46,28 @@ docker exec openwaf-backend openwaf mcp-check
 
 ## Over the network (HTTP)
 
-Only if you enable it (`OPENWAF_MCP_HTTP=on` and a token, see
-[environment variables](../reference/environment.md)). Keep it on an internal network or behind TLS:
+Prefer the `docker exec` / SSH setup above: it opens no port. MCP over HTTP is **off** unless you enable it, and it
+listens on `127.0.0.1` inside the backend container unless you say otherwise, so a client in another container
+needs these settings in a [`docker-compose.override.yml`](../reference/environment.md#set-backend-variables) (not
+`.env`):
+
+```yaml title="deploy/docker-compose.override.yml"
+services:
+  openwaf-backend:
+    environment:
+      - OPENWAF_MCP_HTTP=on
+      - OPENWAF_API_TOKEN_FILE=/data/api-token        # the same token as the REST API; use 32+ random characters
+      - OPENWAF_MCP_HOST=0.0.0.0                      # listen on every network of the backend - see the warning
+      - OPENWAF_MCP_ALLOWED_HOSTS=openwaf-backend:8081  # the Host header your client sends (DNS-rebinding protection)
+```
+
+!!! warning
+    `0.0.0.0` puts MCP on Traefik's network: every container there (on Dokploy: **every app**) can connect, and only
+    the token protects it. Unlike the REST API, MCP does not enforce a minimum token length - use a long random token
+    (`openssl rand -hex 32`). `OPENWAF_MCP_HOST=openwaf-api` instead limits it to the UI network (the client's
+    container must then join that network).
+
+The client then uses:
 
 ```json
 {

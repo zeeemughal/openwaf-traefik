@@ -76,8 +76,8 @@ Behind Cloudflare or another CDN, `X-Real-Ip` is usually the CDN's address. This
 ## Dokploy re-created Traefik
 
 Dokploy re-creates `dokploy-traefik` when you change its settings. The copied plugin is gone and every site answers
-404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). Once the catalog plugin
-is listed, [switch to it](../getting-started/dokploy.md#preferred-catalog-plugin) - Traefik then downloads it itself.
+404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). A newer catalog
+plugin release will avoid this ([why not v0.1.0](../getting-started/dokploy.md#later-catalog-plugin)).
 
 ## A normal request gets 403
 
@@ -89,7 +89,18 @@ If many requests are blocked at once, switch to monitor mode first: `openwaf mod
 ## Large uploads get 413
 
 The plugin refuses bodies over `maxBodyBytes` (10 MB by default) without asking the engine. Raise it in the
-middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit (`MODSEC_REQ_BODY_LIMIT`).
+middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit, `MODSEC_REQ_BODY_LIMIT` (the image's
+default is 13107200 bytes, 12.5 MB): raise it too, in a `docker-compose.override.yml` next to
+`deploy/docker-compose.yml`:
+
+```yaml
+services:
+  openwaf-engine:
+    environment:
+      - MODSEC_REQ_BODY_LIMIT=52428800
+```
+
+Then `docker compose --profile backend up -d` re-creates the engine.
 
 ## `openwaf test` fails
 
@@ -97,7 +108,8 @@ middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit 
   (for example the middleware is only on `websecure` and the test goes to port 80). Use `--host` with a site in
   block mode, and check the entrypoints.
 - **`canary request to ... failed`**: Traefik was not reachable at that address. Set the target:
-  `openwaf test --url http://<traefik container> --host <site>`, or `OPENWAF_TEST_URL` / `OPENWAF_TEST_HOST` in `.env`.
+  `openwaf test --url http://<traefik container> --host <site>`, or set `OPENWAF_TEST_URL` / `OPENWAF_TEST_HOST`
+  ([how](../reference/environment.md#set-backend-variables)).
 - **`no target host`**: set `OPENWAF_TRAEFIK_API` (site discovery), or pass `--host`.
 
 ## Other messages

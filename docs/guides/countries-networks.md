@@ -11,7 +11,8 @@ docker exec openwaf-backend openwaf lists status
 ```
 
 All six sources take about 40 seconds. After that, the backend updates the lists your config uses **once a day** by
-itself (`OPENWAF_LISTS_UPDATE_INTERVAL`). A failed download keeps the list you have.
+itself (`OPENWAF_LISTS_UPDATE_INTERVAL`, at least 3600 s; [how to set it](../reference/environment.md#set-backend-variables)).
+A failed download keeps the list you have.
 
 !!! info "Rules need data"
     A country or network rule without its list is refused with "run `openwaf lists update`". OpenWAF never skips
@@ -66,7 +67,8 @@ anon:
 Before a new list is used, OpenWAF checks it:
 
 - Entries in private or special-purpose address space are dropped.
-- Very wide ranges are dropped (wider than `/8` for IPv4 and `/16` for IPv6, also after merging).
+- Very wide ranges are dropped, also after merging: wider than `/8` (IPv4) or `/16` (IPv6) for Tor, VPN,
+  datacenter, crawler and relay lists, wider than `/6` or `/12` for the country database.
 - An update that changes a list in use too much is refused, and the old list stays: more than half of its entries
   added or removed, more than half of its addresses removed, or more than a `/8` (IPv4) / `/32` (IPv6) of addresses
   added. `openwaf status` and the web UI show the refusal.

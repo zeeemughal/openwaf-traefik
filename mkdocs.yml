@@ -9,6 +9,7 @@ copyright: Apache-2.0 · Not affiliated with Traefik Labs or OWASP
 docs_dir: docs
 exclude_docs: |
   requirements.txt
+  requirements.in
 
 theme:
   name: material

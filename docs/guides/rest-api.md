@@ -4,7 +4,9 @@ The backend has a REST API for your own tools and for the [web UI](web-ui.md). I
 
 ## Enable it
 
-In `deploy/.env` (then `docker compose --profile backend up -d`):
+The simplest way to reach the API is through the web UI container, which proxies `/api/` and is published on
+`127.0.0.1:8090` on the server. So enable it exactly as in [Web UI → Enable it](web-ui.md#enable-it) (token file,
+three lines in `deploy/.env`, `docker compose --profile backend --profile ui up -d --build`). The `.env` lines:
 
 ```sh
 OPENWAF_API=on
@@ -12,16 +14,15 @@ OPENWAF_API_TOKEN_FILE=/data/api-token     # a file in data/backend/, at least 1
 OPENWAF_LISTEN_HOST=openwaf-api            # only the UI network; see below
 ```
 
-Create the token as in [Web UI → Enable it](web-ui.md#enable-it).
 
 | `OPENWAF_LISTEN_HOST` | Who can connect |
 |---|---|
 | `127.0.0.1` (default) | Only processes inside the backend container. |
 | `openwaf-api` | Only containers on the `openwaf-ui` network (the web UI). |
-| `0.0.0.0` | Every container on every network of the backend, including Traefik's. Still needs the token. |
+| `0.0.0.0` | Every container on every network of the backend, including Traefik's - **on Dokploy that is every app** on `dokploy-network`. Only the token protects it. Avoid. |
 
-The port is not published on the host. Call it from a container on the right network, or through the web UI's
-`/api/` proxy.
+The backend's port is not published on the host. The examples below go through the UI container's proxy on
+`127.0.0.1:8090` (run them on the server, or through the SSH tunnel from the web UI guide).
 
 ## Call it
 

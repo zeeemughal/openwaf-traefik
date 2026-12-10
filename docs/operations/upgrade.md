@@ -16,15 +16,18 @@ docker exec openwaf-backend openwaf apply          # regenerate the rules with t
 backend (rule files written by hand)? Compare your files with `engine/rules/*.conf` and keep the
 `sanitiseRequestHeader:X-OpenWAF-Key` line of `openwaf-before.conf` if the plugin sends an engine key.
 
-Then update the plugin in Traefik:
+Then update the plugin in Traefik. Restarting Traefik takes all sites offline for a few seconds, and **if the new
+plugin cannot be loaded, every site answers 404**: then [roll back](#roll-back), or remove `openwaf@file` from the
+entrypoints ([Turn it off quickly](../getting-started/turn-off.md#remove-the-waf-from-traefik)).
 
 === "Dokploy"
 
-    The plugin is a copy inside the container. Copy the new files over it (note the `/.`: copy the folder's
-    content, not the folder into itself) and restart Traefik:
+    The plugin is a copy inside the container. Replace it (removing the old folder first, so files deleted
+    upstream do not stay behind) and restart Traefik:
 
     ```sh
-    docker cp ../plugin/. dokploy-traefik:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
+    docker exec dokploy-traefik rm -rf /plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
+    docker cp ../plugin dokploy-traefik:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
     docker restart dokploy-traefik
     ```
 

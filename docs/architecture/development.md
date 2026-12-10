@@ -55,6 +55,7 @@ from `docs/` and `mkdocs.yml`. Preview it locally:
 python3 -m venv .venv-docs && .venv-docs/bin/pip install --require-hashes -r docs/requirements.txt
 .venv-docs/bin/mkdocs serve          # http://127.0.0.1:8000
 .venv-docs/bin/mkdocs build --strict # what CI runs: fails on broken links and warnings
+python3 -I tools/check-site-links.py site   # CI too: every internal link and anchor of the built site
 ```
 
 Every pull request builds the site; a push to `main` publishes it to GitHub Pages. Tests in

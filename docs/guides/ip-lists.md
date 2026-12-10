@@ -7,7 +7,8 @@ docker exec openwaf-backend openwaf ip block add 203.0.113.0/24
 docker exec openwaf-backend openwaf ip block del 203.0.113.0/24
 ```
 
-Blocked IPs get `403` on every site, also in monitor mode. IPv4, IPv6 and CIDR ranges work.
+Blocked IPs get `403`, also in monitor mode - except on sites switched `off` and on `url_allow` paths, which skip
+the block list too. IPv4, IPv6 and CIDR ranges work. Access rules (below) apply even there.
 
 ## Always allow an IP
 
@@ -59,6 +60,11 @@ and case-insensitively, so `/Admin/` and `/%61dmin/` are covered too. All fields
 ## Let a path skip the WAF
 
 For health checks or webhooks with signed payloads:
+
+!!! warning
+    These paths skip **everything** after the global allow list, access rules and the direct-IP block: the OWASP
+    rules, the IP block list, country and Tor / VPN / datacenter rules, and rate limits. Keep them exact and few.
+
 
 ```yaml
 url_allow:

@@ -11,9 +11,11 @@ experimental:
   localPlugins:
     openwaf:
       moduleName: github.com/zeeemughal/openwaf-traefik/plugin
-  # (b) plugin catalog (preferred once github.com/zeeemughal/traefik-openwaf is listed in the catalog): Traefik
-  #     downloads it when it starts - nothing to copy, survives re-created containers, but needs outbound access
-  #     to the catalog at start. Replace the localPlugins block above with:
+  # (b) plugin catalog (github.com/zeeemughal/traefik-openwaf): Traefik downloads it when it starts - nothing to
+  #     copy, survives re-created containers, but needs outbound access to the catalog at start. NOT YET: v0.1.0
+  #     does not strip client X-OpenWAF-* headers, has no per-app settings / engineKey, and its skipStaticFiles
+  #     skips /wp-login.php/x.css-style paths (never use skipStaticFiles with it). Use it once a newer release is
+  #     out (docs: getting-started/dokploy.md, "Later: catalog plugin"), replacing the localPlugins block with:
   # plugins:
   #   openwaf:
   #     moduleName: github.com/zeeemughal/traefik-openwaf

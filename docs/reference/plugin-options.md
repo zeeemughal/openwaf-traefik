@@ -15,13 +15,13 @@ the dynamic configuration without a restart.
 | `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
 | `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
 | `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
-| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding. |
+| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding (this plugin; the catalog plugin v0.1.0 only checks the last segment's extension - do not use `skipStaticFiles` with it). |
 | `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
 | `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
 | `excludeRules` | – | Per-app rule exclusions, comma separated: `942100,tag:attack-sqli` (only refs in `labels.exclude_rules`). |
 | `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
-| `engineKey` | – | Inspecting instances: the backend's engine key (`openwaf labels key`, 32-128 characters), sent to the engine as `X-OpenWAF-Key`. Per-app settings (this instance's and a settings instance's) apply only with it. Not needed on `settingsOnly` instances. |
+| `engineKey` | – | Inspecting instances: the backend's engine key (`openwaf labels key`, 32-128 characters), sent to the engine as `X-OpenWAF-Key`. Per-app settings that **relax** protection (this instance's and a settings instance's) apply only with it; tightening ones (`mode: block`, a higher paranoia level) apply without it. Not needed on `settingsOnly` instances. |
 
 ## Per-app settings
 

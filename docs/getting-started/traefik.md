@@ -10,6 +10,8 @@ The example uses these folders. Change the paths if yours differ:
 /opt/traefik/           your Traefik docker-compose.yml
 ```
 
+Trying it on a laptop? Use folders in your home directory instead - see [Try it on a laptop](#try-it-on-a-laptop).
+
 ## 1. Get the files
 
 ```sh
@@ -25,14 +27,23 @@ The engine must be on the same Docker network as Traefik. If you do not have a s
 ```sh
 docker network create traefik      # skip if Traefik already has a network for its apps
 ./detect-network.sh traefik        # or: ./detect-network.sh <your network>
-echo 'OPENWAF_TRAEFIK_API=http://traefik:8080' >> .env   # optional, see below
 ```
 
 `detect-network.sh` writes the network name and its subnet to `deploy/.env`. The engine needs the subnet to see the
 real visitor address (from `X-Real-Ip`), not Traefik's.
 
-`OPENWAF_TRAEFIK_API` lets the backend find your sites (read-only) and send a test attack. It needs Traefik's API on
-port 8080 (`--api.insecure=true`; do **not** publish port 8080). `traefik` is the name of your Traefik service.
+??? info "Optional: let the backend find your sites (Traefik API)"
+    With `OPENWAF_TRAEFIK_API` the backend lists your sites (`openwaf sites`) and picks a site for the test attack by
+    itself. It needs Traefik's API on port 8080 inside the network (`--api.insecure=true`, step 5):
+
+    ```sh
+    echo 'OPENWAF_TRAEFIK_API=http://traefik:8080' >> .env   # traefik = the name of your Traefik service
+    ```
+
+    !!! warning
+        The insecure API has no login. **Every container on that network can read it**, including your whole
+        Traefik configuration and the OpenWAF middleware (with `engineKey`, if you set one). Never publish port 8080.
+        Without the API everything still works: give `openwaf test` a target with `--url` and `--host`.
 
 ## 3. Start the engine and the backend
 
@@ -46,7 +57,19 @@ docker compose ps                              # openwaf-engine, openwaf-allow, 
 
 Nothing is published on the host. Traefik reaches the engine as `openwaf-engine:8080`.
 
-## 4. Add OpenWAF to Traefik
+## 4. Start in monitor mode (servers with real visitors)
+
+The WAF blocks by default. On a server with real visitors, switch to **monitor** mode before Traefik uses it:
+attacks are then logged, not blocked, and a false positive cannot lock out a real user.
+
+```sh
+docker exec openwaf-backend openwaf apply              # generate the rules and load them
+docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on a test server
+```
+
+Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
+
+## 5. Add OpenWAF to Traefik
 
 First give Traefik its own copy of the middleware file (you will edit it later, e.g. for `failOpen`; a copy keeps
 `git pull` in the repository clean):
@@ -58,7 +81,7 @@ sudo cp /opt/openwaf-traefik/deploy/dynamic/openwaf.yml /opt/traefik/dynamic/ope
 
 Then add the marked lines to your Traefik service and keep everything else:
 
-```yaml title="/opt/traefik/docker-compose.yml" hl_lines="7 9 10 13 14 18 19 20 21 22 23"
+```yaml title="/opt/traefik/docker-compose.yml" hl_lines="7 9 10 15 16"
 services:
   traefik:
     image: traefik:v3.8.0
@@ -69,10 +92,7 @@ services:
       - --entrypoints.web.address=:80
       - --entrypoints.web.http.middlewares=openwaf@file
       - --experimental.localplugins.openwaf.modulename=github.com/zeeemughal/openwaf-traefik/plugin
-      # optional: Traefik's API on :8080 inside the Docker network (for site discovery and `openwaf test`).
-      # Do not publish port 8080.
-      - --api.insecure=true
-      - --providers.docker.network=traefik
+      # - --api.insecure=true     # optional, see "Traefik API" in step 2
     ports: ["80:80"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -91,6 +111,7 @@ What each part does:
 | `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
 | `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. |
 | `--entrypoints.web.http.middlewares=openwaf@file` | Turns the WAF on for **every** router on `web`. |
+| `networks: [traefik]` | Only if Traefik is not on that network yet. If Traefik is on several networks, you may also need `--providers.docker.network=traefik` so it reaches your apps on the right one. |
 
 !!! tip "HTTPS"
     If you have a `websecure` entrypoint, protect it too:
@@ -98,7 +119,8 @@ What each part does:
     both. Using a `traefik.yml` file instead of flags? Merge in
     [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml).
 
-Re-create Traefik so it picks up the new flags and volumes:
+Re-create Traefik so it picks up the new flags and volumes. This restarts Traefik: a few seconds without traffic,
+and **if the plugin cannot be loaded, every site answers 404** - keep the undo below at hand.
 
 ```sh
 cd /opt/traefik && docker compose up -d
@@ -108,29 +130,48 @@ docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error'   # no pl
 !!! tip "Undo"
     Remove the `--entrypoints.*.http.middlewares=openwaf@file` lines and run `docker compose up -d` again.
 
-## 5. Verify
+## 6. Verify
 
-```sh
-docker exec openwaf-backend openwaf apply      # generate the rules and load them
-docker exec openwaf-backend openwaf test       # a fake attack through Traefik must be blocked
-```
+The test attack must be blocked, so it needs a site in **block** mode.
+
+=== "Block mode (test server)"
+
+    ```sh
+    docker exec openwaf-backend openwaf test --url http://traefik --host shop.example.com
+    ```
+
+=== "Monitor mode (step 4)"
+
+    Put one site you can test with (a staging site, or the `whoami` app below) in block mode, then test it:
+
+    ```sh
+    docker exec openwaf-backend openwaf site set test.example.com --mode block
+    docker exec openwaf-backend openwaf test --url http://traefik --host test.example.com
+    ```
 
 Expected:
 
 ```
-PASS: attack blocked - protection is on (http://traefik with Host shop.example.com (from Traefik, mode block))
+PASS: attack blocked - protection is on (http://traefik with Host test.example.com (from argument))
 ```
 
-Without `OPENWAF_TRAEFIK_API`, tell it where to send the test: `openwaf test --url http://traefik --host <one of your
-sites>`. More checks: [Verify it works](verify.md).
-
-**Next:** on a site with real visitors, start in monitor mode -
-[Monitor first, then block](../guides/monitor-then-block.md).
+`--url` is Traefik as the backend reaches it (the service name). With `OPENWAF_TRAEFIK_API` set, both are optional.
+More checks: [Verify it works](verify.md).
 
 ## Try it on a laptop
 
-Want to see it work before touching a server? Add a test app to the Traefik compose above, then open
-`http://whoami.localhost/` (most systems resolve `*.localhost` to your machine):
+Docker Desktop (Mac, Windows) only shares your home folder with containers by default, so `/opt/...` mounts fail
+with "mounts denied". Use home folders instead:
+
+```sh
+git clone https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
+mkdir -p ~/traefik/dynamic && cp ~/openwaf-traefik/deploy/dynamic/openwaf.yml ~/traefik/dynamic/
+cd ~/openwaf-traefik/deploy
+```
+
+Then follow steps 2-6 with `~/openwaf-traefik` instead of `/opt/openwaf-traefik` and `~/traefik` instead of
+`/opt/traefik` (in the compose file: `${HOME}/openwaf-traefik/plugin:...` and `${HOME}/traefik/dynamic:/dynamic:ro`).
+Skip the `chown` and `sudo` - Docker Desktop does not need them. Add a test app to the Traefik compose file:
 
 ```yaml
   whoami:
@@ -142,9 +183,9 @@ Want to see it work before touching a server? Add a test app to the Traefik comp
     networks: [traefik]
 ```
 
+Most systems resolve `*.localhost` to your machine:
+
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' "http://whoami.localhost/"                      # 200
-curl -s -o /dev/null -w '%{http_code}\n' "http://whoami.localhost/?id=1'%20OR%20'1'='1"  # 403
+curl -s -o /dev/null -w '%{http_code}\n' "http://whoami.localhost/?id=1'%20OR%20'1'='1"  # 403 (block mode)
 ```
-
-On Docker Desktop (Mac, Windows) the `chown` in step 3 is not needed.

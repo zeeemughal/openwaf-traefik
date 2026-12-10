@@ -46,4 +46,4 @@ needs no Docker socket.
 | Plugin (local) | `/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin` in the Traefik container |
 | Static configuration | `experimental.localPlugins.openwaf` and `entryPoints.<name>.http.middlewares: [openwaf@file]` - see [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml) |
 | Dynamic configuration | the middleware `openwaf` - see [Plugin options](plugin-options.md) |
-| Traefik API (optional) | `http://<traefik>:8080` inside the network, for `OPENWAF_TRAEFIK_API` |
+| Traefik API (optional) | `http://<traefik>:8080` inside the network, for `OPENWAF_TRAEFIK_API`. With `api.insecure` it has no login: every container on that network can read Traefik's whole configuration, including `engineKey`. Never publish it. |
