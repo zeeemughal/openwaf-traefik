@@ -83,3 +83,25 @@ def test_custom_rules_continuation_lines_allowed():
 
 def test_missing_file_means_defaults(tmp_path):
     assert config.load(str(tmp_path / "nope.yml")) == config.Config()
+
+
+# review PR #10, findings 7 and 8: `$` matched before a trailing newline and `\d` matched non-ASCII digits, so
+# values that break or silently disable generated ModSecurity directives passed validation. (Rule refs and hosts are
+# stripped / split on whitespace before they are checked, so a trailing newline never reached them.)
+ARABIC_942100 = "\u0669\u0664\u0662\u0661\u0660\u0660"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"rate_limits": [{"name": "abc\n", "limit": 5}]},
+        {"access_rules": [{"name": "abc\n", "ips": ["192.0.2.1"]}]},
+        {"labels": {"exclude_rules": [ARABIC_942100]}},
+        {"exclusions": [{"rules": [ARABIC_942100]}]},
+        {"exclusions": [{"rules": ["942100"], "target": "ARGS:x\n"}]},
+        {"url_allow": [{"path": "/ok\n"}]},
+    ],
+)
+def test_validation_is_ascii_and_anchored_at_the_very_end(data):
+    with pytest.raises(ConfigError):
+        config.parse(data)
