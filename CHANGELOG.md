@@ -6,6 +6,14 @@ once there is a first release.
 
 ## [Unreleased]
 
+### Documentation
+- **Documentation website** (MkDocs + Material for MkDocs, https://zeeemughal.github.io/openwaf-traefik/): quick
+  starts for Dokploy and plain Traefik, task guides, reference, operations (upgrade, backup, troubleshooting,
+  performance), architecture and security model. Built strictly with a link check on every pull request and
+  published to GitHub Pages from `main`. The long README moved into the site; `docs/configuration.md`,
+  `docs/dokploy.md`, `docs/ui.md` and `docs/DESIGN.md` are now under `docs/reference/`, `docs/getting-started/`,
+  `docs/guides/` and `docs/architecture/`.
+
 ### Review of #10 and #11 (security and correctness fixes)
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
   rules on one path were enough, verified in the engine). One counter per rule, in one of three IP-keyed

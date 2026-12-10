@@ -486,7 +486,7 @@ func stripOwnHeaders(h http.Header) {
 // decoding, and no script extension in an earlier segment (/wp-login.php/x.css runs wp-login.php). By design it
 // cannot know the app: a front controller (WordPress, Laravel, a single-page app's catch-all) or a format suffix
 // (/users/1.js in Rails / Spring) routes such a path to app code - skipStaticFiles is for apps that serve these
-// extensions as files only (docs/configuration.md).
+// extensions as files only (docs/reference/plugin-options.md).
 func isStatic(req *http.Request, static map[string]bool) bool {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		return false
