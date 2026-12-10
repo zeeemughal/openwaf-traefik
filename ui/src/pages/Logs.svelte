@@ -10,13 +10,17 @@
   import { router } from '../lib/router.svelte';
 
   const q = router.location.query;
+  const numberParam = (name: string, fallback: number) => {
+    const value = Number(q.get(name) ?? fallback);
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+  };
   let filter = $state({
     site: q.get('site') ?? '',
     ip: q.get('ip') ?? '',
     action: (LOG_ACTIONS.includes(q.get('action') as LogAction) ? q.get('action') : 'attacks') as LogAction,
     rule_id: q.get('rule_id') ?? '',
-    hours: Number(q.get('hours') ?? 24) || 24,
-    limit: Number(q.get('limit') ?? 100) || 100,
+    hours: numberParam('hours', 24), // 0 = no time limit
+    limit: numberParam('limit', 100) || 100,
   });
 
   const logs = new Resource(() => api.logs({ ...filter } satisfies LogFilter));

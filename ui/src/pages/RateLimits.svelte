@@ -8,6 +8,7 @@
     RATE_WINDOWS,
     type MatchType,
     type RateAction,
+    type RateLimit,
     type RateLimitInput,
     type RatePreset,
   } from '../lib/api/types';
@@ -78,11 +79,38 @@
     };
   }
 
-  function edit(rule: RateLimitInput) {
-    form = { ...empty(), ...rule, methods: [...(rule.methods ?? [])], replace: true } as ReturnType<
-      typeof empty
-    >;
-    document.getElementById('rate-form')?.scrollIntoView({ block: 'nearest' });
+  function edit(rule: RateLimit) {
+    // only the rule's own fields: the list's `index` is not part of a rule (the API rejects unknown fields)
+    const {
+      name,
+      limit,
+      window,
+      site,
+      path,
+      match,
+      methods,
+      count_static,
+      action,
+      penalty,
+      status,
+      enabled,
+    } = rule;
+    form = {
+      name,
+      limit,
+      window,
+      site,
+      path,
+      match,
+      methods: [...methods],
+      count_static,
+      action,
+      penalty,
+      status,
+      enabled,
+      replace: true,
+    };
+    document.getElementById('rate-form')?.scrollIntoView?.({ block: 'nearest' });
   }
 </script>
 

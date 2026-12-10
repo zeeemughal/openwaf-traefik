@@ -5,6 +5,7 @@ import App from '../src/App.svelte';
 import { session } from '../src/lib/session.svelte';
 import IpLists from '../src/pages/IpLists.svelte';
 import Login from '../src/pages/Login.svelte';
+import RateLimits from '../src/pages/RateLimits.svelte';
 import { fakeBackend, Reply } from './helpers';
 
 const CONFIG = { ip_allow: ['198.51.100.7'], ip_block: ['203.0.113.0/24'], exclusions: [] };
@@ -83,5 +84,36 @@ describe('App', () => {
     expect(await screen.findByLabelText('API token')).toBeTruthy();
     expect(screen.getByText(/session ended/)).toBeTruthy();
     expect(sessionStorage.getItem('openwaf.token')).toBeNull();
+  });
+});
+
+describe('Rate limits', () => {
+  it('editing a rule sends only rule fields (no list index) with replace', async () => {
+    const rule = {
+      index: 0,
+      name: 'API',
+      enabled: true,
+      site: '',
+      path: '/api/',
+      match: 'prefix',
+      methods: [],
+      count_static: true,
+      limit: 300,
+      window: 60,
+      action: 'block',
+      penalty: 0,
+      status: 429,
+    };
+    const { calls } = fakeBackend({
+      'GET /api/rate-limits': { rules: [rule] },
+      'POST /api/rate-limits': { ok: true, dry_run: true, diff: '', change: {} },
+    });
+    render(RateLimits);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview change' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    const body = calls.find((c) => c.method === 'POST')?.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty('index');
+    expect(body).toMatchObject({ name: 'API', limit: 300, replace: true });
   });
 });

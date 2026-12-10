@@ -268,7 +268,9 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         return svc.labels_set(body.allowed, body.stricter_only, body.exclude_rules)
 
     @app.post("/api/lists/update")
-    def lists_update(body: ListsBody | None = None, svc: Service = Depends(service)) -> Any:
+    def lists_update(body: ListsBody | None = None, svc: Service = Depends(change)) -> Any:
+        if svc.dry_run:  # downloads cannot be previewed: refuse rather than update for real
+            raise OpError("lists update has no dry run", status=400)
         body = body or ListsBody()
         return svc.lists_update(list(body.names) if body.names else None, body.force)
 

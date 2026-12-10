@@ -26,7 +26,7 @@
       paranoia: current?.paranoia ?? 0,
       inbound_threshold: current?.inbound_threshold ?? 0,
     };
-    document.getElementById('site-form')?.scrollIntoView({ block: 'nearest' });
+    document.getElementById('site-form')?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function save(event: SubmitEvent) {

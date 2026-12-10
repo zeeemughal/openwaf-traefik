@@ -83,8 +83,10 @@ test('every page opens without errors', async ({ page }) => {
   await signIn(page);
   for (const [link] of PAGES) {
     await nav(page, link);
+    await page.waitForLoadState('networkidle'); // the page's API calls have answered
     await expect(page.getByText('Loading…')).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.locator('.card').first()).toBeVisible();
   }
   // sites discovered from Traefik, with the per-app label settings the entrypoint WAF ignores and why
   await nav(page, 'Sites');
@@ -106,6 +108,23 @@ test('block and unblock a CIDR (preview first, confirm in the page)', async ({ p
   await nav(page, 'Audit log');
   await expect(page.getByRole('cell', { name: 'ip block del' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'ip block add' })).toBeVisible();
+});
+
+test('rate limits: a preset is added, edited (replace) and removed', async ({ page }) => {
+  await signIn(page);
+  await nav(page, 'Rate limits');
+  await page.getByRole('button', { name: 'API budget…' }).click();
+  await confirmChange(page, 'Apply change', 'name: API');
+  const row = page.getByRole('row').filter({ hasText: 'API' });
+  await expect(row).toContainText('300 / 1 min');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabel('Requests per window').fill('120');
+  await page.getByRole('button', { name: 'Preview change' }).click();
+  await confirmChange(page, 'Apply change', 'limit: 120');
+  await expect(row).toContainText('120 / 1 min');
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await confirmChange(page, 'Remove');
+  await expect(page.getByText('No rate limits.')).toBeVisible();
 });
 
 test('apply openwaf.yml from Settings', async ({ page }) => {

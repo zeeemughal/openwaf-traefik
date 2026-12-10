@@ -36,7 +36,7 @@
     {#if session.reason}<Notice tone="warn">{session.reason}</Notice>{/if}
     <label>
       API token
-      <input type="password" autocomplete="current-password" bind:value={token} required />
+      <input type="password" autocomplete="off" bind:value={token} required />
     </label>
     {#if error}<ErrorNote message={error} />{/if}
     <button class="primary" type="submit" disabled={busy || !token.trim()}>

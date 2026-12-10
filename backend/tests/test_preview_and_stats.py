@@ -100,6 +100,8 @@ def test_api_dry_run(client, basic_config):
     assert client.post("/api/ip/block?dry_run=maybe", headers=H, json={"ip": "203.0.113.1"}).status_code == 422
     assert client.post("/api/apply?dry_run=true", headers=H).json()["dry_run"]
     assert client.post("/api/ip/block?dry_run=true", json={"ip": "203.0.113.1"}).status_code == 401
+    r = client.post("/api/lists/update?dry_run=true", headers=H)  # no preview for downloads: refused, not run
+    assert r.status_code == 400 and "no dry run" in r.json()["error"]
     assert snapshot(basic_config) == before
 
 

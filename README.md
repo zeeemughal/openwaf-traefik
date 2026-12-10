@@ -221,8 +221,8 @@ Only with `OPENWAF_API=on`. `Authorization: Bearer <token>` on every call except
 `PUT|DELETE /api/sites/{host}`, `PUT /api/mode`, `POST /api/ip/{allow|block}`, `DELETE /api/ip/{allow|block}/{ip}`,
 `POST /api/exclusions`, `DELETE /api/exclusions/{n}`, `PUT /api/custom-rules`, `GET|POST /api/rate-limits`,
 `POST /api/rate-limits/presets/{login|api}`, `DELETE /api/rate-limits/{name}`, `PUT /api/labels`.
-Every change (and `POST /api/apply`) takes `?dry_run=true`: validated and generated, nothing saved, applied or
-audited - the answer has the `diff` of `openwaf.yml` (apply: the rule files that would change). `GET /api/stats?hours=24`
+Every change of `openwaf.yml` (and `POST /api/apply`) takes `?dry_run=true`: validated and generated, nothing saved,
+applied or audited (`POST /api/lists/update?dry_run=true` is refused with 400) - the answer has the `diff` of `openwaf.yml` (apply: the rule files that would change). `GET /api/stats?hours=24`
 returns event counts over time per label and the top rules, IPs, countries, sites and categories of the attacks.
 
 ### Development

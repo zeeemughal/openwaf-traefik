@@ -84,7 +84,7 @@ To rotate the token, write a new one to `data/backend/api-token` and restart the
 ## Remote access
 
 Prefer the SSH tunnel above. Do not publish the UI port on a public address. If you need it on a domain, put it
-behind Traefik with HTTPS, an IP allowlist **and** an extra login, e.g. labels on `openwaf-ui` in a
+behind Traefik with HTTPS, an IP allowlist **and** a login in front of it, e.g. labels on `openwaf-ui` in a
 `docker-compose.override.yml`:
 
 ```yaml
@@ -97,11 +97,19 @@ services:
       - traefik.http.routers.openwaf-ui.rule=Host(`waf.example.com`)
       - traefik.http.routers.openwaf-ui.entrypoints=websecure
       - traefik.http.routers.openwaf-ui.tls=true
-      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-ips,openwaf-ui-auth
+      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-ips,openwaf-ui-sso
       - traefik.http.middlewares.openwaf-ui-ips.ipallowlist.sourcerange=192.0.2.0/24,198.51.100.7
-      - traefik.http.middlewares.openwaf-ui-auth.basicauth.users=admin:$$2y$$05$$...   # htpasswd -nB admin
+      # a cookie-based login in front (Authelia, oauth2-proxy, ...); see their docs for the address
+      - traefik.http.middlewares.openwaf-ui-sso.forwardauth.address=http://authelia:9091/api/authz/forward-auth
       - traefik.http.services.openwaf-ui.loadbalancer.server.port=8080
 ```
+
+Use a **cookie-based** login (forward auth). HTTP basic auth (`basicauth`) does not work in front of the UI: the UI
+sends its own `Authorization: Bearer` header to `/api/`, which replaces the browser's basic credentials, so Traefik
+would answer every API call with 401.
+
+Once the UI joins the Traefik network, its `/api/` proxy can also be reached by every container on that network -
+then only the API token protects it (as it would with `OPENWAF_LISTEN_HOST=0.0.0.0`).
 
 Note that the UI then sits behind OpenWAF itself: custom rules, exclusions and YAML you send look like attacks to
 the CRS. Give the UI host its own site settings (`openwaf site set waf.example.com --mode monitor`, or an exclusion

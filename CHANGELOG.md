@@ -14,7 +14,7 @@ once there is a first release.
   validate / test / apply, effective config), audit log. Every change is previewed (dry run + diff) and confirmed
   in the page. nginx (unprivileged, read-only) serves it and proxies `/api/` on an internal network; strict CSP and
   security headers. Unit tests (vitest), browser e2e (Playwright, `make e2e-ui`), CI jobs, image build (no push).
-- REST API: `?dry_run=true` on every change and on `POST /api/apply` (validate + generate, return the `openwaf.yml`
+- REST API: `?dry_run=true` on every change of `openwaf.yml` and on `POST /api/apply` (refused on `lists/update`) (validate + generate, return the `openwaf.yml`
   diff / the rule files that would change; nothing saved, applied or audited), `GET /api/stats?hours=N` (event counts
   over time, top rules / IPs / countries / sites / categories).
 - `deploy/docker-compose.yml`: the `openwaf-ui` service and network; `OPENWAF_API`, `OPENWAF_LISTEN_HOST`,
