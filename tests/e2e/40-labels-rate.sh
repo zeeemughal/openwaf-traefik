@@ -151,6 +151,21 @@ check "penalty: banned:$codes, Retry-After = the ban left ($retry)" \
   test "$codes" = " 200 200 429" -a "${retry:-0}" -ge 25 -a "${retry:-99}" -le 30
 sleep 11
 expect "penalty: still banned after the window"          429 $A "$U/rl-ban/x"
+check "rate add for a burst (3 per 10 s, 30 s ban)" \
+  ow rate add --name e2e-burst --limit 3 --window 10 --penalty 30 --site $A --path /rl-burst/
+# 20 parallel requests (a brute-forcer does not wait). Requests that run at the same time read the same stored
+# counter, so a burst can pass before it is counted (ModSecurity's persistent collections; documented) - but it is
+# counted: the next request is refused and the episode is logged, although the counter skipped values
+expect "burst: a first request (the counter exists)"     200 $A "$U/rl-burst/x"
+seq 1 20 | xargs -P 20 -I{} curl -s -o /dev/null -H "Host: $A" "$U/rl-burst/x?n={}"
+expect "burst: the next request is refused"              429 $A "$U/rl-burst/x"
+burst_logged() {
+  ow collect >/dev/null
+  test "$(ow --json logs --site $A --action blocked --hours 1 --limit 500 |
+    jq '[.[] | select(.category == "Rate limit" and (.uri | startswith("/rl-burst/")))] | length')" -ge 1
+}
+check "burst: logged" burst_logged
+check "rate del e2e-burst" ow rate del e2e-burst
 check "rate del e2e-ban" ow rate del e2e-ban
 check "rate preset login" ow rate preset login --site $A
 check "rate list shows 3 rules" test "$(ow --json rate list | jq length)" = 3

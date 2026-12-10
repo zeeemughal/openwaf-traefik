@@ -57,6 +57,7 @@ ACCESS_ORDER = {"block": 0, "only": 1}
 STATIC_RX = r"\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|eot|otf|mp4|webm|mp3)$"
 SCRIPT_SEGMENT_RX = r"\.(?:php[0-9]?|phtml|phar|pl|py|cgi|fcgi|asp|aspx|jsp|shtml)/"
 NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;"
+RATE_SENTINEL = 9000000  # counter value of an episode already logged (> every limit + concurrency; 7 digits)
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
 # per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
@@ -461,9 +462,11 @@ def rate_rules(build: _Build) -> list[str]:
     optionally banned for `penalty` seconds. One log event per IP / rule / episode: repeats are nolog and switch the
     audit log off. `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules).
 
-    One variable per rule and IP: the counter, created with the window as its expiry. It counts up to limit + 2 and
-    stops: limit + 1 = the first request over the limit (logged; with a penalty its expiry is moved to `penalty`
-    seconds from now - the ban), limit + 2 = a repeat. Rules are spread over the IP-keyed collections (at most
+    One variable per rule and IP: the counter, created with the window as its expiry. It counts up to limit + 1;
+    the first request that finds it over the limit is answered and logged and sets it to RATE_SENTINEL (with a
+    penalty its expiry also moves to `penalty` seconds from now - the ban); requests that find the sentinel are
+    repeats (not logged). "Over the limit", not "exactly limit + 1": ModSecurity merges concurrent increments, so
+    parallel requests can skip a value. Rules are spread over the IP-keyed collections (at most
     RATE_RULES_PER_COLLECTION per record); a collection is only opened when one of its rules applies."""
     rules = [rule for rule in build.cfg.rate_limits if rule.enabled]
     if not rules:
@@ -515,7 +518,7 @@ def rate_rules(build: _Build) -> list[str]:
         base = BLOCKS["rate_limits"].id(n)
         collection = collections[(n - 1) // ruleids.RATE_RULES_PER_COLLECTION]
         var, VAR, flag = f"{collection}.{key}", f"{collection.upper()}:{key.upper()}", f"TX:{key.upper()}"
-        over, repeat = int(rule.limit) + 1, int(rule.limit) + 2
+        limit = int(rule.limit)
         block = rule.action == "block"
         act = f"deny,status:{int(rule.status)}" if block else "pass"
         # Retry-After = the seconds left (the counter's expiry minus now), set right before the answer
@@ -527,19 +530,22 @@ def rate_rules(build: _Build) -> list[str]:
         )
         ban = f",expirevar:{var}={rule.penalty}" if block and rule.penalty else ""
         out.append(f'SecRule {flag} "@eq 1" "id:{base + 1},phase:1,t:none,pass,nolog,chain"')
-        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=0,expirevar:{var}={rule.window}"')
+        # +0, not =0: an absolute value from a request that started before a ban would overwrite the ban when the
+        # parallel requests are stored (ModSecurity merges relative updates, absolute ones win)
+        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=+0,expirevar:{var}={rule.window}"')
         out.append(f'SecRule {flag} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
-        out.append(f'    SecRule {VAR} "@lt {repeat}" "t:none,setvar:{var}=+1"')
+        out.append(f'    SecRule {VAR} "@le {limit}" "t:none,setvar:{var}=+1"')
         out.append(
             f'SecRule {flag} "@eq 1" "id:{base + 3},phase:1,t:none,{act},log,auditlog,'
             f"msg:'Rate limit exceeded [{_label(rule.name)}]: more than {int(rule.limit)} requests in {rule.window} s',"
             f"logdata:'more than {int(rule.limit)} requests in the current window',"
             "tag:'openwaf',tag:'openwaf/ratelimit',severity:2,chain\""
         )
-        out.append(f'    SecRule {VAR} "@eq {over}" "t:none{ban}{retry}"')
+        out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
+        out.append(f'    SecRule {VAR} "@lt {RATE_SENTINEL}" "t:none,setvar:{var}={RATE_SENTINEL}{ban}{retry}"')
         if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
             out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule {VAR} "@ge {repeat}" "t:none,ctl:auditEngine=Off{retry}"')
+            out.append(f'    SecRule {VAR} "@ge {RATE_SENTINEL}" "t:none,ctl:auditEngine=Off{retry}"')
     out.append("SecMarker OPENWAF_RATE_END")
     return out
 

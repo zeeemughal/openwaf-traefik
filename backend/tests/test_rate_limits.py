@@ -104,19 +104,23 @@ def test_block_rule_with_penalty():
     ]
     assert text.index(f"id:{base},") < text.index("initcol:ip") < text.index(f"id:{base + 1},")
     start = rule_lines(text, base + 1)
-    assert f"&{VAR}" in start[1] and f"setvar:{var}=0,expirevar:{var}=60" in start[1]
+    assert f"&{VAR}" in start[1] and f"setvar:{var}=+0,expirevar:{var}=60" in start[1]  # relative: see generator
     count = rule_lines(text, base + 2)
-    assert f'{VAR} "@lt 5"' in count[1] and f"setvar:{var}=+1" in count[1]  # stops at limit + 2 (bounded record)
+    assert f'{VAR} "@le 3"' in count[1] and f"setvar:{var}=+1" in count[1]  # stops at limit + 1 (bounded record)
     first = rule_lines(text, base + 3)
     assert "deny,status:429,log,auditlog" in first[0] and "openwaf/ratelimit" in first[0]
-    assert "more than 3 requests in 60 s" in first[0] and "setvar" not in first[0]
-    assert f'{VAR} "@eq 4"' in first[1] and f"expirevar:{var}=120," in first[1]  # the ban: expiry = penalty
+    assert "more than 3 requests in 60 s" in first[0] and "setvar" not in first[0] + first[1]
+    # over the limit, not exactly limit + 1: concurrent increments are merged and can skip a value
+    sentinel = generator.RATE_SENTINEL
+    assert f'{VAR} "@gt 3"' in first[1] and f'{VAR} "@lt {sentinel}"' in first[2]
+    assert f"setvar:{var}={sentinel},expirevar:{var}=120," in first[2]  # logged once; the ban: expiry = penalty
     retry = f"setvar:tx.openwaf_retry=%{{ip.__expire_{key}}},setvar:tx.openwaf_retry=-%{{TIME_EPOCH}},"
-    assert retry + "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[1]  # Retry-After = the time left
-    assert first[1].index("expirevar") < first[1].index("__expire_")  # the new expiry first
+    assert retry + "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[2]  # Retry-After = the time left
+    assert first[2].index("expirevar") < first[2].index("__expire_")  # the new expiry first
     repeat = rule_lines(text, base + 4)
     assert "deny,status:429,nolog,noauditlog" in repeat[0]  # one log event per episode
-    assert f'{VAR} "@ge 5"' in repeat[1] and "ctl:auditEngine=Off" in repeat[1] and retry in repeat[1]
+    assert f'{VAR} "@ge {sentinel}"' in repeat[1] and "ctl:auditEngine=Off" in repeat[1] and retry in repeat[1]
+    assert sentinel > 1000000 + 1000 and len(str(sentinel)) == 7  # above every limit; record size as measured
     assert f"id:{base + 5}," not in text and "_ban" not in text and "_l=" not in text  # one variable per rule
 
 
@@ -124,7 +128,7 @@ def test_block_rule_without_penalty_retries_after_the_window():
     text = before(dict(LOGIN, penalty=0))
     base = ruleids.BLOCKS["rate_limits"].id(1)
     first = rule_lines(text, base + 3)
-    assert "expirevar" not in first[1] and "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[1]
+    assert "expirevar" not in first[2] and "setenv:OPENWAF_RETRY=%{tx.openwaf_retry}" in first[2]
 
 
 def test_count_rule_only_logs():
