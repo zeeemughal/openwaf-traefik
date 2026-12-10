@@ -30,7 +30,7 @@ from .choices import (
     RATE_WINDOWS,
     SITE_MODES,
 )
-from .ruleids import LIMITS, RATE_RULES_PER_COLLECTION, rate_collection
+from .ruleids import LIMITS, RATE_COLLECTIONS, RATE_RULES_PER_COLLECTION
 from .util import norm_host, norm_ip
 
 # Validation patterns: ASCII only and anchored with \A ... \Z (`$` would also match before a trailing newline, which
@@ -66,7 +66,10 @@ CUSTOM_DIRECTIVES = {
     "SecRuleUpdateActionById",
 }
 CUSTOM_FORBIDDEN_RE = re.compile(
-    r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b", re.I
+    r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b"
+    # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys
+    r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid)\s*:",
+    re.I,
 )
 
 
@@ -424,6 +427,9 @@ class RateLimit(Strict):
     # and a banned IP causes no writes - a longer ban would silently end after an hour
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
     status: int = Field(429, ge=400, le=599)
+    # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
+    # validated (the least-full one) and kept from then on - set by OpenWAF, not by hand
+    collection: Literal["", "resource", "session", "user"] = ""
 
     @field_validator("name")
     @classmethod
@@ -469,7 +475,7 @@ class RateLimit(Strict):
 RATE_DEFAULTS: dict[str, Any] = {
     name: info.get_default(call_default_factory=True)
     for name, info in RateLimit.model_fields.items()
-    if not info.is_required()
+    if not info.is_required() and name != "collection"  # assigned by OpenWAF, not an option of the interfaces
 }
 
 
@@ -542,16 +548,7 @@ class Config(Strict):
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"rate_limits: names must be unique (case-insensitive): {', '.join(duplicates)}")
-        groups: dict[str, list[str]] = {}
-        for rule in self.rate_limits:
-            if rule.enabled:
-                groups.setdefault(rate_collection(rule.name), []).append(rule.name)
-        for names_in_group in groups.values():
-            if len(names_in_group) > RATE_RULES_PER_COLLECTION:
-                raise ValueError(
-                    f"rate_limits: {', '.join(names_in_group)} share one counter record of the engine (at most "
-                    f"{RATE_RULES_PER_COLLECTION} enabled rules each, chosen by the name) - rename or disable one"
-                )
+        _assign_rate_collections(self.rate_limits)
         hosts: set[str] = set()
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:
@@ -561,6 +558,28 @@ class Config(Strict):
         if self.countries.mode != "off" and not self.countries.list:
             raise ValueError("countries: mode is block/allow but the country list is empty")
         return self
+
+
+def _assign_rate_collections(rules: list[RateLimit]) -> None:
+    """Give every rate limit without a collection the least-full one (ties: RATE_COLLECTIONS order), in list order -
+    deterministic, so a config written by an older version migrates the same way every time. A collection holds at
+    most RATE_RULES_PER_COLLECTION rules (disabled ones too: enabling one must never fail), so LIMITS["rate_limits"]
+    rules always fit. Hand-written collections are kept; one that is over-full is an error."""
+    count = dict.fromkeys(RATE_COLLECTIONS, 0)
+    for rule in rules:
+        if rule.collection:
+            count[rule.collection] += 1
+    full = [name for name, n in count.items() if n > RATE_RULES_PER_COLLECTION]
+    if full:
+        raise ValueError(
+            f"rate_limits: more than {RATE_RULES_PER_COLLECTION} rules have collection {', '.join(full)} - remove "
+            "`collection:` from some of them (OpenWAF assigns a free one)"
+        )
+    for rule in rules:
+        if not rule.collection:
+            least = min(count, key=lambda name: count[name])  # min() keeps the first of equals
+            rule.__dict__["collection"] = least
+            count[least] += 1
 
 
 class ConfigError(Exception):

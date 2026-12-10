@@ -106,6 +106,8 @@ export interface RateLimit {
   action: RateAction;
   penalty: number;
   status: number;
+  /** The engine collection of the rule's counters (assigned by OpenWAF). */
+  collection?: string;
 }
 
 export interface LabelsPolicy {

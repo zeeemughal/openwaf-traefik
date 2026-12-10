@@ -59,10 +59,11 @@ STATIC_EXTENSIONS = ("css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "we
                      "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3", "ogg", "wav")  # fmt: skip
 SCRIPT_EXTENSIONS = ("php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar", "pl", "py", "cgi", "fcgi",
                      "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm",
-                     "shtml")  # fmt: skip
+                     "shtml", "dll", "exe", "cfc", "cfml", "asa", "cer", "rb")  # fmt: skip
 STATIC_RX = r"\.(?:" + "|".join(STATIC_EXTENSIONS) + ")$"
 SCRIPT_SEGMENT_RX = r"\.(?:" + "|".join(SCRIPT_EXTENSIONS) + r")\.*/"  # trailing dots: Windows drops them
-NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;|%"  # %: still encoded after decoding (encoded twice)
+# %: still encoded after decoding (encoded twice); whitespace, ':', control characters (Windows / IIS drop or read them)
+NOT_STATIC_RX = SCRIPT_SEGMENT_RX + r"|;|%|[\x00-\x20\x7f:]"
 RATE_SENTINEL = 9000000  # counter value of an episode already logged (> every limit + concurrency; 7 digits)
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
@@ -482,7 +483,7 @@ def rate_rules(build: _Build) -> list[str]:
     keys = [rate_key(rule) for rule in rules]
     if len(set(keys)) != len(keys):  # 24-bit name hashes: practically never, but never silently share a counter
         raise GenerateError("two rate limit names have the same counter key - rename one of them")
-    collection_of = [ruleids.rate_collection(rule.name) for rule in rules]
+    collection_of = [rule.collection or "resource" for rule in rules]  # always set by config validation
     out = ["SecMarker OPENWAF_RATE_BEGIN"]
     static_reset, static_flag = ruleids.RATE_SHARED
     if any(not rule.count_static for rule in rules):
