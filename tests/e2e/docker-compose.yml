@@ -78,6 +78,18 @@ services:
       - traefik.http.routers.labels-excl.rule=Host(`excl.localhost`)
       - traefik.http.routers.labels-excl.entrypoints=bare
       - traefik.http.routers.labels-excl.middlewares=waf-excl,waf@file
+      # paranoia only (stricter: applies with the default locks)
+      - traefik.http.middlewares.waf-pl.plugin.openwaf.settingsOnly=true
+      - traefik.http.middlewares.waf-pl.plugin.openwaf.paranoia=2
+      - traefik.http.routers.labels-pl.rule=Host(`pl.localhost`)
+      - traefik.http.routers.labels-pl.entrypoints=bare
+      - traefik.http.routers.labels-pl.middlewares=waf-pl,waf@file
+      # skipStaticFiles from a settings instance relaxes protection: only with the engine's consent
+      - traefik.http.middlewares.waf-static.plugin.openwaf.settingsOnly=true
+      - traefik.http.middlewares.waf-static.plugin.openwaf.skipStaticFiles=true
+      - traefik.http.routers.labels-static.rule=Host(`static.localhost`)
+      - traefik.http.routers.labels-static.entrypoints=bare
+      - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
   # OpenWAF backend (built from backend/): shares the rules dir, the reload status and the audit log with the engine.
   # No docker.sock. The REST API is enabled here for the tests (it is off by default); the port is not published.
   backend:

@@ -47,7 +47,7 @@ Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests.
 make setup && make test    # backend + plugin unit tests
 tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
 KEEP=1 tests/e2e/test.sh   # keep it running: http://app.localhost:8000/
-SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend)
+SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend, 40 labels + rate limits)
 ```
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security reports: [SECURITY.md](SECURITY.md) ·
 changes: [CHANGELOG.md](CHANGELOG.md) · design: [docs/DESIGN.md](docs/DESIGN.md).
