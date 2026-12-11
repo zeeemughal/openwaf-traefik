@@ -19,8 +19,9 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> OpenWAF engine (offi
 - **Plugin** (`plugin/`, Go, standard library only): sends each request – method, URL, headers, body – to the
   engine and passes it on only if the engine allows it. Every request is inspected; WebSocket handshakes too (no
   header can skip inspection). Hop-by-hop headers are not forwarded, request bodies have a size limit, and you choose
-  what happens if the engine is unreachable (`failOpen`). Optional: skip plain static files (`skipStaticFiles`,
-  off by default). **Per-app settings** next to your routing labels (mode, paranoia, rule exclusions), within the
+  what happens if the engine is unreachable (`failOpen`). Every engine request carries the **engine key**, read
+  from a file (`engineKeyFile`), so the engine takes requests only from the plugin. Optional: skip plain static files
+  (`skipStaticFiles`, off by default). **Per-app settings** next to your routing labels (mode, paranoia, rule exclusions), within the
   limits the admin sets in `openwaf.yml` - see below.
 - **Engine** (`engine/`): configuration for the official `owasp/modsecurity-crs:apache` image (ModSecurity 2.9 +
   OWASP CRS 4), pinned to tested versions. OpenWAF rules are loaded as a CRS plugin; a small watcher tests and
@@ -49,7 +50,8 @@ Requirements: Docker with Compose, curl, jq; Python 3.12 for the backend tests; 
 make setup && make test    # backend + plugin unit tests
 tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
 KEEP=1 tests/e2e/test.sh   # keep it running: http://app.localhost:8000/
-SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend, 40 labels + rate limits)
+SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend, 40 labels + rate limits,
+                                     # 50 engine authentication)
 ```
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security reports: [SECURITY.md](SECURITY.md) ·
 changes: [CHANGELOG.md](CHANGELOG.md) · design: [docs/DESIGN.md](docs/DESIGN.md).
@@ -68,6 +70,7 @@ The backend container shares three things with the engine – and needs nothing 
 | `/status` | `/var/openwaf/status` | `reload.json` from the watcher (read-only) |
 | `/var/log/modsec` | `/var/log/modsec` | ModSecurity JSON audit log |
 | `/data` | – | `openwaf.yml`, `events.db`, downloaded lists, `audit-trail.jsonl` |
+| `/engine-key` | – | the engine key file; on the host a subdirectory of Traefik's dynamic configuration directory (`OPENWAF_KEY_DIR`), which Traefik reads (`engineKeyFile`) |
 
 It runs as uid/gid 999 (the engine's Apache user). `openwaf serve` (the default command) collects logs and updates the
 lists the config uses once a day (`OPENWAF_LISTS_UPDATE_INTERVAL`). Optional:
@@ -116,6 +119,7 @@ openwaf validate [FILE|-]            # check openwaf.yml (or another file) and t
 openwaf apply                        # generate the rules and load them into the engine
 openwaf config                       # the effective config with all defaults
 openwaf sites                        # configured sites + hosts discovered from Traefik and their mode
+openwaf key [--rotate]               # the engine key file Traefik reads (engineKeyFile); never printed
 openwaf site set <host> [--mode monitor|block|off|inherit] [--paranoia 0-4] [--threshold N]
 openwaf site remove <host>           # the host follows the global settings again
 openwaf mode set monitor|block       # global mode
@@ -131,7 +135,7 @@ openwaf rate add --name N --limit L [--window 10|30|60|120|300|600] [--site H] [
 openwaf rate preset login|api [--site H] # login brute force (with a ban) / API budget
 openwaf rate del <name|n>
 openwaf labels show                  # what per-app settings from Traefik / Docker labels may do
-openwaf labels key [--new]           # the engine key for the plugin's engineKey (per-app settings need it)
+openwaf labels key [--new]           # the same as `openwaf key [--rotate]` (old name)
 openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
 openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
@@ -161,15 +165,38 @@ traefik.http.middlewares.waf-myapp.plugin.openwaf.paranoia=2
 traefik.http.middlewares.waf-myapp.plugin.openwaf.excludeRules=942100,tag:attack-sqli
 traefik.http.routers.myapp.middlewares=waf-myapp,openwaf@file
 ```
-Per-app settings need the **engine key** on the inspecting middleware (`openwaf@file`): the engine applies them only
-on requests that carry it, so it never takes `X-OpenWAF-*` headers from anybody else. Print it with
-`docker exec openwaf-backend openwaf labels key` and add `engineKey: <key>` to the middleware in Traefik's dynamic
-configuration (it needs this repository's plugin from this change on, or the first catalog release with `engineKey`
-after v0.1.0). The engine rules decide what an app may change (`labels:` in `openwaf.yml`; by default only stricter:
+The inspecting middleware (`openwaf@file`) sends the engine key with every request (see
+[Engine key](#engine-key)), so the engine never takes `X-OpenWAF-*` headers from anybody else. The engine rules decide what an app may change (`labels:` in `openwaf.yml`; by default only stricter:
 `mode=block`, a higher paranoia level). Headers like `X-OpenWAF-Mode` sent by clients are removed. A request is inspected once:
 with the OpenWAF middleware **on the entrypoint**, Traefik runs it before the router's middlewares, so an app's own
 instance is skipped (logged; `openwaf sites` shows it) - tune those apps in `openwaf.yml` (`sites:`). Details:
 [docs/configuration.md](docs/configuration.md#plugin-options-traefik-middleware).
+
+### Engine key
+Every container on Traefik's network can reach the engine, and the engine trusts the visitor address in `X-Real-Ip`
+(rate limits, bans, IP lists, logs) and the per-app settings in `X-OpenWAF-*` headers. So the plugin sends a secret
+**engine key** with every engine request, and the engine **refuses every request without it** (status 511) before
+anything is counted, banned or logged - another app on the network cannot ban your visitors or forge log entries.
+
+- The backend creates the key on the first `openwaf apply` (or `openwaf key`) in `/engine-key/engine-key`: mount a
+  **subdirectory of Traefik's dynamic configuration directory** there (`OPENWAF_KEY_DIR` in `deploy/.env`, e.g.
+  `/etc/dokploy/traefik/dynamic/openwaf` on Dokploy) - only that subdirectory, never the whole directory, and as a
+  directory (a single-file bind mount goes stale when the key is replaced). The rules hold only the key's SHA-1.
+- The middleware reads it: `engineKeyFile: <the same file, as Traefik sees it>`. The key is never in Traefik's
+  configuration, so Traefik's API (`/api/rawdata`, `/api/http/middlewares`, the dashboard) never shows it. The
+  inline option `engineKey` was removed (the plugin refuses it); `openwaf status` warns if the key shows up in the API.
+  `engineKeyFile` is accepted only on file-provider middlewares (`@file`): an app's Docker labels could otherwise send
+  the key to a server of their own.
+- A missing or wrong key is "engine unavailable": `errorStatus` (or the request passes uninspected with `failOpen`),
+  logged by the plugin as an authentication failure - never a 403 for every visitor.
+- `openwaf key --rotate`: the engine accepts the new and the previous key, the new file replaces the old one (the
+  plugin re-reads it within seconds), the previous key is dropped after `OPENWAF_KEY_ROTATION_GRACE` (300 s) - no
+  request fails.
+- Engine without the backend: `deploy/engine-key.sh <key dir> <rules dir>` creates the key and writes its digest into
+  `openwaf-before.conf`. Until then the engine refuses every request.
+
+Needs this repository's plugin (or the catalog plugin v0.2.0): older plugins send no key, so every request is refused.
+Details and the limits of this protection: [docs/configuration.md](docs/configuration.md#engine-key).
 
 ### Rate limits
 AWS WAF style, per client IP and rule, fixed window: over the limit the IP gets 429 with `Retry-After` until the

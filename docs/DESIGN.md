@@ -161,24 +161,64 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Per-app settings (labels).** The plugin options `mode`, `paranoia`, `excludeRules` go to the engine as
   `X-OpenWAF-Mode/-Paranoia/-Exclude`; every `X-OpenWAF-*` header from a client is deleted from the request (before
   the engine copy is built and before the app sees it). The generated rules apply them after the global and per-site
-  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10): the
-  engine must not take these headers from whoever reaches it - an older plugin (the catalog v0.1.0 does not strip
-  them) or another proxy forwards a client's own `X-OpenWAF-Mode: off`. The backend creates a random key
-  (`openwaf labels key`, `$OPENWAF_DATA/engine-key`), the inspecting middleware sends it (`engineKey` ->
-  `X-OpenWAF-Key`), and every label rule (and the relax announcement) is chained on `tx.openwaf_labels`, set by
-  `SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq <sha1>" "t:sha1,t:hexEncode"` - the rules hold the SHA-1, not the
-  key (ModSecurity 2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant). No key file:
-  no label rules at all (fail safe). `sanitiseRequestHeader` masks the header in the audit log (verified in the e2e
-  engine: `"X-OpenWAF-Key":"****..."`), the collector drops it too; the CLI is the only interface that prints the
-  key. Both checks run before the first rule that can `allow`. Considered: the key in `openwaf.yml` (simplest to
-  write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit trail - would need
-  redaction) and a plugin-version handshake (cannot authenticate anything). Not covered: whoever can read Traefik's
-  dynamic configuration or API can read the key - with it they get exactly what `labels:` allows an app. Defaults are the secure choice:
+  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10; since the engine-auth change it authenticates every request, see "Engine
+  authentication" below): label rules are chained on the key flag `tx.openwaf_auth` as well. Considered: the key in
+  `openwaf.yml` (simplest to write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit
+  trail - would need redaction) and a plugin-version handshake (cannot authenticate anything). Defaults are the secure choice:
   `allowed: true`, `stricter_only: true` (only `mode=block` and a higher paranoia; set `false` on single-owner servers).
   ModSecurity 2 does not expand macros in `ctl:` (tested: `ctl:ruleRemoveById=%{TX.1}` removes nothing), so app
   exclusions need an admin allowlist (`labels.exclude_rules`), one generated rule per entry. Label `off` switches
   the CRS off for the app; OpenWAF's own rules have run before (like monitor mode). A site `off` in openwaf.yml stays
   off.
+- **Engine authentication** (release-gating for v0.1.0; verified problems: any container on Traefik's network - every
+  app on Dokploy - could call the engine directly with a forged `X-Real-Ip`, get that address rate-limited / banned
+  and store forged events under it; and the inline `engineKey` was readable by every container through Traefik's
+  API). Decisions:
+  - **Every** plugin -> engine request carries the key; the first three rules of `openwaf-before.conf` mask the header,
+    set `tx.openwaf_auth` when `t:sha1,t:hexEncode` of it matches an accepted digest (`@rx ^(?:current|previous)$`),
+    and refuse with **511** when the flag is missing (`&TX:OPENWAF_AUTH "@eq 0"` - a negated operator on a missing
+    header would never fire). Nothing before the refusal has side effects beyond TX (crs-setup.conf,
+    `openwaf-config.conf` and the image's 2000xx rules only set TX variables / body processors; tested). The
+    refusal is `nolog,noauditlog,ctl:auditEngine=Off` (also against `SecAuditLogRelevantStatus`); the collector
+    drops any status-511 entry anyway (the response status comes from the engine, unlike anything in the request
+    or messages a client could inject). `mod_remoteip` runs before ModSecurity and cannot be made conditional on the
+    key in Apache, so the protection is the order of the rules; the engine's own error / access log still shows a
+    refused request's forged address (documented).
+  - **No key = refuse everything** (fail closed): the engine's initial `openwaf-before.conf` refuses every request
+    until `deploy/engine-key.sh` (engine only) or the backend's first apply writes a digest. The backend creates the
+    key on its first real apply; a key file that exists but is invalid stops the apply (a broken file must not
+    take every site down). The key digest is left out of the preview hash (`config_hash`): creating or rotating the
+    key never makes a preview stale.
+  - **511 = engine unavailable** in the plugin (errorStatus / failOpen, logged as an authentication failure,
+    throttled), never passed on as a block. The status alone decides (the informative `X-OpenWAF-Engine-Auth`
+    header depends on `waf-vhosts.conf`, a single-file mount that can go stale). 511 is reserved: no deny status
+    in `openwaf.yml` and no custom rule may use it (with failOpen it would let the request through), nor set
+    `OPENWAF_*` environment variables.
+  - **Key from a file** (`engineKeyFile`), never from Traefik's dynamic configuration (Traefik's API shows that to
+    whoever reaches it). The file lives in a subdirectory of Traefik's dynamic directory, which Traefik already
+    mounts (Dokploy mounts only that and `traefik.yml`). Verified in Traefik v3.8.0's source: the file provider
+    recurses into subdirectories when loading but only reads `.yml/.yaml/.toml` (so `engine-key` and the backend's
+    `.engine-key-*` temp files are skipped), and watches only the top directory (a key change triggers no reload).
+    The backend mounts only that subdirectory, as a directory (single-file bind mounts go stale on atomic replace).
+    The plugin stats the file at most every 2 s (CAS on an atomic deadline: one request stats, no goroutine -
+    Traefik never stops old instances), re-reads it on an mtime / size change, keeps the last valid key on errors,
+    and re-checks 250 ms after a refusal. Yaegi runs `os.Stat` / `os.Open` (tools/yaegi-check).
+  - **Inline `engineKey` removed**, not deprecated: there is no installed base before v0.1.0, and any inline key is
+    exposed in the API - a fallback would keep the leak alive. The option stays in the plugin's Config only to fail
+    `New()` with a pointer to `engineKeyFile` (mapstructure ignores unknown keys, so dropping it would silently send
+    no key); `openwaf status` warns when it sees the option or the key itself in `/api/rawdata` or
+    `/api/http/middlewares`.
+  - **`engineKeyFile` only on `@file` middlewares**: Traefik passes the provider-qualified name to `New()`; a
+    middleware from Docker labels could otherwise set `wafUrl` to its own server and `engineKeyFile` to the known
+    path and receive the key. Residual: a container joining Traefik's network with the engine's name as an alias.
+  - **Rotation**: `openwaf key --rotate` applies rules accepting new + previous digest (wait for the reload), writes
+    the rotation state (`state/engine-key-rotation.json`, digest + time, never the key), then renames the new key
+    file into place; the first apply after `OPENWAF_KEY_ROTATION_GRACE` (default 300 s, min 10) leaves the previous
+    digest out and removes the state only once the engine loaded those rules (`openwaf serve` checks every collect
+    round). `status` (and `rules_in_sync`) uses the same digest set as the last apply, and reports a rotation in
+    progress / an overdue previous key. e2e: 0 failed requests under load across a rotation.
+  - **One key** for authentication and per-app settings. The CLI never prints it (nobody needs it: the plugin
+    reads the file); `openwaf labels key` stays as an alias of `openwaf key`.
 - **One inspection per chain.** The inspecting instance marks the request in the request context (one plain string
   key; not a header, so a client cannot forge it and the app never sees it); later instances pass it on.
   `settingsOnly` instances put their settings in the context for the next inspecting instance. Traefik *prepends*
