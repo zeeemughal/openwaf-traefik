@@ -282,9 +282,11 @@ address. So:
   (`openwaf-gate.conf`) and proxies only authenticated requests to the inner listener on `127.0.0.1:8081`, which holds
   every ModSecurity rule and trusts `X-Real-Ip` only from `127.0.0.1`. So a request without the key **never reaches
   ModSecurity**: no rate counter, ban, list or log rule sees it, no audit log entry is written (verified in e2e with
-  an inner rule that logs every request it sees), and **no custom rule can remove, change or imitate the check** -
-  not even hand-written ones (`SecRuleRemoveById 1-2147483647`, rules that relay a 511 from another server; e2e
-  section 50). The gate holds only the key's SHA-1 digests (a 256-bit random key makes SHA-1 preimages irrelevant);
+  an inner rule that logs every request it sees), and **no ModSecurity directive can remove, change or imitate the
+  check** - not even hand-written ones (`SecRuleRemoveById 1-2147483647`, rules that relay a 511 from another
+  server; e2e section 50). Custom rules (REST, MCP, CLI) are limited to such directives. The rules directory itself
+  is Apache configuration, though (the gate file and ModSecurity's includes): whoever can write it directly - the
+  backend container, the host's admins - can change the gate, and is trusted with it. The gate holds only the key's SHA-1 digests (a 256-bit random key makes SHA-1 preimages irrelevant);
   the inner rules mask the header in the audit log.
 - **The plugin reads the key from a file** (`engineKeyFile`), never from Traefik's configuration, so Traefik's API
   (`/api/rawdata`, `/api/http/middlewares`, the dashboard) never shows it. The file is stat'ed at most every 2 s (no
@@ -343,6 +345,13 @@ address. So:
   container stays healthy (no exemption needed).
 - Cost of the second layer (measured, see the pull request): about +1 ms at the median for a small GET; 1 MiB
   uploads unchanged within noise; one more worker slot per request in flight.
+- **Worker sizing:** every keyed request holds two worker slots of the engine's single Apache (event MPM) pool - one
+  in the gate, one in the inner listener - and both wait up to `PROXY_TIMEOUT`. The pinned image runs Apache's
+  compiled-in event MPM limits (`MaxRequestWorkers` 400: 16 processes x 25 threads; its `WORKER_CONNECTIONS` variable
+  only appears in `conf/extra/httpd-mpm.conf`, which this image does not include), so the engine serves about 200
+  requests in flight at once. With more, requests queue in the gate and the plugin answers `errorStatus` (or fails
+  open) after `timeoutMillis`. To raise it, mount a config with larger `ServerLimit` / `ThreadsPerChild` /
+  `MaxRequestWorkers` (2 x the peak requests in flight) into the engine container.
 - Whoever can read the key file (root on the host, the Traefik and backend containers) or the Traefik container's
   memory can authenticate. Any code that can write the key subdirectory (the backend) can also drop a `.yml` file
   there that Traefik loads - the backend is trusted with Traefik's routes in this layout. Where you can add a mount

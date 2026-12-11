@@ -461,7 +461,8 @@ def labels_relaxing(build: _Build) -> bool:
     """Label settings that relax protection (monitor, off, exclusions, setting a lower paranoia level, failOpen /
     skipStaticFiles from settings instances) are generated only when openwaf.yml allows them (stricter_only: false)
     and an engine key is set. Every request that reaches them carries the engine key (engine_auth_rules); they are
-    also chained on the key flag (LABEL_FLAG), in case a hand-edited file drops the refusal rule."""
+    also chained on the key flag (LABEL_FLAG): the gate in engine/waf-vhosts.conf lets only requests with an
+    accepted key through, and the inner key rule (engine_auth_rules) confirms it for these rules."""
     labels = build.cfg.labels
     return labels.allowed and not labels.stricter_only and bool(engine_key_digests(build.ctx))
 

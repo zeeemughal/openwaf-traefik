@@ -3,18 +3,20 @@
 
 Every container on Traefik's network can reach the engine. The engine trusts the visitor address in `X-Real-Ip`
 (rate limits, bans, IP lists, logs) and the per-app settings in X-OpenWAF-* headers - so it must only take requests
-from the plugin. The plugin sends this key in `X-OpenWAF-Key` on every engine request; the first generated rules
-refuse every request without a valid key (generator.engine_auth_rules), before anything is counted or logged.
+from the plugin. The plugin sends this key in `X-OpenWAF-Key` on every engine request; the engine's key gate (the
+outer layer of engine/waf-vhosts.conf, outside ModSecurity) refuses every request without a valid key with 511 before
+any rule runs. The gate compares Apache's `sha1()` of the header with the digests in the generated
+`openwaf-gate.conf` (generator.gate_conf); the inner rules only mask the header in the audit log and flag keyed
+requests for the per-app label rules.
 
 The key is a file the backend creates (`openwaf key`, or the first `openwaf apply`), in a directory that Traefik can
 read too - a subdirectory of Traefik's dynamic configuration directory, mounted into the backend on its own: the
 plugin reads it (option `engineKeyFile`), so the key never appears in Traefik's configuration or API. The name has
 no .yml / .yaml / .toml extension, so Traefik's file provider skips it (it loads only those, also in
-subdirectories). The generated rules contain only its SHA-1 (ModSecurity compares `t:sha1,t:hexEncode` of the
-header), the engine masks the header in its audit log (`sanitiseRequestHeader`), and no interface returns it.
+subdirectories). The gate and the rules contain only its SHA-1, and no interface returns it.
 
-Rotation (`openwaf key --rotate`): rules accepting the new and the previous key are applied, then the new key file
-replaces the old one (the plugin re-reads it within seconds), and the previous key's digest - kept in
+Rotation (`openwaf key --rotate`): a gate and rules accepting the new and the previous key are applied, then the new
+key file replaces the old one (the plugin re-reads it within seconds), and the previous key's digest - kept in
 `<state>/engine-key-rotation.json`, never the key - is dropped by the first apply after a grace period.
 """
 

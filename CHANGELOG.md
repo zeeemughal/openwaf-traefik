@@ -16,7 +16,7 @@ First release.
   Traefik's API. Now **every** plugin -> engine request carries the engine key, and the engine's **key gate** - an
   Apache layer on the public ports with ModSecurity off, in front of an inner listener on 127.0.0.1 that runs every
   rule - refuses everything else with **511** + `X-OpenWAF-Engine-Auth: refused` before ModSecurity sees it: no rate
-  counter, ban or log entry, and no custom rule can remove or imitate the check (`engine/waf-vhosts.conf` changed -
+  counter, ban or log entry, and no ModSecurity directive (custom rules included) can remove or imitate the check (`engine/waf-vhosts.conf` changed -
   mount the new file; the digests are in the generated `openwaf-gate.conf`). The plugin treats only that answer as
   "engine unavailable"; a 511 from inside the engine is a block. The plugin reads the key from a file (**`engineKeyFile`**, re-read when it changes, no Traefik
   restart) in a subdirectory of Traefik's dynamic configuration directory; the backend writes it there
