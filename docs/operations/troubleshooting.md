@@ -32,13 +32,23 @@ docker logs --tail 100 <traefik container> 2>&1 | grep -i plugin
 Typical message: `Plugins are disabled because an error has occurred ... failed to open the plugin manifest
 plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
 
+Not a problem: one `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
+Traefik start (its internal router starts before the file provider has loaded).
+
+**Traefik keeps restarting** (`docker ps` shows `Restarting`, the log shows `Command error` /
+`http cannot be a standalone element`): an entrypoint has an empty `http:` or `middlewares:`, usually after
+`- openwaf@file` was removed by hand. Fix the file as in
+[Take the middleware off the entrypoints](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints).
+
 - **Catalog plugin not downloaded**: Traefik needs outbound access to the plugin catalog when it starts, and
   `moduleName: github.com/zeeemughal/traefik-openwaf` with `version: v0.2.0` under `experimental.plugins.openwaf`.
 - **The plugin folder is missing** (local plugin) in the container: on Dokploy, [copy it back](../getting-started/dokploy.md#recovery-all-sites-404).
   On plain Traefik, check the volume path (`.../openwaf-traefik/plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin`).
 - **The module name does not match**: `moduleName` must be `github.com/zeeemughal/openwaf-traefik/plugin` for the
   local plugin.
-- **Emergency:** remove `openwaf@file` from the entrypoints and restart Traefik. Sites are back, **unprotected**.
+- **Emergency:** take the middleware off the entrypoints
+  ([exact edit](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints)) and restart Traefik. Sites
+  are back, **unprotected**.
 
 ## Every site answers 502
 
@@ -115,8 +125,8 @@ A known limitation of 0.1.0 ([Known limitations](../limitations.md)): the engine
 monitor mode**. Saving in the WordPress block editor or Elementor is a typical case. If you need it, raise the limits in `deploy/.env` and re-create the engine:
 
 ```sh
-echo 'MODSEC_REQ_BODY_NOFILES_LIMIT=1048576' >> .env    # 1 MiB
-echo 'MODSEC_ARGUMENTS_LIMIT=5000' >> .env
+echo 'MODSEC_REQ_BODY_NOFILES_LIMIT=1048576' | sudo tee -a .env    # 1 MiB
+echo 'MODSEC_ARGUMENTS_LIMIT=5000' | sudo tee -a .env
 docker compose --profile backend up -d
 ```
 
@@ -127,7 +137,7 @@ middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit,
 default is 13107200 bytes, 12.5 MB): raise it too, in `deploy/.env`, then re-create the engine:
 
 ```sh
-echo 'MODSEC_REQ_BODY_LIMIT=52428800' >> .env
+echo 'MODSEC_REQ_BODY_LIMIT=52428800' | sudo tee -a .env
 docker compose --profile backend up -d
 ```
 

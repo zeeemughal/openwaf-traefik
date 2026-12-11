@@ -41,7 +41,7 @@ real visitor address (from `X-Real-Ip`), not Traefik's.
     itself. It needs Traefik's API on port 8080 inside the network (`--api.insecure=true`, step 6):
 
     ```sh
-    echo 'OPENWAF_TRAEFIK_API=http://traefik:8080' >> .env   # traefik = the name of your Traefik service
+    echo 'OPENWAF_TRAEFIK_API=http://traefik:8080' | sudo tee -a .env   # traefik = the name of your Traefik service
     ```
 
     !!! warning
@@ -59,7 +59,7 @@ directory, where Traefik can read it too:
 sudo mkdir -p /opt/traefik/dynamic/openwaf
 sudo chown 999:999 /opt/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
 sudo chmod 755 /opt/traefik/dynamic/openwaf       # Traefik must be able to list it
-echo 'OPENWAF_KEY_DIR=/opt/traefik/dynamic/openwaf' >> .env
+echo 'OPENWAF_KEY_DIR=/opt/traefik/dynamic/openwaf' | sudo tee -a .env
 ```
 
 The backend mounts only this subfolder. Traefik loads only `.yml` / `.yaml` / `.toml` files, so the key file
@@ -72,7 +72,7 @@ mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
 docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
-docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
+docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /opt/traefik/dynamic/openwaf             # engine-key, owned by 999, mode 0600 (-rw-------)
 ```
@@ -142,7 +142,7 @@ What each part does:
 
 | Line | Why |
 |---|---|
-| `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
+| `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
 | `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. Prefer the plugin catalog? See the tip below. |
 | `--entrypoints.web.http.middlewares=openwaf@file` | Turns the WAF on for **every** router on `web`. |
 | `networks: [traefik]` | Only if Traefik is not on that network yet. If Traefik is on several networks, you may also need `--providers.docker.network=traefik` so it reaches your apps on the right one. |

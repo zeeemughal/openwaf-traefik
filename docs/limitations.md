@@ -51,9 +51,13 @@ at hand.
 ## 4. The engine's own Apache log shows refused requests with forged addresses
 
 The engine refuses every request without the [engine key](guides/engine-key.md) before any rule sees it, so refused
-requests never reach OpenWAF's logs, rate limits or bans. The engine container's own Apache access log
-(`docker compose logs openwaf-engine` in `deploy/`), however, still lists them - with whatever visitor address the sender put into
-`X-Real-Ip`. Do not use that log to find out who attacked you; use `openwaf logs`.
+requests never reach OpenWAF's logs, rate limits or bans. The engine's own Apache access log, however, still lists them - with
+whatever visitor address the sender put into `X-Real-Ip`. It is a file inside the engine container (in `deploy/`):
+
+```sh
+docker compose exec openwaf-engine grep ' 511 ' /var/log/apache2/access.log
+```
+ Do not use that log to find out who attacked you; use `openwaf logs`.
 
 ## Also good to know
 

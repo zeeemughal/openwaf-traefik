@@ -45,7 +45,7 @@ git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git && c
     If it does:
 
     ```sh
-    echo 'OPENWAF_TRAEFIK_API=http://dokploy-traefik:8080' >> .env
+    echo 'OPENWAF_TRAEFIK_API=http://dokploy-traefik:8080' | sudo tee -a .env
     ```
 
     !!! warning
@@ -63,7 +63,7 @@ subfolder of Traefik's dynamic configuration directory:
 sudo mkdir -p /etc/dokploy/traefik/dynamic/openwaf
 sudo chown 999:999 /etc/dokploy/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
 sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik must be able to list it
-echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' >> .env
+echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' | sudo tee -a .env   # works on a root-owned checkout too
 ```
 
 The backend mounts only this folder, never the directory with every app's routes. Traefik loads only `.yml` /
@@ -81,7 +81,7 @@ mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
 docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
-docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
+docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600 (-rw-------)
 ```
@@ -121,7 +121,7 @@ docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Dest
 ```
 
 Usually it is `/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic` (the same path inside Traefik). Copy
-[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml)
+[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/dynamic/openwaf.yml)
 there, point `engineKeyFile` to the key as Traefik sees it, and check that Traefik can read it:
 
 ```sh
@@ -174,12 +174,18 @@ be loaded, every site answers 404** - keep the undo below at hand:
 
 ```sh
 docker restart dokploy-traefik
-docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors
+docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors (see below)
 ```
 
+One `ERR` line is expected at every Traefik start and harmless: `middleware "openwaf@file" does not exist` for
+`routerName=acme-http@internal` (Traefik's internal router starts before the file provider has loaded). Anything
+else mentioning the plugin is a problem: see [Recovery](#recovery-all-sites-404).
+
 !!! tip "Undo"
-    Remove the two `- openwaf@file` lines and restart Traefik: your sites are back without the WAF. To remove it
-    completely, also delete the `plugins` block and the dynamic `openwaf.yml`.
+    Take the middleware off both entrypoints - remove `middlewares:` with its `- openwaf@file` line, and `http:` if
+    it is then empty ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints)); an empty `http:` makes Traefik crash-loop - and restart Traefik: your
+    sites are back without the WAF. To remove it completely, also delete the `plugins` block and the dynamic
+    `openwaf.yml`.
 
 ## 7. Verify
 
@@ -270,5 +276,6 @@ docker restart dokploy-traefik
 docker exec openwaf-backend openwaf test
 ```
 
-**Emergency without the plugin:** remove the two `- openwaf@file` lines **and** the `plugins` (or `localPlugins`)
-block from `traefik.yml` and restart Traefik. The sites are back online, **unprotected**.
+**Emergency without the plugin:** take the middleware off both entrypoints ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints) - never leave
+an empty `middlewares:` or `http:`) **and** remove the `plugins` (or `localPlugins`) block from `traefik.yml`, then
+restart Traefik. The sites are back online, **unprotected**.

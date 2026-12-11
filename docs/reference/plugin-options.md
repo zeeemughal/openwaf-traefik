@@ -1,6 +1,6 @@
 # Plugin options
 
-Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml))
+Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/dynamic/openwaf.yml))
 or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<value>`. Traefik picks up changes to
 the dynamic configuration without a restart.
 

@@ -18,7 +18,7 @@ openssl rand -hex 32 | sudo tee data/backend/api-token >/dev/null
 sudo chown 999:999 data/backend/api-token && sudo chmod 600 data/backend/api-token
 
 # 2. turn the REST API on - listening on the UI network only
-cat >> .env <<'EOF'
+sudo tee -a .env >/dev/null <<'EOF'
 OPENWAF_API=on
 OPENWAF_LISTEN_HOST=openwaf-api
 OPENWAF_API_TOKEN_FILE=/data/api-token

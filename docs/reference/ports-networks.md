@@ -44,7 +44,8 @@ needs no Docker socket.
 
 | What | Where |
 |---|---|
-| Plugin (local) | `/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin` in the Traefik container |
-| Static configuration | `experimental.localPlugins.openwaf` and `entryPoints.<name>.http.middlewares: [openwaf@file]` - see [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml) |
+| Plugin (catalog, default on Dokploy) | `experimental.plugins.openwaf` with `moduleName: github.com/zeeemughal/traefik-openwaf`, `version: v0.2.0` - Traefik downloads it at start |
+| Plugin (local, fallback) | `experimental.localPlugins.openwaf` with `moduleName: github.com/zeeemughal/openwaf-traefik/plugin`; the folder `/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin` in the Traefik container |
+| Static configuration | one of the two plugin blocks and `entryPoints.<name>.http.middlewares: [openwaf@file]` - see [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/traefik-static.yml) |
 | Dynamic configuration | the middleware `openwaf` - see [Plugin options](plugin-options.md) |
 | Traefik API (optional) | `http://<traefik>:8080` inside the network, for `OPENWAF_TRAEFIK_API`. With `api.insecure` it has no login: every container on that network can read Traefik's whole configuration (never the engine key: it is in a file). Never publish it. |

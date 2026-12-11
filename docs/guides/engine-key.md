@@ -27,7 +27,7 @@ never put into Traefik's configuration: Traefik's API and dashboard would show i
     sudo mkdir -p /etc/dokploy/traefik/dynamic/openwaf
     sudo chown 999:999 /etc/dokploy/traefik/dynamic/openwaf   # the backend writes the key
     sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik must be able to list it
-    echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' >> .env
+    echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' | sudo tee -a .env
     ```
 
     Middleware: `engineKeyFile: /etc/dokploy/traefik/dynamic/openwaf/engine-key` (Dokploy mounts the directory at
@@ -41,7 +41,7 @@ never put into Traefik's configuration: Traefik's API and dashboard would show i
     sudo mkdir -p /opt/traefik/dynamic/openwaf
     sudo chown 999:999 /opt/traefik/dynamic/openwaf
     sudo chmod 755 /opt/traefik/dynamic/openwaf
-    echo 'OPENWAF_KEY_DIR=/opt/traefik/dynamic/openwaf' >> .env
+    echo 'OPENWAF_KEY_DIR=/opt/traefik/dynamic/openwaf' | sudo tee -a .env
     ```
 
     Middleware: `engineKeyFile: /dynamic/openwaf/engine-key` (the path **inside** the Traefik container).

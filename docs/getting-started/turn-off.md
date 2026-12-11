@@ -7,7 +7,7 @@ Read this before you need it. From gentle to complete:
 | Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**, and so do the engine's body limits (bodies without files over 128 KiB: `413`, more than 1000 fields: `400` - [Known limitations](../limitations.md)). |
 | One site only | `docker exec openwaf-backend openwaf site set shop.example.com --mode off` | No OWASP rules, IP block list, country, network rules, rate limits or body limits for that host. The global allow list, access rules and the direct-IP block still apply. Other sites stay protected. |
 | Keep sites up if the engine dies | `failOpen: true` in the middleware | If the engine is unreachable (or refuses the engine key), requests pass **unprotected** instead of `502`. |
-| WAF completely off | remove `openwaf@file` from the entrypoints, restart Traefik | No request goes through the WAF any more. The plugin stays loaded (`localPlugins`); remove that block too for a full removal - [see below](#remove-the-waf-from-traefik). |
+| WAF completely off | remove `openwaf@file` from the entrypoints, restart Traefik | No request goes through the WAF any more. The plugin stays loaded (`plugins` or `localPlugins`); remove that block too for a full removal - [see below](#remove-the-waf-from-traefik). |
 
 All commands take effect within seconds. Undo with `openwaf mode set block`, `openwaf site remove shop.example.com`
 (the site follows the global mode again), `failOpen: false`, or by adding the middleware back.
@@ -51,10 +51,13 @@ http:
 
 === "Dokploy"
 
-    Remove the two `- openwaf@file` lines from `/etc/dokploy/traefik/traefik.yml`, then:
+    Edit `/etc/dokploy/traefik/traefik.yml` as in [Take the middleware off the entrypoints](#take-the-middleware-off-the-entrypoints)
+    below, then:
 
     ```sh
     docker restart dokploy-traefik
+    docker ps --filter name=dokploy-traefik --format '{{.Status}}'       # "Up ...", not "Restarting"
+    docker logs --tail 20 dokploy-traefik 2>&1 | grep -i 'command error'  # nothing
     ```
 
 === "Plain Traefik"
@@ -70,5 +73,49 @@ Restarting Traefik takes the sites offline for a few seconds. This keeps the plu
 good. **With the local plugin on Dokploy** this matters: once Dokploy re-creates Traefik, the copied plugin folder is
 missing, Traefik logs "Plugins are disabled" and **every** plugin middleware stops working, not only OpenWAF. For a complete removal, also delete the
 dynamic `openwaf.yml`.
+
+### Take the middleware off the entrypoints
+
+!!! danger "Do not leave an empty `middlewares:` or `http:` behind"
+    Deleting only the `- openwaf@file` lines leaves `middlewares:` (and on Dokploy's `web` entrypoint also `http:`)
+    empty. Traefik v3.8 then refuses its configuration (`http cannot be a standalone element`) and restarts again and
+    again - **every site is down**. Remove the emptied keys too.
+
+Under each entrypoint, remove the `middlewares:` key together with its `- openwaf@file` line. If `http:` has nothing
+left under it, remove `http:` too. Before (Dokploy, with `websecure` also holding `tls`):
+
+```yaml
+entryPoints:
+  web:
+    address: :80
+    http:
+      middlewares:
+        - openwaf@file
+  websecure:
+    address: :443
+    http:
+      middlewares:
+        - openwaf@file
+      tls:
+        certResolver: letsencrypt
+```
+
+After:
+
+```yaml
+entryPoints:
+  web:
+    address: :80
+  websecure:
+    address: :443
+    http:
+      tls:
+        certResolver: letsencrypt
+```
+
+(Other middlewares of your own stay in the list; then only the `- openwaf@file` line goes.) Keep the other keys as
+they are in your file - this is only an example. After the restart, check that Traefik stays up (`Up`, not
+`Restarting`) and logs no `Command error`, as in the commands above. If it crash-loops, open the file again and look
+for an empty `http:` or `middlewares:`.
 
 To remove OpenWAF completely after that: `cd openwaf-traefik/deploy && docker compose --profile backend --profile ui down`.
