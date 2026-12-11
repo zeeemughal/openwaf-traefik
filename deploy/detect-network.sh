@@ -7,7 +7,7 @@
 # Usage: deploy/detect-network.sh [NETWORK]
 #   NETWORK defaults to $TRAEFIK_NETWORK, then TRAEFIK_NETWORK from the .env file, then dokploy-network (if it
 #   exists), then traefik. ENV_FILE=path writes another file than deploy/.env. Other lines of the file are kept.
-# Requirements: docker (read-only: `docker network inspect`).
+# Requirements: docker (read-only: `docker network inspect`, `docker ps`).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -60,4 +60,8 @@ trap - EXIT
 
 echo "network $network: $subnets"
 echo "wrote TRAEFIK_NETWORK and REMOTEIP_INT_PROXY to $env_file"
-echo "next: docker compose up -d (re-create the engine so it picks up the new range)"
+# an engine of this compose project already exists: it must be re-created to pick up the new range
+if [ -n "$(docker ps -a -q --filter label=com.docker.compose.service=openwaf-engine \
+  --filter "label=com.docker.compose.project.working_dir=$here" 2>/dev/null)" ]; then
+  echo "next: docker compose up -d (re-create the engine so it picks up the new range)"
+fi

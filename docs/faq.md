@@ -55,6 +55,11 @@ Not yet: today there is one engine container. Running several copies at once is 
 later - it mainly helps multi-node Traefik setups. Planned sooner: an engine health check with automatic restart and
 a documented engine upgrade path.
 
+## Can I run two installs on one Docker host?
+
+Yes, with other container names for the second one: see
+[A second install on the same Docker host](operations/troubleshooting.md#a-second-install-on-the-same-docker-host).
+
 ## Kubernetes? Coolify? Swarm?
 
 Docker Compose and Dokploy (Swarm) are documented. Any Traefik v3 that can load a local plugin and reach the engine

@@ -151,6 +151,25 @@ docker compose --profile backend up -d
   in `deploy/.env` ([how](../reference/environment.md#set-backend-variables)).
 - **`no target host`**: set `OPENWAF_TRAEFIK_API` (site discovery), or pass `--host`.
 
+## A second install on the same Docker host
+
+`deploy/docker-compose.yml` names two containers itself: `openwaf-backend` and `openwaf-ui`. A second install on the
+same host (another checkout, a test next to the real one) cannot start them (`container name ... is already in
+use`), and `docker exec openwaf-backend ...` would reach the other install. Give the second install other names in a
+`docker-compose.override.yml` next to its `docker-compose.yml`, and use those names in `docker exec`:
+
+```yaml title="deploy/docker-compose.override.yml (second install)"
+services:
+  openwaf-backend:
+    container_name: test-openwaf-backend
+  openwaf-ui:
+    container_name: test-openwaf-ui
+```
+
+In its `deploy/.env`, also give it its own UI port (`OPENWAF_UI_PORT=8091`), its own key folder (`OPENWAF_KEY_DIR`)
+and **its own Traefik network** (`TRAEFIK_NETWORK`, a second Traefik): two engines on one network share the name
+`openwaf-engine`, so a Traefik could reach the wrong one (which refuses its key: `502`).
+
 ## Other messages
 
 | Message | Fix |
