@@ -598,6 +598,7 @@ func newAuthWAF(keys ...string) *authWAF {
 		ok := w.keys[key]
 		w.mu.Unlock()
 		if !ok {
+			rw.Header().Set("X-OpenWAF-Engine-Auth", "refused")
 			rw.WriteHeader(http.StatusNetworkAuthenticationRequired)
 			return
 		}
@@ -768,6 +769,28 @@ func TestEngineAuthFailureIsEngineUnavailable(t *testing.T) {
 				t.Fatalf("key file %q: %d log lines (want 1, throttled): %q", keyFile, n, out.String())
 			}
 		}
+	}
+}
+
+// a 511 without the gate's header (a rule relaying another server's answer) is a block, never "engine unavailable":
+// failOpen must not let it through
+func TestA511WithoutTheGateHeaderIsABlock(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNetworkAuthenticationRequired)
+	}))
+	defer relay.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = relay.URL
+	cfg.FailOpen = true
+	a := &app{}
+	h := mw(t, cfg, a)
+	var out bytes.Buffer
+	h.(*OpenWAF).logger = log.New(&out, "", 0)
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 511 || a.called {
+		t.Fatalf("code=%d app called=%v", rec.Code, a.called)
+	}
+	if strings.Contains(out.String(), "engine authentication failed") {
+		t.Fatal("not an authentication failure")
 	}
 }
 

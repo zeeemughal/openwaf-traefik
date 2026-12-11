@@ -199,6 +199,9 @@ func main() {
 
 	// the engine refuses the key (511): errorStatus, or passed on with failOpen - never the engine's answer
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("relayed") == "" {
+			w.Header().Set("X-OpenWAF-Engine-Auth", "refused")
+		}
 		w.WriteHeader(http.StatusNetworkAuthenticationRequired)
 	}))
 	defer refusing.Close()
@@ -206,6 +209,8 @@ func main() {
 	check("engine refused the key: errorStatus", code == 503, fmt.Sprintf("code=%d", code))
 	code = run(mk(app, map[string]interface{}{"WafURL": refusing.URL, "FailOpen": true}), "/")
 	check("engine refused the key: failOpen passes", code == 200, fmt.Sprintf("code=%d", code))
+	code = run(mk(app, map[string]interface{}{"WafURL": refusing.URL, "FailOpen": true}), "/?relayed=1")
+	check("a 511 without the gate's header is a block, also with failOpen", code == 511, fmt.Sprintf("code=%d", code))
 
 	// fail open marks the request: the next inspecting instance neither asks the engine again nor answers 502
 	down := map[string]interface{}{"WafURL": "http://127.0.0.1:1", "FailOpen": true}

@@ -4,8 +4,10 @@
 //
 // Engine authentication: every engine request carries the engine key (header X-OpenWAF-Key), read from the file
 // engineKeyFile - never from Traefik's dynamic configuration, which Traefik's API shows to whoever can reach it. The
-// engine refuses requests without a valid key with status 511 (before any rate counting, ban or logging), which the
-// plugin treats like an unreachable engine (errorStatus / failOpen), never as a block. The file is re-read when it
+// engine's key gate (outside ModSecurity) refuses requests without a valid key with status 511 and
+// X-OpenWAF-Engine-Auth: refused, before any rate counting, ban or logging; the plugin treats exactly that answer like
+// an unreachable engine (errorStatus / failOpen), never as a block. A 511 without that header (e.g. relayed by a rule
+// from another server) is an ordinary engine answer: a block. The file is re-read when it
 // changes (one stat per engineKeyCheck interval, not per request), so a key rotation needs no Traefik restart.
 //
 // Per-app settings (mode, paranoia, excludeRules, failOpen, skipStaticFiles) can be set on an instance, e.g. with
@@ -88,6 +90,7 @@ const (
 	hdrRelax     = "X-OpenWAF-Labels-Relax" // engine answer: "1" = openwaf.yml lets per-app settings relax protection
 	// engine answer for a request without a valid engine key (reserved: the backend never lets a rule deny with it)
 	statusAuthRefused = http.StatusNetworkAuthenticationRequired // 511
+	hdrAuth           = "X-OpenWAF-Engine-Auth"                  // "refused": set only by the engine's key gate
 	engineKeyCheck    = 2 * time.Second                          // the key file is stat'ed at most this often
 	engineKeyRecheck  = 250 * time.Millisecond                   // after a refusal: re-read the file sooner
 	maxKeyFileBytes   = 4096
@@ -539,8 +542,8 @@ func (a *OpenWAF) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == statusAuthRefused {
-		// the engine refused the engine key: not a decision about this request - like an unreachable engine
+	if resp.StatusCode == statusAuthRefused && resp.Header.Get(hdrAuth) == "refused" {
+		// the engine's key gate refused the engine key: not a decision about this request - like an unreachable engine
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxWAFAnswerBytes))
 		if a.key != nil {
 			a.key.recheckSoon(now)
@@ -651,7 +654,7 @@ func isStatic(req *http.Request, static map[string]bool) bool {
 	return static[strings.ToLower(p[i:])]
 }
 
-// refused: the engine answered 511 - the request carried no valid engine key (engineKeyFile missing, unreadable or
+// refused: the engine's key gate answered 511 + X-OpenWAF-Engine-Auth: refused - the request carried no valid key (engineKeyFile missing, unreadable or
 // not the backend's key). Handled like an unreachable engine; logged at most every authLogEvery.
 func (a *OpenWAF) refused(rw http.ResponseWriter, req *http.Request, restore func(), eff settings, state requestState,
 	now time.Time) {
