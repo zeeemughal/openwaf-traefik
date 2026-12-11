@@ -1,7 +1,7 @@
 # OpenWAF for Traefik – WAF engine (EARLY DEVELOPMENT – not ready for production yet).
 # Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy):
 #   ./detect-network.sh [NETWORK]   writes TRAEFIK_NETWORK and REMOTEIP_INT_PROXY (its subnets) to .env
-# Dokploy: see docs/dokploy.md.
+# Dokploy: see docs/getting-started/dokploy.md.
 # Engine key: every plugin -> engine request carries it, the engine refuses everything else. Set OPENWAF_KEY_DIR in .env
 # to a subdirectory of Traefik's dynamic configuration directory on the host, e.g.
 # /etc/dokploy/traefik/dynamic/openwaf (Dokploy); the backend writes engine-key there (only that subdirectory is
@@ -72,8 +72,9 @@ services:
       - OPENWAF_API_TOKEN=${OPENWAF_API_TOKEN:-}       # prefer OPENWAF_API_TOKEN_FILE (not in the environment)
       - OPENWAF_API_TOKEN_FILE=${OPENWAF_API_TOKEN_FILE:-}
       - OPENWAF_API_ACTOR_HEADER=${OPENWAF_API_ACTOR_HEADER:-}
-      # MCP over HTTP (off by default; same token). Reachable from your computer through an SSH tunnel: use
-      # docker-compose.mcp.yml, which publishes it on 127.0.0.1 only and sets host / allowed hosts to match.
+      # MCP over HTTP (off by default; same token). Reachable from your computer through the web UI's SSH tunnel: use
+      # docker-compose.mcp.yml, which makes it listen on the UI network only (the UI passes /mcp on) and sets the
+      # allowed hosts to match.
       - OPENWAF_MCP_HTTP=${OPENWAF_MCP_HTTP:-off}
       - OPENWAF_MCP_HOST=${OPENWAF_MCP_HOST:-}
       - OPENWAF_MCP_PORT=${OPENWAF_MCP_PORT:-}
@@ -107,9 +108,9 @@ services:
       traefik: {}
       openwaf-ui:
         aliases: [openwaf-api]
-  # Optional web UI (docs/ui.md): static app + a proxy for /api/ to the backend on the openwaf-ui network. Needs the
+  # Optional web UI (docs/guides/web-ui.md): static app + a proxy for /api/ to the backend on the openwaf-ui network. Needs the
   # backend with the REST API on (above). Start with:   docker compose --profile backend --profile ui up -d
-  # Published on 127.0.0.1 only (SSH tunnel); for remote access put it behind Traefik with auth (docs/ui.md).
+  # Published on 127.0.0.1 only (SSH tunnel); for remote access put it behind Traefik with auth (docs/guides/web-ui.md).
   openwaf-ui:
     profiles: ["ui"]
     image: ghcr.io/zeeemughal/openwaf-ui:0.1.0        # this release (docker-compose.build.yml: from source)

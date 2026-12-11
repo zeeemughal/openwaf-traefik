@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Docs stay in sync with the code: README lists every CLI command, the example config loads, every config option
-and environment variable is documented."""
+"""Docs stay in sync with the code: the CLI reference lists every CLI command, the example config loads, every config
+option, plugin option and environment variable is documented (docs/ = the documentation website)."""
 
 import ipaddress
 import re
@@ -12,19 +12,30 @@ import yaml
 from openwaf import cli, config, settings
 
 ROOT = Path(__file__).resolve().parents[2]
+DOCS = ROOT / "docs"
 README = (ROOT / "README.md").read_text()
-CONFIG_DOC = (ROOT / "docs" / "configuration.md").read_text()
+CLI_DOC = (DOCS / "reference" / "cli.md").read_text()
+# openwaf.yml options, plugin options and environment variables (three reference pages)
+CONFIG_DOC = "\n".join(
+    (DOCS / "reference" / name).read_text() for name in ("configuration.md", "plugin-options.md", "environment.md")
+)
+SITE_URL = "https://zeeemughal.github.io/openwaf-traefik/"
 
 
-def test_readme_lists_every_cli_command():
-    missing = [c for c in cli.subcommands() if f"openwaf {c}" not in README]
-    assert not missing, f"README is missing: {missing}"
+def test_cli_reference_lists_every_cli_command():
+    missing = [c for c in cli.subcommands() if f"openwaf {c}" not in CLI_DOC]
+    assert not missing, f"docs/reference/cli.md is missing: {missing}"
 
 
-def test_readme_logs_flags_match_the_cli():
+def test_cli_reference_logs_flags_match_the_cli():
     for flag in ("--tail", "--site", "--ip", "--rule", "--action", "--hours", "--limit"):
-        assert flag in README, flag
-    assert "attacks|blocked|monitored|counted|logged|all" in README
+        assert flag in CLI_DOC, flag
+    assert "attacks|blocked|monitored|counted|logged|all" in CLI_DOC
+
+
+def test_readme_points_to_the_documentation_site():
+    assert SITE_URL in README
+    assert f"{SITE_URL}getting-started/dokploy/" in README
 
 
 def test_example_config_loads():
@@ -52,27 +63,26 @@ def test_every_config_option_is_documented():
         config.RateLimit,
     ):
         keys |= set(_keys(item))
-    # set by OpenWAF, not by users (rate_limits[].collection); its row in docs/configuration.md comes with the docs
-    # rework (#14) - remove it from here once that is merged
-    internal = {"rate_limits.collection", "collection"}
-    missing = sorted(k for k in keys if f"`{k.split('.')[-1]}`" not in CONFIG_DOC and k not in internal)
-    assert not missing, f"docs/configuration.md is missing: {missing}"
+    missing = sorted(k for k in keys if f"`{k.split('.')[-1]}`" not in CONFIG_DOC)
+    assert not missing, f"docs/reference/*.md is missing: {missing}"
 
 
 def test_every_env_var_is_documented():
     source = Path(settings.__file__).read_text()
     names = set(re.findall(r"OPENWAF_[A-Z_]+", source))
     missing = sorted(n for n in names if n not in CONFIG_DOC)
-    assert not missing, f"docs/configuration.md is missing: {missing}"
+    assert not missing, f"docs/reference/*.md is missing: {missing}"
 
 
 # ------------------------------------------------------------------ Dokploy guide, Traefik snippet, MCP examples
-DOKPLOY = (ROOT / "docs" / "dokploy.md").read_text()
+DOKPLOY = (DOCS / "getting-started" / "dokploy.md").read_text()
+FALSE_POSITIVES = (DOCS / "guides" / "false-positives.md").read_text()
+MCP_GUIDE = (DOCS / "guides" / "mcp.md").read_text()
 LOCAL_PLUGIN_DIR = "/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin"
 
 
-def test_dokploy_guide_is_linked_and_complete():
-    assert "(docs/dokploy.md)" in README
+def test_dokploy_guide_is_in_the_nav_and_complete():
+    assert "getting-started/dokploy.md" in (ROOT / "mkdocs.yml").read_text()
     for needed in (
         "./detect-network.sh dokploy-network",
         "--profile backend up -d",
@@ -90,7 +100,7 @@ def test_dokploy_guide_is_linked_and_complete():
     ):
         assert needed in DOKPLOY, needed
     # the risk is prominent (a warning box before the first step) and the recovery is documented
-    warning = DOKPLOY.index("> [!WARNING]")
+    warning = DOKPLOY.index("!!! danger")
     assert warning < DOKPLOY.index("## 1.") and "404" in DOKPLOY[warning : DOKPLOY.index("## 1.")]
     assert "## Recovery: all sites 404" in DOKPLOY
 
@@ -102,8 +112,8 @@ def test_dokploy_guide_protects_both_entrypoints():
         assert entrypoints[name]["http"]["middlewares"] == ["openwaf@file"]
 
 
-def test_dokploy_exclusion_example_is_a_valid_command():
-    command = next(line for line in DOKPLOY.splitlines() if line.strip().startswith("openwaf exclusion add"))
+def test_false_positive_exclusion_example_is_a_valid_command():
+    command = next(line for line in FALSE_POSITIVES.splitlines() if line.strip().startswith("openwaf exclusion add"))
     args = cli.build_parser().parse_args(shlex.split(command)[1:])
     assert (args.rule, args.match, args.target) == ("tag:attack-sqli", "exact", "ARGS:sql")
     config.Exclusion(rules=args.rule, site=args.site, path=args.path, match=args.match, target=args.target)
@@ -126,29 +136,50 @@ def test_traefik_static_snippet():
 
 
 def test_docs_use_documentation_addresses_only():
-    """Dokploy's 10.0.1.0/24 is the one example subnet; 172.16.0.0/12 is the compose default."""
+    """Dokploy's 10.0.1.0/24 is the one example subnet; 172.16.0.0/12 is the compose default. Every page of the site."""
     allowed = [
         ipaddress.ip_network(n)
         for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "10.0.1.0/24", "172.16.0.0/12")
     ]
-    for text in (DOKPLOY, README, CONFIG_DOC, (ROOT / "deploy" / "traefik-static.yml").read_text()):
+    pages = [p.read_text() for p in sorted(DOCS.rglob("*.md"))]
+    for text in (README, *pages, (ROOT / "deploy" / "traefik-static.yml").read_text()):
         for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
             address = ipaddress.ip_address(found)
             assert address.is_loopback or address.is_unspecified or any(address in n for n in allowed), found
 
 
-def test_readme_mcp_example_uses_the_sdk_2_names():
-    example = re.search(r"```python\n(.*?)```", README, re.S).group(1)
-    compile(example, "README.md", "exec")
+def test_mcp_guide_example_uses_the_sdk_2_names():
+    example = re.search(r"```python\n(.*?)```", MCP_GUIDE, re.S).group(1)
+    compile(example, "docs/guides/mcp.md", "exec")
     assert "read_only_hint" in example and "is_error" in example and "structured_content" in example
     assert "readOnlyHint" not in example and "isError" not in example
 
 
 def test_every_plugin_option_is_documented():
-    """Every json option of the plugin's Config is in docs/configuration.md (plugin options table)."""
+    """Every json option of the plugin's Config is in docs/reference/plugin-options.md (plugin options table)."""
     source = (ROOT / "plugin" / "openwaf.go").read_text()
     struct = source[source.index("type Config struct") : source.index("}", source.index("type Config struct"))]
     options = re.findall(r'json:"([A-Za-z]+),omitempty"', struct)
     assert "settingsOnly" in options and "excludeRules" in options
     missing = [o for o in options if f"| `{o}` |" not in CONFIG_DOC]
-    assert not missing, f"docs/configuration.md is missing plugin options: {missing}"
+    assert not missing, f"docs/reference/plugin-options.md is missing plugin options: {missing}"
+
+
+def test_known_limitations_are_prominent():
+    """The 0.1.0 limitations page is in the nav, linked from the home page and both quick starts, and its body limits
+    are the ones deploy/docker-compose.yml gives the engine."""
+    assert "limitations.md" in (ROOT / "mkdocs.yml").read_text()
+    limits = (DOCS / "limitations.md").read_text()
+    for page in ("index.md", "getting-started/index.md", "getting-started/dokploy.md", "getting-started/traefik.md"):
+        assert "limitations.md" in (DOCS / page).read_text(), page
+    compose = (ROOT / "deploy" / "docker-compose.yml").read_text()
+    for name, default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_ARGUMENTS_LIMIT", "1000")):
+        assert f"{name}:-{default}" in compose and f"{name}={default}" in limits, name
+    assert "WordPress" in limits and "monitor mode" in limits
+
+
+def test_mcp_over_http_goes_through_the_ui():
+    """MCP over HTTP is documented as deploy/docker-compose.mcp.yml through the UI's SSH tunnel, like the override."""
+    override = (ROOT / "deploy" / "docker-compose.mcp.yml").read_text()
+    assert "http://127.0.0.1:8090/mcp" in override and "http://127.0.0.1:8090/mcp" in MCP_GUIDE
+    assert "docker-compose.mcp.yml" in MCP_GUIDE and "8091" not in MCP_GUIDE

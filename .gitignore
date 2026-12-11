@@ -8,3 +8,7 @@ __pycache__/
 deploy/.env
 deploy/data/
 .catalog/
+
+# documentation build (mkdocs build)
+/site/
+/.venv-docs/

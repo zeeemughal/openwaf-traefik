@@ -1,0 +1,65 @@
+# REST endpoints
+
+Only with `OPENWAF_API=on`. Every call except `GET /healthz` needs `Authorization: Bearer <token>`. Bodies are JSON;
+unknown query parameters are refused with `400`, invalid or unknown body fields with `422`. How to enable and call it:
+[REST API guide](../guides/rest-api.md).
+
+## Read
+
+| Method and path | Returns |
+|---|---|
+| `GET /healthz` | `{"ok": true}` (no token) |
+| `GET /api/status` | Engine, config, rules, logs, lists status, engine key and `engine_auth` (`enforced` / `not enforced` / `unknown`) - like `openwaf status` |
+| `GET /api/config` | The effective configuration with all defaults |
+| `GET /api/sites` | Configured and discovered sites, label settings applied / ignored |
+| `GET /api/logs?site=&ip=&action=attacks&rule_id=&hours=&limit=` | `{"events": [...]}` |
+| `GET /api/explain/{key}` | An event (unique id or number) or an IP explained, with exclusion suggestions |
+| `GET /api/stats?hours=24` | Event counts over time per label; top rules, IPs, countries, sites, categories (cached 30 s) |
+| `GET /api/audit?n=` | `{"entries": [...]}` - the audit trail |
+| `GET /api/rate-limits` | `{"rules": [...]}` |
+| `POST /api/validate` | Validate the current config, or `{"yaml": "..."}` |
+| `POST /api/test` | The canary; optional `{"url": "...", "host": "..."}` |
+
+Logs and statistics are served from the stored events even while `openwaf.yml` is invalid.
+
+## Change
+
+| Method and path | Body |
+|---|---|
+| `POST /api/apply` | - (dry run lists the rule files that would change) |
+| `PUT /api/sites/{host}` | `{"mode": "monitor", "paranoia": 2, "inbound_threshold": 0}` |
+| `DELETE /api/sites/{host}` | - |
+| `PUT /api/mode` | `{"mode": "block"}` |
+| `POST /api/ip/{allow\|block}` | `{"ip": "203.0.113.7"}` |
+| `DELETE /api/ip/{allow\|block}/{ip}` | - |
+| `POST /api/exclusions` | `{"rules": "942100", "site": "", "path": "", "match": "prefix", "target": "", "comment": ""}` |
+| `DELETE /api/exclusions/{n}` | optional: the exclusion you expect at position `n`, e.g. `{"rules": ["942100"]}` |
+| `PUT /api/custom-rules` | `{"rules": "SecRule ..."}` |
+| `POST /api/rate-limits` | a [rate limit](configuration.md#rate_limits-list-at-most-30) plus `"replace": true/false` |
+| `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
+| `DELETE /api/rate-limits/{name}` | - |
+| `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
+| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused - the content currently in `lists/<name>.refused.txt`, which a later automatic round can replace: re-check it right before accepting ([issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17); see [Countries and networks](../guides/countries-networks.md#a-refused-update))) |
+
+## Dry run and preview binding
+
+- Every change of `openwaf.yml` (and `POST /api/apply`) takes `?dry_run=true`: validated and generated, nothing
+  saved, applied, audited or collected, without waiting for the apply lock. The answer has the `diff` of
+  `openwaf.yml` (apply: the rule files that would change) and its `config_hash`.
+- Send that back as `?expect=<config_hash>` with the real change. It is refused with `409` (`stale_preview: true`)
+  if `openwaf.yml` changed since the preview.
+- `POST /api/lists/update` has no dry run and takes no `expect` (both refused with `400`).
+
+## Status codes
+
+| Code | Meaning |
+|---|---|
+| `400` | Invalid input or unknown query parameter |
+| `422` | Invalid request body or parameter type (unknown or missing fields) |
+| `401` | Missing or wrong token |
+| `404` | No such event (explain) |
+| `409` | Rejected: stale preview, invalid `openwaf.yml`, or the engine refused the new rules (they were rolled back) |
+| `502` | The canary request through Traefik failed |
+| `200` | Done; changing calls return `ok`, the `change`, the `apply` result and any `warnings` |
+
+Errors are JSON: `{"ok": false, "error": "...", ...}`.

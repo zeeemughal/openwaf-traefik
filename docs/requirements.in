@@ -1,0 +1,4 @@
+# Direct documentation dependencies. docs/requirements.txt (hashed) is compiled from this file:
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras -o docs/requirements.txt docs/requirements.in
+mkdocs==1.6.1
+mkdocs-material==9.8.2
