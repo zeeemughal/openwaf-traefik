@@ -57,7 +57,7 @@ services:
   # No docker.sock; no ports are opened unless you enable and publish them.
   openwaf-backend:
     profiles: ["backend"]
-    image: ghcr.io/zeeemughal/openwaf-backend:0.1.0   # this release (docker-compose.build.yml: from source)
+    image: ghcr.io/zeeemughal/openwaf-backend:0.1.1   # this release (docker-compose.build.yml: from source)
     container_name: openwaf-backend
     restart: unless-stopped
     environment:
@@ -119,7 +119,7 @@ services:
   # Published on 127.0.0.1 only (SSH tunnel); for remote access put it behind Traefik with auth (docs/guides/web-ui.md).
   openwaf-ui:
     profiles: ["ui"]
-    image: ghcr.io/zeeemughal/openwaf-ui:0.1.0        # this release (docker-compose.build.yml: from source)
+    image: ghcr.io/zeeemughal/openwaf-ui:0.1.1        # this release (docker-compose.build.yml: from source)
     container_name: openwaf-ui
     restart: unless-stopped
     read_only: true

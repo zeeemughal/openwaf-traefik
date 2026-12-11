@@ -98,5 +98,4 @@ time per request grows with it. In our tests, one 1 MiB request took more than 6
 `5000000`, compared to about 0.2 seconds at `1000000`. Keep the default unless you must, and raise it only as far as
 your largest legitimate request needs.
 
-The match limit is **not a CPU limit** at any value: some CRS regexes cost a lot of time without counting many
-steps. That is tracked separately.
+The match limit counts matching steps, so it is **not a CPU or time limit**; size the engine's CPU accordingly.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openwaf-traefik"
-version = "0.1.0"
+version = "0.1.1"
 description = "Backend for OpenWAF for Traefik: config -> ModSecurity/CRS rules, logs, lists, CLI, MCP server, REST API"
 license = "Apache-2.0"
 requires-python = ">=3.12"

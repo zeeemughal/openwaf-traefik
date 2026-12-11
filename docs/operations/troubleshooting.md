@@ -120,7 +120,7 @@ If many requests are blocked at once, switch to monitor mode first: `openwaf mod
 
 ## Requests with a body get 413 or 400
 
-A known limitation of 0.1.0 ([Known limitations](../limitations.md)): the engine refuses a body without files
+A known limitation ([Known limitations](../limitations.md)): the engine refuses a body without files
 (JSON, a form, text) larger than 128 KiB with `413`, and a body with more than 1000 fields with `400` - **also in
 monitor mode**. Saving in the WordPress block editor or Elementor is a typical case. If you need it, raise the limits in `deploy/.env` and re-create the engine:
 

@@ -1,8 +1,9 @@
-# Known limitations in 0.1.0
+# Known limitations
 
-0.1.0 is the first release of OpenWAF for Traefik. Read this page before you put it in front of a real site.
+OpenWAF for Traefik is in early development (current release: 0.1.1). Read this page before you put it in front of
+a real site. Items fixed in a release say so.
 
-!!! danger "Do not put 0.1.0 in front of a WordPress site you edit"
+!!! danger "Do not put OpenWAF in front of a WordPress site you edit"
     At the default settings, editing a WordPress site through OpenWAF fails: block editor (Gutenberg) saves,
     Elementor, saving large menus and WooCommerce products with many variations send request bodies that are too
     large or have too many fields (see below), and the engine refuses them - **also in monitor mode**. Visitors of
@@ -40,7 +41,7 @@ Proper body handling - inspect the first part and let the rest through, like AWS
 ## 2. WordPress editing is blocked at the defaults
 
 Because of limit 1, the block editor, Elementor, large menus and WooCommerce products with many variations fail when
-you save them. Normal page views, comments and logins work. **Do not put 0.1.0 in front of a WordPress site you
+you save them. Normal page views, comments and logins work. **Do not put OpenWAF in front of a WordPress site you
 edit.** Presets per app (WordPress, then other common apps) are planned.
 
 ## 3. Early development: test in monitor mode first
@@ -63,10 +64,12 @@ Do not use that log to find out who attacked you; use `openwaf logs`.
 
 ## 5. Very large text in one field is blocked as "not fully inspected"
 
+*Fixed in 0.1.1: in 0.1.0 such rules were skipped silently. What follows is how 0.1.1 behaves.*
+
 A CRS rule whose regular expression needs more matching steps than the engine's limit (`MODSEC_PCRE_MATCH_LIMIT`)
 is skipped for that field. In 0.1.0 the image's limit (100000) skipped rules 941200, 941350, 942190, 942230, 942240
 and 933210 from about 49 KB of ordinary text in one field, so an attack in such a field could go undetected
-([issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30)). Fixed in the next release:
+([issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30)). Since 0.1.1:
 
 - the default limit is now `1000000`, which covers every large WordPress / Elementor / menu / WooCommerce body we
   measured (up to 350 KB);
@@ -80,7 +83,7 @@ regex-heavy input - see the [environment variables](reference/environment.md).
 
 ## Also good to know
 
-- **The catalog plugin v0.1.0 does not work with 0.1.0.** It sends no engine key, so the engine refuses all its
+- **The catalog plugin v0.1.0 does not work with OpenWAF 0.1.0 and later.** It sends no engine key, so the engine refuses all its
   requests. Use the catalog plugin **v0.2.0** (the Dokploy quick start) or this repository's plugin.
 - **WebSocket messages are not inspected**, only the handshake that opens the connection.
 - **`openwaf.yml` loses its comments** when the CLI, the web UI, MCP or the REST API change it - and

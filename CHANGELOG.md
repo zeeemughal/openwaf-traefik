@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.1` and `ghcr.io/zeeemughal/openwaf-ui:0.1.1`
+  (`deploy/docker-compose.yml`); the engine image is unchanged, with new settings (below).
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.** The local plugin in
+  `plugin/` has only comment changes since 0.1.0.
+- Upgrade: `git checkout v0.1.1`, pull the images, `docker compose up -d` (it re-creates the engine for the new PCRE
+  settings), `openwaf apply` - see the upgrade guide.
+
 ### Security
 - **Requests the CRS could not fully inspect are blocked** (issue #30). A CRS rule whose regex hits the PCRE match
   limit is skipped for that value. At the image's default (`100000`) this happened from about 50 KB of ordinary text
@@ -20,8 +30,8 @@ All notable changes to this project are documented here. The format is based on
     `200005` (`TX:/^MSC_/` -> deny, also in monitor mode) is removed for monitor-mode requests (`4100007`). In
     block mode it still blocks; its events are categorised "Not fully inspected" too.
   - **Upgrade note:** if you raised `MODSEC_REQ_BODY_NOFILES_LIMIT`, text fields from about 350 KB now get `403`
-    "Not fully inspected" in block mode. A higher `MODSEC_PCRE_MATCH_LIMIT` lets them through, but the worst case per
-    request grows steeply with it - see the environment variables reference.
+    "Not fully inspected" in block mode. A higher `MODSEC_PCRE_MATCH_LIMIT` lets them through, but the engine's
+    work per request on regex-heavy input grows with it - see the environment variables reference.
 
 ### Documentation
 - **Documentation website** (MkDocs + Material for MkDocs, https://zeeemughal.github.io/openwaf-traefik/): quick
@@ -29,7 +39,8 @@ All notable changes to this project are documented here. The format is based on
   performance), architecture and security model. Built strictly with a link check on every pull request and
   published to GitHub Pages from `main`. The long README moved into the site; `docs/configuration.md`,
   `docs/dokploy.md`, `docs/ui.md` and `docs/DESIGN.md` are now under `docs/reference/`, `docs/getting-started/`,
-  `docs/guides/` and `docs/architecture/`.
+  `docs/guides/` and `docs/architecture/`. Upgrade, rollback, second-install and laptop notes from the release tests;
+  catalog plugin v0.2.0 as the Dokploy default; known limitations per release.
 
 ## [0.1.0] - 2026-12-11
 

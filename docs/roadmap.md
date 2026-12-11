@@ -29,7 +29,7 @@ add exclusions, and switch to block.
 
 | # | Item | What "done" means |
 |---|---|---|
-| 10 | **Real-traffic soak results and app presets** | Monitor-mode findings fixed; common apps (WordPress first - editing is blocked at the 0.1.0 defaults - then Laravel, Node APIs, OnlyOffice, dbgate) have presets or documented exclusions. |
+| 10 | **Real-traffic soak results and app presets** | Monitor-mode findings fixed; common apps (WordPress first - editing is blocked at the current defaults - then Laravel, Node APIs, OnlyOffice, dbgate) have presets or documented exclusions. |
 | 11 | **Engine update process** | New CRS / ModSecurity image versions tested by CI (false-positive and attack suites) before the pinned digest is bumped. |
 | 12 | **"Early development" warning removed** | Only after phases 1–3 are done. |
 
