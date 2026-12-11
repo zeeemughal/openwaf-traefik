@@ -41,7 +41,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `choices.py` | One source for modes, log actions, list names, limits and defaults used by CLI, MCP and API. |
 | `ruleids.py` | Named rule-id blocks inside 4100000-4199999 and the config limits derived from them. |
 | `sites.py`, `countries.py` | Host / wildcard matching, per-site modes; per-site country rules with inheritance. |
-| `generator.py` | Pure: `Config` -> `openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`, `openwaf-lists/*.txt`. |
+| `generator.py` | Pure: `Config` -> `openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`, `openwaf-gate.conf` (the engine key gate's digests), `openwaf-lists/*.txt`. |
 | `lint.py` | Structural checker for generated rules (the real check is `httpd -t` in the engine). |
 | `apply.py` | Swap files into the rules dir, compute the watcher's checksum, wait for `reload.json`, restore exactly on failure. |
 | `collector.py` | Audit log -> SQLite (incremental, rotation-safe, size cap), labels, queries. |
@@ -174,27 +174,32 @@ Made while building the backend (simplest secure option where the spec left a ch
   app on Dokploy - could call the engine directly with a forged `X-Real-Ip`, get that address rate-limited / banned
   and store forged events under it; and the inline `engineKey` was readable by every container through Traefik's
   API). Decisions:
-  - **Every** plugin -> engine request carries the key; the first three rules of `openwaf-before.conf` mask the header,
-    set `tx.openwaf_auth` when `t:sha1,t:hexEncode` of it matches an accepted digest (`@rx ^(?:current|previous)$`),
-    and refuse with **511** when the flag is missing (`&TX:OPENWAF_AUTH "@eq 0"` - a negated operator on a missing
-    header would never fire). Nothing before the refusal has side effects beyond TX: `openwaf-config.conf` only sets
-    TX variables (unit test); the image's crs-setup.conf (900xxx `setvar:tx.*`) and its 2000xx rules
-    (`ctl:requestBodyProcessor`) were checked by reading the pinned image, not by a test. The refusal has no tag or
-    msg (custom rules cannot reach it with `SecRuleRemoveByTag/ByMsg`) and is `nolog,noauditlog,ctl:auditEngine=Off` (also against `SecAuditLogRelevantStatus`); the collector
-    drops any status-511 entry anyway (the response status comes from the engine, unlike anything in the request
-    or messages a client could inject). `mod_remoteip` runs before ModSecurity and cannot be made conditional on the
-    key in Apache, so the protection is the order of the rules; the engine's own error / access log still shows a
-    refused request's forged address (documented).
-  - **No key = refuse everything** (fail closed): the engine's initial `openwaf-before.conf` refuses every request
-    until `deploy/engine-key.sh` (engine only) or the backend's first apply writes a digest. The backend creates the
-    key on its first real apply; a key file that exists but is invalid stops the apply (a broken file must not
-    take every site down). The key digest is left out of the preview hash (`config_hash`): creating or rotating the
-    key never makes a preview stale.
-  - **511 = engine unavailable** in the plugin (errorStatus / failOpen, logged as an authentication failure,
-    throttled), never passed on as a block. The status alone decides (the informative `X-OpenWAF-Engine-Auth`
-    header depends on `waf-vhosts.conf`, a single-file mount that can go stale). 511 is reserved: no deny status
-    in `openwaf.yml` and no custom rule may use it (with failOpen it would let the request through), nor set
-    `OPENWAF_*` environment variables.
+  - **The key gate, outside ModSecurity** (review of #22, round 3 - the decision after three rounds in which each
+    review found one more way for custom rules to remove or imitate a ModSecurity refusal rule: a quoted id, an id
+    split across a continuation line, an id ModSecurity's `atoi` wraps to 4108007 plus a `proxy:` that relays a
+    real 511). `engine/waf-vhosts.conf` has two layers in the engine container. **Outer**: the public ports
+    (`${PORT}`, `${SSL_PORT}`) with `SecRuleEngine Off`; `RewriteCond expr "! sha1(req('X-OpenWAF-Key')) =~
+    /${OPENWAF_KEY_RX}/"` -> `R=511` + `X-OpenWAF-Engine-Auth: refused`; otherwise `ProxyPass` to the inner listener
+    (`ProxyAddHeaders off`, `ProxyErrorOverride off`, the header unset on proxied answers). **Inner**:
+    `127.0.0.1:8081` (not reachable from the network), every generated and custom rule, `RemoteIPInternalProxy
+    127.0.0.1` - X-Real-Ip is trusted only from the gate. The digests are `Define OPENWAF_KEY_RX` in the generated
+    `openwaf-gate.conf` (a fourth managed file; its name matches none of the CRS plugin include patterns), included
+    after a fail-closed default; the watcher reloads on change like any rule file. Custom rules cannot reach the
+    outer layer: they are ModSecurity directives (allowlist; `<...>` sections and every Apache directive refused) in a
+    file ModSecurity includes. Measured in the spike with worst-case hand-written inner rules (`SecRuleRemoveById
+    1-2147483647`, the `proxy:` relay with a marker header, a rule that audit-logs every request it sees): keyless
+    requests got the gate's 511 and wrote 0 audit rows; 20 keyless forged requests under a rate rule were not
+    counted. Cost: about +1 ms GET p50, 1 MiB uploads unchanged, one more worker slot per request in flight.
+  - **No key = refuse everything** (fail closed): without `openwaf-gate.conf` the gate's default regex matches no
+    digest. The backend creates the key and the gate on its first real apply; `deploy/engine-key.sh` does it for an
+    engine without the backend. A key file that exists but is invalid stops the apply (a broken file must not take
+    every site down). The gate file and the key rule are left out of the preview hash (`config_hash`).
+  - **The refusal signal is 511 + `X-OpenWAF-Engine-Auth: refused`**, and the plugin needs both before it treats an
+    answer as "engine unavailable" (errorStatus / failOpen, logged as an authentication failure, throttled). The
+    gate unsets the header on everything it proxies, so a 511 from inside (a rule relaying another server, even one
+    sending the header) is an ordinary block - also with failOpen (e2e). 511 stays reserved in `openwaf.yml`.
+  - **Custom rules no longer guard authentication**: their checks (one line per directive, ids, status, literal tag /
+    msg selectors) protect OpenWAF's other generated rules; a closed grammar is a follow-up.
   - **Key from a file** (`engineKeyFile`), never from Traefik's dynamic configuration (Traefik's API shows that to
     whoever reaches it). The file lives in a subdirectory of Traefik's dynamic directory, which Traefik already
     mounts (Dokploy mounts only that and `traefik.yml`). Verified in Traefik v3.8.0's source: the file provider
@@ -218,9 +223,8 @@ Made while building the backend (simplest secure option where the spec left a ch
     digest out and removes the state only once the engine loaded those rules (`openwaf serve` checks every collect
     round). `status` (and `rules_in_sync`) uses the same digest set as the last apply, and reports a rotation in
     progress / an overdue previous key. e2e: 0 failed requests under load across a rotation.
-  - **Proof instead of enumeration** (review of #22): the custom-rule lint had been bypassed twice (quoted ids;
-    before that, comment continuations), so after every apply the backend asks the engine itself - keyless must get
-    511, keyed must not - and rolls back otherwise (`apply.apply_files(verify=...)`, result `unverified`); `status`
+  - **The post-apply check** (review of #22, a safety net behind the gate): after every apply the backend asks the
+    engine itself - keyless must get the gate's refusal (511 + header), keyed must not - and rolls back otherwise (`apply.apply_files(verify=...)`, result `unverified`); `status`
     repeats it (cached 30 s). That covers bypasses nobody listed (DetectionOnly, hand-edited files, a wrong digest).
     The check is not predictable (random host under `.invalid`, random path, random `X-Real-Ip`, plus real site
     hosts) and bounded to 15 s; an unreachable engine is `unknown`, not "not enforced". The lint still refuses what

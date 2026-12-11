@@ -275,13 +275,17 @@ address in `X-Real-Ip` (rate limits, bans, IP lists, countries, logs) and per-ap
 without authentication, any app could ban any visitor (rate limit with a penalty) or forge log entries under any
 address. So:
 
-- **Every plugin -> engine request carries the engine key** (`X-OpenWAF-Key`), and the first rules of
-  `openwaf-before.conf` refuse every request without a valid key with status **511** - before any rate counter, ban,
-  list or log rule runs. The refusal writes no audit log entry (`nolog`, `ctl:auditEngine=Off`), and the collector
-  also drops any entry with status 511 (defence in depth). The rules hold only the key's SHA-1 (`t:sha1,t:hexEncode`
-  of the header; ModSecurity 2 has no SHA-256, and a 256-bit random key makes SHA-1 preimages irrelevant); the
-  engine masks the header in its audit log. Status 511 is reserved: no rule in `openwaf.yml` may deny with it, and
-  custom rules may not use `status:511` or set `OPENWAF_*` environment variables.
+- **Every plugin -> engine request carries the engine key** (`X-OpenWAF-Key`), and the engine's **key gate** refuses
+  every request without a valid key with status **511** and `X-OpenWAF-Engine-Auth: refused`. The gate is not a
+  ModSecurity rule: it is the outer layer of `engine/waf-vhosts.conf` - the engine's public ports (8080 and the TLS
+  port 8443) with ModSecurity switched off, where Apache compares `sha1()` of the header with the accepted digests
+  (`openwaf-gate.conf`) and proxies only authenticated requests to the inner listener on `127.0.0.1:8081`, which holds
+  every ModSecurity rule and trusts `X-Real-Ip` only from `127.0.0.1`. So a request without the key **never reaches
+  ModSecurity**: no rate counter, ban, list or log rule sees it, no audit log entry is written (verified in e2e with
+  an inner rule that logs every request it sees), and **no custom rule can remove, change or imitate the check** -
+  not even hand-written ones (`SecRuleRemoveById 1-2147483647`, rules that relay a 511 from another server; e2e
+  section 50). The gate holds only the key's SHA-1 digests (a 256-bit random key makes SHA-1 preimages irrelevant);
+  the inner rules mask the header in the audit log.
 - **The plugin reads the key from a file** (`engineKeyFile`), never from Traefik's configuration, so Traefik's API
   (`/api/rawdata`, `/api/http/middlewares`, the dashboard) never shows it. The file is stat'ed at most every 2 s (no
   file access per request) and re-read when it changes; a missing or broken file keeps the last valid key.
@@ -298,53 +302,47 @@ address. So:
   `openwaf apply` with a permission message (the e2e suite runs the script as root and checks `999 600`).
 - **A missing or wrong key is "engine unavailable"**: the plugin answers `errorStatus` (or lets the request through
   uninspected with `failOpen`) and logs `engine authentication failed` (at most every 10 s per middleware) - never a
-  403 for every visitor. After a refusal it looks at the key file again within 250 ms.
-- **The key is created** by the backend's first `openwaf apply` (or `openwaf key`). Until then the engine's initial
-  rules refuse every request. Without the backend, `deploy/engine-key.sh <key dir> <rules dir>` creates the key and
-  writes its digest into `openwaf-before.conf` (keep its first three rules first in hand-written rule files).
-- **Rotation**: `openwaf key --rotate` applies rules that accept the new and the previous key, then replaces the key
-  file (the plugin picks it up within 2 s), and the first apply after `OPENWAF_KEY_ROTATION_GRACE` (300 s) drops the
-  previous key (`openwaf serve` does that on its own). `openwaf status` shows a rotation in progress and warns when
-  the previous key is still accepted after the grace period. Verified in the e2e suite under load: no failed request.
-  If the engine rejects the new rules, nothing changes; a key file that is not a valid key stops `openwaf apply` (it
-  is never overwritten without `--rotate`).
-- **Every apply checks it (a safety net, not the primary control).** Once the engine has loaded new rules, the
+  403 for every visitor. After a refusal it looks at the key file again within 250 ms. It takes only the gate's
+  answer as a refusal - 511 **and** `X-OpenWAF-Engine-Auth: refused`; the gate removes that header from everything it
+  proxies, so a 511 produced inside the engine (a rule relaying another server's answer) is an ordinary block, also
+  with `failOpen` (e2e).
+- **The key is created** by the backend's first `openwaf apply` (or `openwaf key`), which writes the key file and
+  `openwaf-gate.conf`. Until then the gate accepts no key: every request is refused. Without the backend,
+  `deploy/engine-key.sh <key dir> <rules dir>` creates the key and writes `openwaf-gate.conf`.
+- **Rotation**: `openwaf key --rotate` applies a gate (and rules) that accept the new and the previous key, then
+  replaces the key file (the plugin picks it up within 2 s), and the first apply after `OPENWAF_KEY_ROTATION_GRACE`
+  (300 s) drops the previous key (`openwaf serve` does that on its own). `openwaf status` shows a rotation in progress
+  and warns when the previous key is still accepted after the grace period. Verified in the e2e suite under load: no
+  failed request. If the engine rejects the new files, nothing changes; a key file that is not a valid key stops
+  `openwaf apply` (it is never overwritten without `--rotate`).
+- **Every apply checks it (a safety net, not the primary control).** Once the engine has loaded new files, the
   backend asks it (`OPENWAF_ENGINE_URL`): requests without the key - for a random host name, every configured site
   (up to three) and the canary host, each with a random path and a random `X-Real-Ip`, like a forged request - must
-  get 511, one with the backend's key must not. The check takes at most 15 s. Anything else rolls the apply back
-  (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the reason (`UNKNOWN` when the engine
-  cannot be reached) - whatever the cause: a
-  custom rule nobody foresaw, `MODSEC_RULE_ENGINE` other than `On` (`DetectionOnly` logs the refusal but does not
-  enforce it - keep it `On`; OpenWAF's monitor mode does not use it), hand-edited rule files, a digest that does not
-  match the key file. The status check runs at most every 30 s.
-- **Custom rules cannot touch it.** Every line is one directive: a line ending in a backslash (Apache would join it
-  with the next one, without a space: `41080\` + `07` is 4108007) is refused, so the lines checked are exactly the
-  lines the engine loads. Arguments are split like Apache does (quoted or bare): `SecRuleRemoveById`, `SecRuleUpdateActionById`, `SecRuleUpdateTargetById` and
-  `ctl:ruleRemoveById` / `ctl:ruleRemoveTargetById` may not name any id in OpenWAF's block 4100000-4199999 (in any
-  argument, list or range - `1-9999999` included). Directives and `ctl:` actions that select rules by tag or msg
-  (`SecRuleRemoveByTag/ByMsg`, `SecRuleUpdateTargetByTag/ByMsg`, `ctl:ruleRemove*ByTag/ByMsg`) take a regex: only
-  literal text is accepted (no `[ ] \ ( ) { } | . * + ? ^ $` - Python and the engine's PCRE do not read every regex
-  the same way, e.g. `[[:alpha:]]`), and it is refused if it occurs in a tag or msg of the rules actually generated.
-  A `status:` must be three plain digits (100-599) and not 511 - ModSecurity reads the leading digits, so
-  `status:511abc` would be 511. The authentication rules have no tag and no msg, so no such pattern
-  reaches them - verified in the engine: `SecRuleRemoveByMsg "."` and `SecRuleRemoveByTag "."` remove other rules but
-  a request without the key still gets 511; `ctl:ruleRemoveById=4108007` and `ctl:ruleEngine=Off` in a custom rule run
-  after the refusal and cannot undo it (e2e section 50).
-- **Every mode.** OpenWAF's monitor mode (global or per site) only raises the CRS threshold, and a site `off`
-  switches the engine off with rules that run after the refusal: requests without the key are refused in every mode
-  (e2e: global monitor, site monitor, site off).
+  get the gate's refusal (511 and the header), one with the backend's key must not. The check takes at most 15 s.
+  Anything else rolls the apply back (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the
+  reason (`UNKNOWN` when the engine cannot be reached). It catches what the gate itself cannot know: an old
+  `engine/waf-vhosts.conf` without the gate, a missing or hand-edited `openwaf-gate.conf` (e2e: a gate file that
+  accepts anything is reported, and `openwaf apply` writes the right one again), a digest that does not match the key
+  file. The status check runs at most every 30 s.
+- **Custom rules no longer guard authentication.** They are still checked (each line is one directive -
+  continuation lines are refused; ids in OpenWAF's block 4100000-4199999, `status:511` and tag / msg selectors that
+  match OpenWAF's rules are refused), but that protects OpenWAF's other generated rules, not the gate. Those checks
+  are a list of known cases (three review rounds each found one more); a closed grammar for custom rules is planned.
+- **Every mode.** The gate is outside ModSecurity, so OpenWAF's monitor mode (global or per site), a site `off` and
+  even `MODSEC_RULE_ENGINE=DetectionOnly` do not change it: requests without the key are refused in every mode (e2e:
+  global monitor, site monitor, site off).
 - **One key** authenticates the plugin and gates per-app settings.
 - `openwaf status` (with `OPENWAF_TRAEFIK_API`) warns when the key is visible in Traefik's API, when a middleware
   still has an inline `engineKey`, and when an inspecting middleware has no `engineKeyFile`.
 
 **Limits of this protection** (documented, not solved here):
-- `mod_remoteip` runs before ModSecurity, so the engine's own **error and access logs** (container stdout / stderr)
-  show the forged `X-Real-Ip` of refused requests; the audit log, the events database, rate counters and bans do
-  not. Apache cannot make `mod_remoteip` depend on the key; the protection relies on the order of the rules.
-- A refusal ends phases 1-4, but phase 5 (logging) rules still run: a custom rule in `phase:5` that counts or
-  logs would see refused requests too (OpenWAF's own rules have none; custom rules cannot open its collections).
-- The image's health check (`/healthz`) gets 511 too; it only checks that the request completed, so the container
-  stays healthy (no exemption: it would be an uninspected path).
+- The engine's own **access log** (container stdout) shows refused requests with the sending container's address
+  as seen by the gate (`mod_remoteip` applies `X-Real-Ip` from Traefik's network range there); the audit log, the
+  events database, rate counters and bans never see them.
+- The image's health check (`/healthz`) gets the gate's 511 too; it only checks that the request completed, so the
+  container stays healthy (no exemption needed).
+- Cost of the second layer (measured, see the pull request): about +1 ms at the median for a small GET; 1 MiB
+  uploads unchanged within noise; one more worker slot per request in flight.
 - Whoever can read the key file (root on the host, the Traefik and backend containers) or the Traefik container's
   memory can authenticate. Any code that can write the key subdirectory (the backend) can also drop a `.yml` file
   there that Traefik loads - the backend is trusted with Traefik's routes in this layout. Where you can add a mount

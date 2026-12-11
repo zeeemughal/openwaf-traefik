@@ -175,13 +175,16 @@ instance is skipped (logged; `openwaf sites` shows it) - tune those apps in `ope
 ### Engine key
 Every container on Traefik's network can reach the engine, and the engine trusts the visitor address in `X-Real-Ip`
 (rate limits, bans, IP lists, logs) and the per-app settings in `X-OpenWAF-*` headers. So the plugin sends a secret
-**engine key** with every engine request, and the engine **refuses every request without it** (status 511) before
-anything is counted, banned or logged - another app on the network cannot ban your visitors or forge log entries.
+**engine key** with every engine request, and the engine's **key gate refuses every request without it** (status
+511) - an Apache layer in front of ModSecurity, so a request without the key never reaches any rule: nothing is
+counted, banned or logged, and no rule (not even a custom one) can switch the check off. Another app on the network
+cannot ban your visitors or forge log entries.
 
 - The backend creates the key on the first `openwaf apply` (or `openwaf key`) in `/engine-key/engine-key`: mount a
   **subdirectory of Traefik's dynamic configuration directory** there (`OPENWAF_KEY_DIR` in `deploy/.env`, e.g.
   `/etc/dokploy/traefik/dynamic/openwaf` on Dokploy) - only that subdirectory, never the whole directory, and as a
-  directory (a single-file bind mount goes stale when the key is replaced). The rules hold only the key's SHA-1.
+  directory (a single-file bind mount goes stale when the key is replaced). The gate (`openwaf-gate.conf`) holds only
+  the key's SHA-1.
 - The middleware reads it: `engineKeyFile: <the same file, as Traefik sees it>`. The key is never in Traefik's
   configuration, so Traefik's API (`/api/rawdata`, `/api/http/middlewares`, the dashboard) never shows it. The
   inline option `engineKey` was removed (the plugin refuses it); `openwaf status` warns if the key shows up in the API.
@@ -192,8 +195,8 @@ anything is counted, banned or logged - another app on the network cannot ban yo
 - `openwaf key --rotate`: the engine accepts the new and the previous key, the new file replaces the old one (the
   plugin re-reads it within seconds), the previous key is dropped after `OPENWAF_KEY_ROTATION_GRACE` (300 s) - no
   request fails.
-- Engine without the backend: `deploy/engine-key.sh <key dir> <rules dir>` creates the key and writes its digest into
-  `openwaf-before.conf`. Until then the engine refuses every request.
+- Engine without the backend: `deploy/engine-key.sh <key dir> <rules dir>` creates the key and writes
+  `openwaf-gate.conf`. Until then the engine refuses every request.
 
 Needs this repository's plugin (or the catalog plugin v0.2.0): older plugins send no key, so every request is refused.
 Details and the limits of this protection: [docs/configuration.md](docs/configuration.md#engine-key).

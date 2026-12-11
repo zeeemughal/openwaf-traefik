@@ -13,9 +13,12 @@ First release.
 - **Engine authentication (breaking for every install and the plugin):** any container on Traefik's network (on
   Dokploy: every app) could call the engine directly with a forged `X-Real-Ip`, get any visitor rate-limited or
   banned and store forged events under any address; and the plugin's inline `engineKey` was readable through
-  Traefik's API. Now **every** plugin -> engine request carries the engine key and the engine refuses everything
-  else with **511** before any rate counter, ban or log entry (no audit log entry; the collector drops status-511
-  entries too). The plugin reads the key from a file (**`engineKeyFile`**, re-read when it changes, no Traefik
+  Traefik's API. Now **every** plugin -> engine request carries the engine key, and the engine's **key gate** - an
+  Apache layer on the public ports with ModSecurity off, in front of an inner listener on 127.0.0.1 that runs every
+  rule - refuses everything else with **511** + `X-OpenWAF-Engine-Auth: refused` before ModSecurity sees it: no rate
+  counter, ban or log entry, and no custom rule can remove or imitate the check (`engine/waf-vhosts.conf` changed -
+  mount the new file; the digests are in the generated `openwaf-gate.conf`). The plugin treats only that answer as
+  "engine unavailable"; a 511 from inside the engine is a block. The plugin reads the key from a file (**`engineKeyFile`**, re-read when it changes, no Traefik
   restart) in a subdirectory of Traefik's dynamic configuration directory; the backend writes it there
   (**`OPENWAF_KEY_DIR`** in `deploy/.env`, mounted at `/engine-key`, required by `deploy/docker-compose.yml`) on its
   first `openwaf apply`. **The inline `engineKey` option was removed** (the plugin refuses it); `engineKeyFile` is
@@ -25,16 +28,16 @@ First release.
   stays accepted for `OPENWAF_KEY_ROTATION_GRACE`, default 300 s; `openwaf labels key [--new]` is an alias; the key is
   never printed), `deploy/engine-key.sh` (engine without the backend), `openwaf status` warns when the key is visible
   in Traefik's API, when a middleware has an inline `engineKey` or no `engineKeyFile`, and about an overdue rotation.
-  Status 511 is reserved (no deny status, no `status:511` / `setenv:OPENWAF_*` in custom rules). The engine's
-  initial `openwaf-before.conf` refuses every request until a key digest is in it - copy the new file. Needs this
+  Status 511 is reserved (no deny status, no `status:511` / `setenv:OPENWAF_*` in custom rules). Until the
+  backend's first apply (or `deploy/engine-key.sh`) writes `openwaf-gate.conf`, the gate refuses every request. Needs this
   repository's plugin or the catalog plugin **v0.2.0** (v0.1.0 sends no key). e2e: forged requests from another
   container (no 429, no event), the key not in `/api/rawdata` / `/api/http/middlewares`, wrong / missing key, key
   rotation under load with 0 failed requests. **Every apply proves engine authentication** against the running
   engine (`OPENWAF_ENGINE_URL`): a request without the key must get 511, one with it must not - otherwise the apply is
-  rolled back and `openwaf status` reports `engine authentication not enforced`. Custom rules: continuation lines are
+  rolled back and `openwaf status` reports `engine authentication not enforced` (a safety net behind the gate). Custom rules: continuation lines are
   refused (the lines checked are the lines loaded), ids are parsed like Apache does (quoted ids, lists, ranges,
   `ctl:ruleRemove*`), a `status` must be 3 plain digits and not 511, tag / msg selectors must be literal text not
-  found in the generated rules - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
+  found in the generated rules (protecting OpenWAF's other rules; authentication no longer depends on it) - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
   engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
   Docs: [configuration](docs/configuration.md#engine-key),
   [Dokploy](docs/dokploy.md).
