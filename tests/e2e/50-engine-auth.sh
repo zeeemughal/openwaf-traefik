@@ -215,6 +215,16 @@ check "the TLS port: with the key it passes the gate" \
   test "$(gate_answer https://waf:8443/ "X-OpenWAF-Key=$ENGINE_KEY")" = "200 -"
 check "the inner listener is not reachable from the network" \
   sh -c "docker compose exec -T neighbour wget -q -T 3 -O /dev/null http://waf:8081/ 2>&1 | grep -q -i 'refused\|timed out'"
+# the gate passes the URI exactly as received (nocanon): the inner rules inspect the raw path, as with one layer
+raw_status() { gate_answer "http://waf:8080$1" "X-OpenWAF-Key=$ENGINE_KEY" | cut -d' ' -f1; }
+for path in /static/%2e%2e/admin.php /a/%2e%2e/b /a/.%2e/b; do
+  check "raw URI to the inner rules: keyed $path blocked (403, like one layer)" test "$(raw_status "$path")" = 403
+done
+check "raw URI: keyed /x/%25%32%65%25%32%65/y allowed (200, like one layer)" \
+  test "$(raw_status /x/%25%32%65%25%32%65/y)" = 200
+check "raw URI: keyless still the gate's 511" test "$(gate_answer "http://waf:8080/a/%2e%2e/b")" = "511 refused"
+check "the engine key never reaches the allow backend (every request it logged: key=-)" sh -c \
+  "docker compose logs allow 2>&1 | grep -q 'key=' && ! docker compose logs allow 2>&1 | grep 'key=' | grep -qv 'key=-\$'"
 # a 511 produced inside (a rule relaying another server's answer, even one that sends the gate's header) is a block:
 # the gate strips the header from proxied answers, and the plugin needs both - so failOpen never lets it through
 check "relay rule: in the rules and reloaded" \
