@@ -112,22 +112,25 @@ expect "the working key: attack blocked" 403 $A "$U/?q=$SQLI"
 echo "== engine authentication: key rotation under load"
 load_start() { # parallel requests through Traefik (normal pages) until load_stop
   rm -f run/load.stop run/load.txt
+  load_pids=()
   local w
   for w in 1 2 3 4; do
     # one write per line (printf), so the four writers never interleave inside a line
     (while [ ! -e run/load.stop ]; do printf '%s\n' "$(http_code -m 10 -H "Host: $A" "$U/load/?w=$w")" >> run/load.txt; done) &
+    load_pids+=($!)
   done
 }
-load_stop() { # prints "<requests> <failed>"
-  touch run/load.stop
-  wait
-  printf '%s %s\n' "$(grep -c . run/load.txt)" "$(grep -c -v '^200$' run/load.txt)"
+load_stop() { # sets total / failed. Not in $(...): a subshell cannot wait for the loops (bash 5.2 then loops on
+  touch run/load.stop # "not a child of this shell")
+  wait "${load_pids[@]}"
+  total=$(grep -c . run/load.txt)
+  failed=$(grep -c -v '^200$' run/load.txt)
 }
 load_start
 sleep 2
 ow apply >/dev/null
 sleep 2
-read -r total failed <<< "$(load_stop)"
+load_stop
 check "baseline: a plain apply (graceful reload) under load: $total requests, $failed failed" \
   test "$total" -gt 20 -a "$failed" = 0
 old_key=$(current_key)
@@ -143,7 +146,7 @@ check "during the grace period the engine accepts both keys" sh -c \
 sleep 8   # OPENWAF_KEY_ROTATION_GRACE=10 in the e2e stack
 check "after the grace period an apply drops the previous key" ow apply
 sleep 2
-read -r total failed <<< "$(load_stop)"
+load_stop
 check "rotation under load: $total requests, $failed failed" test "$total" -gt 20 -a "$failed" = 0
 check "no authentication failure of the main middleware during the rotation" \
   test "$(dc logs traefik 2>&1 | grep -c "\[waf@file\] engine authentication failed")" = "$auth_failures_before"
