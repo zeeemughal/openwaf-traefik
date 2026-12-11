@@ -57,7 +57,7 @@ whatever visitor address the sender put into `X-Real-Ip`. It is a file inside th
 ```sh
 docker compose exec openwaf-engine grep ' 511 ' /var/log/apache2/access.log
 ```
- Do not use that log to find out who attacked you; use `openwaf logs`.
+Do not use that log to find out who attacked you; use `openwaf logs`.
 
 ## Also good to know
 

@@ -36,7 +36,7 @@ Not a problem: one `ERR middleware "openwaf@file" does not exist` for `routerNam
 Traefik start (its internal router starts before the file provider has loaded).
 
 **Traefik keeps restarting** (`docker ps` shows `Restarting`, the log shows `Command error` /
-`http cannot be a standalone element`): an entrypoint has an empty `http:` or `middlewares:`, usually after
+`http cannot be a standalone element`): an entrypoint's `http:` holds only an empty `middlewares:`, usually after
 `- openwaf@file` was removed by hand. Fix the file as in
 [Take the middleware off the entrypoints](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints).
 

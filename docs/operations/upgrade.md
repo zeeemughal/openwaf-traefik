@@ -8,21 +8,25 @@ configuration come from the Git repository: use the release tag, so they match t
 
 ## Use the same compose files and profiles every time
 
-Every `docker compose` command below must name the **same files and profiles as your running install**. Set them
-once in your shell, then copy the commands as they are:
+Every `docker compose` command below must name the **same files and profiles as your running install**. Define a
+small shell function once (works in bash and zsh), then copy the commands as they are. Pick the line that matches
+your install:
 
 ```sh
 cd openwaf-traefik/deploy
-C="docker compose --profile backend"                  # released images, no web UI
-# C="docker compose --profile backend --profile ui"   # with the web UI
+wafc() { docker compose --profile backend "$@"; }                   # released images, no web UI
+# wafc() { docker compose --profile backend --profile ui "$@"; }    # with the web UI
 # Built from source and/or MCP over HTTP? Name every file, including your override file if you have one:
-# C="docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.mcp.yml -f docker-compose.override.yml --profile backend --profile ui"
+# wafc() { docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.mcp.yml -f docker-compose.override.yml --profile backend --profile ui "$@"; }
+wafc ps                                                               # check: your containers are listed
 ```
+
+The function lasts until you close the shell; define it again in a new one.
 
 !!! warning "Explicit `-f` files and `docker-compose.override.yml`"
     Without `-f`, compose reads `docker-compose.yml` **and** `docker-compose.override.yml`. As soon as you name one
     file with `-f`, it reads only the files you name: add `-f docker-compose.override.yml` yourself, or its settings
-    silently disappear. With the build file, add `--build` to `up -d` (or run `$C build` first).
+    silently disappear. With the build file, add `--build` to `up -d` (or run `wafc build` first).
 
 A profile left out (for example `--profile ui` when the UI runs) can make compose stop half-way, with the engine
 stopped - every site `502` until you fix it ([stuck containers](#stuck-containers-after-a-failed-up)).
@@ -32,9 +36,9 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 ```sh
 git fetch --tags
 git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.0
-$C pull                                            # or `$C build` when you build from source
-$C up -d                                           # add --build when you build from source
-$C up -d --force-recreate openwaf-engine           # loads the new engine/*.conf files
+wafc pull                                            # or `wafc build` when you build from source
+wafc up -d                                           # add --build when you build from source
+wafc up -d --force-recreate openwaf-engine           # loads the new engine/*.conf files
 docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
 ```
 
@@ -89,7 +93,7 @@ start (its internal router starts before the file provider has loaded); ignore t
 ## Upgrading an install from before 0.1.0
 
 0.1.0 adds [engine authentication](../guides/engine-key.md): the engine refuses every request without the engine
-key. **The `511` window starts at `$C up -d`** (step 3): from then on the old plugin's requests are refused and
+key. **The `511` window starts at `wafc up -d`** (step 3): from then on the old plugin's requests are refused and
 visitors get `511`, until the new plugin with `engineKeyFile` is loaded (step 5). To avoid that, take the WAF out of
 Traefik's path for that time - your sites are unprotected meanwhile, so prepare everything first. In this order:
 
@@ -98,13 +102,13 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.0`, then **get the new images first**: `$C pull` (released images) or
-      `$C build` (if you built from source before, keep building: the build file in `$C`). A build takes minutes;
+    - `git fetch --tags && git checkout v0.1.0`, then **get the new images first**: `wafc pull` (released images) or
+      `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
-   ([exact edit](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints) - never leave an empty
-   `middlewares:` or `http:`, Traefik crash-loops on it) and restart Traefik.
-3. `$C up -d`, `$C up -d --force-recreate openwaf-engine` (the engine with the key gate),
+   ([exact edit](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints) - remove the emptied
+   `middlewares:` and `http:` keys too: an `http:` holding only an empty `middlewares:` makes Traefik crash-loop) and restart Traefik.
+3. `wafc up -d`, `wafc up -d --force-recreate openwaf-engine` (the engine with the key gate),
    `docker exec openwaf-backend openwaf apply` (creates the key and the gate file).
 4. **In Traefik's dynamic `openwaf.yml`**: remove `engineKey: ...` if you had it (the plugin now refuses a middleware
    with it), and add `engineKeyFile:` with the key's path inside the Traefik container. Check with
@@ -140,8 +144,8 @@ cd openwaf-traefik
 git tag                              # pick the release you ran before
 git checkout <previous tag>          # or a commit
 cd deploy
-$C up -d                             # the SAME files and profiles as the running install (see the top of this page)
-$C up -d --force-recreate openwaf-engine   # back to the older engine/*.conf
+wafc up -d                             # the SAME files and profiles as the running install (see the top of this page)
+wafc up -d --force-recreate openwaf-engine   # back to the older engine/*.conf
 docker exec openwaf-backend openwaf apply
 ```
 
@@ -164,7 +168,7 @@ If `docker compose up -d` stopped half-way, it can leave containers named `<id>_
 ```sh
 docker ps -a --format '{{.Names}}\t{{.Status}}' | grep -E '^[0-9a-f]+_'   # e.g. f8f0b415c544_openwaf-backend
 docker rm <each of those names>
-$C up -d                             # with the right files and profiles
+wafc up -d                             # with the right files and profiles
 ```
 
 An empty network left behind by the older version (`docker network ls`) can be removed with

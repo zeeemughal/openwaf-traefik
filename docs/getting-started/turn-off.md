@@ -76,10 +76,11 @@ dynamic `openwaf.yml`.
 
 ### Take the middleware off the entrypoints
 
-!!! danger "Do not leave an empty `middlewares:` or `http:` behind"
-    Deleting only the `- openwaf@file` lines leaves `middlewares:` (and on Dokploy's `web` entrypoint also `http:`)
-    empty. Traefik v3.8 then refuses its configuration (`http cannot be a standalone element`) and restarts again and
-    again - **every site is down**. Remove the emptied keys too.
+!!! danger "Do not leave `http:` with only an empty `middlewares:` under it"
+    Deleting only the `- openwaf@file` lines leaves `middlewares:` empty. Where `http:` holds nothing else (Dokploy's
+    `web` entrypoint), Traefik v3.8 then refuses its configuration (`http cannot be a standalone element`) and restarts
+    again and again - **every site is down**. (An empty `middlewares:` next to `tls:`, or an empty `http:`, starts
+    fine.) Remove the emptied keys anyway - that is safe in every case.
 
 Under each entrypoint, remove the `middlewares:` key together with its `- openwaf@file` line. If `http:` has nothing
 left under it, remove `http:` too. Before (Dokploy, with `websecure` also holding `tls`):
@@ -116,6 +117,6 @@ entryPoints:
 (Other middlewares of your own stay in the list; then only the `- openwaf@file` line goes.) Keep the other keys as
 they are in your file - this is only an example. After the restart, check that Traefik stays up (`Up`, not
 `Restarting`) and logs no `Command error`, as in the commands above. If it crash-loops, open the file again and look
-for an empty `http:` or `middlewares:`.
+for an `http:` that holds only an empty `middlewares:`.
 
 To remove OpenWAF completely after that: `cd openwaf-traefik/deploy && docker compose --profile backend --profile ui down`.

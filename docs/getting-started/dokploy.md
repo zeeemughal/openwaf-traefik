@@ -63,7 +63,7 @@ subfolder of Traefik's dynamic configuration directory:
 sudo mkdir -p /etc/dokploy/traefik/dynamic/openwaf
 sudo chown 999:999 /etc/dokploy/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
 sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik must be able to list it
-echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' | sudo tee -a .env   # works on a root-owned checkout too
+echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' | sudo tee -a .env
 ```
 
 The backend mounts only this folder, never the directory with every app's routes. Traefik loads only `.yml` /
@@ -183,7 +183,7 @@ else mentioning the plugin is a problem: see [Recovery](#recovery-all-sites-404)
 
 !!! tip "Undo"
     Take the middleware off both entrypoints - remove `middlewares:` with its `- openwaf@file` line, and `http:` if
-    it is then empty ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints)); an empty `http:` makes Traefik crash-loop - and restart Traefik: your
+    it is then empty ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints)); an `http:` holding only an empty `middlewares:` makes Traefik crash-loop - and restart Traefik: your
     sites are back without the WAF. To remove it completely, also delete the `plugins` block and the dynamic
     `openwaf.yml`.
 
@@ -276,6 +276,6 @@ docker restart dokploy-traefik
 docker exec openwaf-backend openwaf test
 ```
 
-**Emergency without the plugin:** take the middleware off both entrypoints ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints) - never leave
-an empty `middlewares:` or `http:`) **and** remove the `plugins` (or `localPlugins`) block from `traefik.yml`, then
+**Emergency without the plugin:** take the middleware off both entrypoints ([exact edit](turn-off.md#take-the-middleware-off-the-entrypoints) - remove the
+emptied `middlewares:` and `http:` keys too) **and** remove the `plugins` (or `localPlugins`) block from `traefik.yml`, then
 restart Traefik. The sites are back online, **unprotected**.
