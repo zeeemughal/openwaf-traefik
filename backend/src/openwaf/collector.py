@@ -242,7 +242,7 @@ def categorize(messages: list[Message], action_message: str = "") -> str:
     for tag, name in CATEGORY_TAGS:
         if tag in tags:
             return name
-    if NATIVE_BODY_LIMIT_RE.search(action_message):
+    if NATIVE_BODY_LIMIT_RE.search(action_message) or any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages):
         return "Body limit"
     for message in messages:
         if message["id"] == "200002" and ARGS_ERROR_RE.search(message["data"]):
@@ -269,7 +269,10 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     audit_data = entry.get("audit_data", {}) or {}
     messages = parse_messages(audit_data.get("messages", []))
     action = audit_data.get("action", {}) or {}
-    intercepted = bool(action.get("intercepted"))
+    status = (entry.get("response") or {}).get("status")
+    # the engine's own 413 above its ceilings: no rule, no action - only its message and the status
+    native = status == 413 and any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages)
+    intercepted = bool(action.get("intercepted")) or native
     real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
     own_hit = any(m["id"].startswith("41") for m in real)
     rate_hit = any("openwaf/ratelimit" in m["tags"] for m in real)

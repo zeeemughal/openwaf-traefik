@@ -58,16 +58,18 @@ The same from the [web UI's API](rest-api.md) (`PUT /api/limits`, `PUT /api/site
 
 ## Path limits
 
-A path limit belongs to one site: it never applies to another host, and a wildcard site's (`*.example.com`) never to
-a host configured on its own.
+A path limit belongs to one site: it never applies to another host. A wildcard site's limits (`*.example.com`) never
+apply to a host configured as a site of its own.
 
 - **A raised limit** (above the site's) applies only when the request path is exactly the configured path as the
   client sent it: no encoded characters (`%`), no backslash, no `;`, no empty segment (`//`), no `/./` or `/../`, and
   the same case. `/UPLOAD`, `/%75pload`, `//upload`, `/upload;x` and `/x/../upload` get the site's limit. So
   nobody can borrow a large limit for another path by spelling it differently.
-- **A lowered limit** applies to every spelling of the path (decoded, normalised, any case).
-- `prefix` matches the path and everything below it at a segment boundary (`/api` matches `/api` and `/api/v1`, not
-  `/apix`); `exact` only the path; `regex` is anchored at both ends.
+- For a raised limit, `prefix` matches the path and everything below it at a segment boundary (`/api` matches `/api`
+  and `/api/v1`, not `/apix`); `exact` only the path; `regex` is anchored at both ends.
+- **A lowered limit** applies to every spelling of the path (decoded, normalised, any case), and more broadly:
+  `prefix` to every path that starts with it (`/contact` also lowers `/contacts`), `regex` wherever it is found in
+  the path. Lowering too much is the safe side.
 - When several path limits match, a lowered one wins over a raised one.
 
 ## What you see when a request is refused

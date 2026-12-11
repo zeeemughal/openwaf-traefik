@@ -33,9 +33,10 @@ All notable changes to this project are documented here. The format is based on
   errors are logged instead. Block mode keeps `200002`. A multipart body whose non-file part exceeds the ceiling
   still gets the engine's `413` in monitor mode.
 - A body without `Content-Length` (chunked, only possible when calling the engine directly) is refused with `400`.
-- `engine/waf-vhosts.conf`: the key gate passes the request line as it received it to the inner rules
-  (`X-OpenWAF-Request-Line`, set by the gate, never taken from the client) - Apache's `ProxyPass` matches `//` like
-  `/`. Mount the new file; without it no path limit is raised (the site's limit applies).
+- `engine/waf-vhosts.conf`: the key gate judges the path of the request line it received and tells the inner rules
+  (`X-OpenWAF-Raw-Path: clean|unclean`, always set by the gate, a client's value is replaced) - Apache's
+  `ProxyPass` matches `//` like `/`, so the inner layer cannot see it. Mount the new file; without it no path limit
+  is raised (the site's limit applies).
 
 ### Security
 - **Requests the CRS could not fully inspect are blocked** (issue #30). A CRS rule whose regex hits the PCRE match

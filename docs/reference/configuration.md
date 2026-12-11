@@ -184,8 +184,9 @@ refused (fail closed), in monitor mode only logged. Guide: [Body size and field 
 | `body_bytes` | `131072` (128 KiB) | Non-file body data in bytes: a JSON, form, XML or text body, or the parts of a multipart body that are not files. 1024-1048576. Larger: `413`, log category "Body limit". |
 | `args` | `1000` | Fields: query-string arguments plus body arguments (form fields, JSON keys). 1-5000. More: `400`, log category "Too many fields". |
 
-The same two options per site (`sites.<host>.limits`, `0` = the global limit; an exact host that is not set inherits
-a matching wildcard site's limit first), plus path limits:
+The same two options per site (`sites.<host>.limits`, `0` = the global limit), plus path limits. A wildcard site's
+limits apply to the hosts it matches except those configured as sites of their own (they have their own limits or
+the global ones).
 
 ```yaml
 limits: {body_bytes: 65536, args: 500}          # global: lower than the defaults
@@ -211,7 +212,9 @@ Per path (`sites.<host>.limits.paths`, at most 199 in all sites):
 A path limit **above** the site's applies only when the request's raw path is exactly the configured path: no
 encoded characters (`%`), backslashes, `;` path parameters, empty segments (`//`) or dot segments (`/./`, `/../`),
 case-sensitive. `/UPLOAD`, `/%75pload`, `//upload` or `/x/../upload` get the site's limit. A path limit **below** the
-site's applies to every spelling of the path (decoded, normalised, case-insensitive). When several path limits
+site's applies to every spelling of the path (decoded, normalised, case-insensitive) and matches more broadly:
+`prefix` = every path starting with it (`/tiny` also lowers `/tinything`), `regex` = found anywhere in the path. When
+several path limits
 match, a lower one wins over a raised one, the smallest lower one over the others, the largest raised one over
 smaller ones. Path limits never apply to another site (a wildcard site's never to an exact host configured on its
 own).

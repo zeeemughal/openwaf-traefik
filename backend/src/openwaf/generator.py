@@ -463,12 +463,13 @@ ARGS_TAGS = "tag:'openwaf',tag:'openwaf/too-many-fields'"
 WOULD_BLOCK = " (monitor mode: would be blocked)"
 # a request target whose path a decoder or path normaliser could read as another path: encoded characters,
 # backslashes, `;` path parameters, empty segments, dot segments - and any absolute-form target (`http://...`). A
-# raised limit never applies to such a request. Checked on REQUEST_URI_RAW (the gate proxies with nocanon) and on the
-# request line exactly as the gate received it (REQUEST_LINE_HEADER, set by engine/waf-vhosts.conf: ProxyPass
-# matches `//` like `/`, so the inner layer sees `/big` for `//big`). Without that header no limit is raised.
+# raised limit never applies to such a request. Checked on REQUEST_URI_RAW (the gate proxies with nocanon), and by
+# the gate itself on the request line it received (engine/waf-vhosts.conf: ProxyPass matches `//` like `/`, so the
+# inner layer sees `/big` for `//big`): it sets RAW_PATH_HEADER to `clean` or `unclean` - a word, so the CRS rules
+# that inspect request headers find nothing in it. Without that header no limit is raised.
 PATH_CONFUSION_RX = r"^[^?]*(?:%|\\|;|//|/\.\.?(?:[/?]|$))"
-REQUEST_LINE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Request-Line"
-REQUEST_LINE_CONFUSION_RX = r"^\S+ +[^?\s]*(?:%|\\|;|//|/\.\.?(?:[/?\s]|$))"
+RAW_PATH_HEADER = "REQUEST_HEADERS:X-OpenWAF-Raw-Path"
+GATE_RAW_PATH_RX = r"^\S+ +[^?\s]*(?:%|\x5c|;|//|/\.\.?(?:[/?\s]|$))"  # in engine/waf-vhosts.conf (tests compare)
 # the engine's messages when a body has more fields than SecArgumentsLimit (form / multipart, JSON)
 ARGS_ERROR_RX = r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys"
 
@@ -509,8 +510,7 @@ def strict_path_conds(rule: PathLimit) -> list[Condition]:
     """A path that RAISES a limit: the decoded, normalised path must match exactly (case-sensitive; prefixes end at
     a segment boundary, regexes are anchored at both ends) AND the raw path must not contain anything a decoder or
     normaliser could turn into another path - so `/upload/../admin`, `/%75pload`, `//upload`, `/upload;x` or
-    `/UPLOAD` never get the larger limit. The last two conditions are negated: a missing variable (no request line
-    header from the gate) matches nothing, so the limit is then not raised."""
+    `/UPLOAD` never get the larger limit. Without the gate's header the last condition never matches: no raise."""
     path = rule.path
     if rule.match == "exact":
         rx = "^" + rx_escape(path) + "$"
@@ -521,7 +521,7 @@ def strict_path_conds(rule: PathLimit) -> list[Condition]:
     return [
         ("REQUEST_FILENAME", "@rx " + esc(rx), PATH_T),
         ("REQUEST_URI_RAW", "!@rx " + esc(PATH_CONFUSION_RX), "t:none"),
-        (REQUEST_LINE_HEADER, "!@rx " + esc(REQUEST_LINE_CONFUSION_RX), "t:none"),
+        (RAW_PATH_HEADER, "@streq clean", "t:none"),
     ]
 
 
@@ -534,8 +534,9 @@ def limit_rules(build: _Build) -> list[str]:
         f'SecAction "id:{ruleids.LIMIT_DEFAULTS},phase:1,t:none,pass,nolog,'
         f'setvar:{BODY_LIMIT}={cfg.limits.body_bytes},setvar:{ARGS_LIMIT}={cfg.limits.args}"'
     ]
-    # per site: wildcard sites first, so a separately configured exact host's own limit wins (like the site mode)
-    names = sorted(cfg.sites, key=lambda name: (not name.startswith("*."), name))
+    # per site. A host configured as a site of its own never gets a wildcard site's limits (_site_conds): it has its
+    # own limits or the global ones - so the order of the site rules does not matter
+    names = sorted(cfg.sites)
     n = 0
     for name in names:
         limits = cfg.sites[name].limits
@@ -559,12 +560,12 @@ def limit_rules(build: _Build) -> list[str]:
             n += 1
             base = BLOCKS["limit_paths"].id(n)
             for offset, value, var, inherited in (
-                (0, rule.body_bytes, BODY_LIMIT, _baselines(build, name, "body_bytes")),
-                (1, rule.args, ARGS_LIMIT, _baselines(build, name, "args")),
+                (0, rule.body_bytes, BODY_LIMIT, site_limit(cfg, name, "body_bytes")),
+                (1, rule.args, ARGS_LIMIT, site_limit(cfg, name, "args")),
             ):
                 if not value:
                     continue
-                raising = value > min(inherited)
+                raising = value > inherited
                 path_conds = strict_path_conds(rule) if raising else [path_cond(rule.path, rule.match, True)]
                 conds = _site_conds(build, name) + path_conds
                 rules = chain(base + offset, conds, "pass,nolog", f"setvar:{var}={value}")
@@ -667,21 +668,9 @@ def _deny_or_log(
     )
 
 
-def _baselines(build: _Build, name: str, field_name: str) -> list[int]:
-    """The limits a request to this site can have before its path rules: the global one, the site's own, and those of
-    wildcard sites that also match one of its hosts (their value applies when the site leaves the field at 0)."""
-    cfg = build.cfg
-    values = [getattr(cfg.limits, field_name)]
-    own = getattr(cfg.sites[name].limits, field_name)
-    if own:
-        return [own]
-    for other, hosts in build.hosts.items():
-        wildcards = [h for h in hosts if h.startswith("*.")]
-        if other != name and any(matches(w, h) for w in wildcards for h in build.hosts[name]):
-            value = getattr(cfg.sites[other].limits, field_name)
-            if value:
-                values.append(value)
-    return values
+def site_limit(cfg: Config, name: str, field_name: str) -> int:
+    """A site's limit before its path rules: its own, else the global one (never a wildcard site's: _site_conds)."""
+    return int(getattr(cfg.sites[name].limits, field_name) or getattr(cfg.limits, field_name))
 
 
 def engine_key_digests(ctx: Context) -> list[str]:

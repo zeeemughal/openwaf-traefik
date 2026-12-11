@@ -219,26 +219,14 @@ def limits_summary(cfg: Config, every_site: bool = False) -> dict[str, Any]:
         "ceilings": {"body_bytes": ceil_body, "args": ceil_args},
         "sites": {},
     }
-    wildcards = {host: site.limits for host, site in cfg.sites.items() if host.startswith("*.")}
-
-    def effective(host: str, own: config.SiteLimits, name: str) -> tuple[int, str]:
-        if getattr(own, name):
-            return getattr(own, name), "site"
-        for pattern, limits in wildcards.items():  # an exact host inherits a matching wildcard site's limit first
-            if pattern != host and sites.matches(pattern, host) and getattr(limits, name):
-                return getattr(limits, name), pattern
-        return getattr(cfg.limits, name), "global"
-
     for host, site in sorted(cfg.sites.items()):
         own = site.limits
         if not every_site and not (own.body_bytes or own.args or own.paths):
             continue
-        body, body_from = effective(host, own, "body_bytes")
-        args, args_from = effective(host, own, "args")
-        out["sites"][host] = {
-            "body_bytes": body,
-            "args": args,
-            "from": {"body_bytes": body_from, "args": args_from},
+        out["sites"][host] = {  # a host configured as its own site never gets a wildcard site's limits
+            "body_bytes": generator.site_limit(cfg, host, "body_bytes"),
+            "args": generator.site_limit(cfg, host, "args"),
+            "from": {name: "site" if getattr(own, name) else "global" for name in ("body_bytes", "args")},
             "paths": [path.model_dump() for path in own.paths],
         }
     return out

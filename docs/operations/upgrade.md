@@ -99,8 +99,11 @@ start (its internal router starts before the file provider has loaded); ignore t
   ([Body size and field limits](../guides/body-limits.md)).
 - **Monitor mode no longer refuses large bodies**; it logs them. Check the logs (category "Body limit" / "Too many
   fields") before switching a site to block.
-- `engine/waf-vhosts.conf` changed (the gate passes the request line on): the engine container must mount the new
-  file, which `deploy/docker-compose.yml` does from the checkout - re-create it with `up -d`.
+- `engine/waf-vhosts.conf` changed (the gate judges the raw request path): the `--force-recreate openwaf-engine` step
+  below loads it. With the old file no path limit is raised (the site's limit applies).
+- **Rolling back to 0.1.0:** 0.1.0 refuses an `openwaf.yml` with `limits:` (unknown keys are errors), and every change
+  made with the new version writes `limits:` for the global settings and every site. Remove those keys (or restore
+  your copy of the file) before you start the 0.1.0 backend.
 
 ## Upgrading an install from before 0.1.0
 

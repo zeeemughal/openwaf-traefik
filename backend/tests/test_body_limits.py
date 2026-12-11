@@ -144,8 +144,7 @@ def test_a_raise_matches_strictly_a_lowering_loosely():
     assert "setvar:tx.openwaf_body_limit=262144" in up
     assert r'"@rx ^\\/upload(?:/|$)" "t:none,t:urlDecodeUni,t:normalizePath,chain"' in up  # case-sensitive
     assert f'SecRule REQUEST_URI_RAW "!@rx {generator.esc(generator.PATH_CONFUSION_RX)}" "t:none,' in up
-    line_rx = generator.esc(generator.REQUEST_LINE_CONFUSION_RX)
-    assert f'SecRule REQUEST_HEADERS:X-OpenWAF-Request-Line "!@rx {line_rx}" "t:none,setvar:' in up
+    assert 'SecRule REQUEST_HEADERS:X-OpenWAF-Raw-Path "@streq clean" "t:none,setvar:' in up
     small = rules(before, ruleids.BLOCKS["limit_paths"].id(2))
     assert '"@beginsWith /small" "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,' in small
     assert "PATH_CONFUSION" not in small and "!@rx" not in small
@@ -186,7 +185,8 @@ def raised_for(rule: config.PathLimit, raw: str) -> bool:
     """What the strict conditions decide for a raw request target (REQUEST_URI_RAW), with Python's re and an
     approximation of the engine's REQUEST_FILENAME + t:urlDecodeUni,t:normalizePath (the e2e suite checks the engine
     itself)."""
-    (_, path_op, _), (_, guard_op, _), (_, line_op, _) = generator.strict_path_conds(rule)
+    (_, path_op, _), (_, guard_op, _), (_, header_op, _) = generator.strict_path_conds(rule)
+    assert header_op == "@streq clean"
 
     def unesc(op: str) -> str:
         return op.split(" ", 1)[1].replace("\\\\", "\x00").replace("\\", "").replace("\x00", "\\")
@@ -194,12 +194,8 @@ def raised_for(rule: config.PathLimit, raw: str) -> bool:
     decoded = urllib.parse.unquote(urllib.parse.urlsplit(raw).path if "://" in raw else raw.split("?")[0])
     normalised = posixpath.normpath(decoded) + ("/" if decoded.endswith("/") and decoded != "/" else "")
     normalised = "/" + normalised.lstrip("/") if normalised.startswith("//") else normalised
-    line = f"POST {raw} HTTP/1.1"
-    return (
-        bool(re.search(unesc(path_op), normalised))
-        and not re.search(unesc(guard_op), raw)
-        and not re.search(unesc(line_op), line)
-    )
+    header = "unclean" if re.search(generator.GATE_RAW_PATH_RX, f"POST {raw} HTTP/1.1") else "clean"  # the gate
+    return bool(re.search(unesc(path_op), normalised)) and not re.search(unesc(guard_op), raw) and header == "clean"
 
 
 @pytest.mark.parametrize(
@@ -238,9 +234,10 @@ def test_path_confusion_never_gets_the_raised_limit(raw, raised):
     assert raised_for(rule, raw) is raised
 
 
-def test_the_gate_passes_the_request_line_on():
-    """ProxyPass matches `//` like `/`: the inner layer needs the request line as the gate received it (set, never
-    taken from the client) to refuse a raised limit for `//path`."""
+def test_the_gate_judges_the_raw_path():
+    """ProxyPass matches `//` like `/`: the gate judges the request line it received and tells the inner layer with a
+    word (never the line itself: the CRS inspects request headers) - `unclean` first, so a client's value never
+    survives."""
     from pathlib import Path
 
     vhosts = (Path(__file__).resolve().parents[2] / "engine" / "waf-vhosts.conf").read_text()
@@ -248,9 +245,17 @@ def test_the_gate_passes_the_request_line_on():
              if address != "127.0.0.1:8081"]  # fmt: skip
     assert len(outer) == 2
     for body in outer:
-        line = 'RequestHeader set X-OpenWAF-Request-Line "expr=%{THE_REQUEST}"'
-        assert line in body and body.index(line) < body.index("ProxyPass / ")
-    assert generator.REQUEST_LINE_HEADER == "REQUEST_HEADERS:X-OpenWAF-Request-Line"
+        unclean = "RequestHeader set X-OpenWAF-Raw-Path unclean\n"
+        clean = (
+            f'RequestHeader set X-OpenWAF-Raw-Path clean "expr=! %{{THE_REQUEST}} =~ m#{generator.GATE_RAW_PATH_RX}#"'
+        )
+        assert unclean in body and clean in body
+        assert body.index(unclean) < body.index(clean) < body.index("ProxyPass / ")
+    assert generator.RAW_PATH_HEADER == "REQUEST_HEADERS:X-OpenWAF-Raw-Path"
+    for raw in ("/a", "/a/b.json", "/a?x=%2e%2e//;\\"):
+        assert not re.search(generator.GATE_RAW_PATH_RX, f"GET {raw} HTTP/1.1"), raw
+    for raw in ("//a", "/a//b", "/./a", "/a/..", "/a;b", "/a\\b", "/%61", "http://h/a"):
+        assert re.search(generator.GATE_RAW_PATH_RX, f"GET {raw} HTTP/1.1"), raw
 
 
 def test_wildcard_site_limits_skip_separately_configured_hosts():
@@ -263,18 +268,43 @@ def test_wildcard_site_limits_skip_separately_configured_hosts():
     path = rules(text, ruleids.BLOCKS["limit_paths"].id(1))
     for rule in (site, path):
         assert r"@rx ^(?:[^.]+\\.example\\.com)$" in rule and r"!@rx ^(?:app\\.example\\.com)$" in rule
-    # an exact site's own limit comes after the wildcard's (wins); its path rule compares with every baseline
-    text = gen("sites:\n  zz.example.com: {limits: {args: 20}}\n  '*.example.com': {limits: {args: 2000}}\n")[
-        "openwaf-before.conf"
-    ]
-    assert text.index("tx.openwaf_args_limit=2000") < text.index('tx.openwaf_args_limit=20"')
-    lowered = gen(
-        "sites:\n"
-        "  '*.example.com': {limits: {args: 50}}\n"
+    # a host configured as its own site gets its own limits or the global ones, never the wildcard's
+    text = gen(
+        "sites:\n  '*.example.com': {limits: {args: 50}}\n"
         "  app.example.com: {limits: {paths: [{path: /x, args: 100}]}}\n"
     )["openwaf-before.conf"]
-    # 100 is below the global 1000 but above the wildcard's 50 that app.example.com may inherit: a raise (strict)
-    assert "!@rx" in rules(lowered, ruleids.BLOCKS["limit_paths"].id(1) + 1)
+    # 100 is below app.example.com's limit (the global 1000): a lowering (loose), not a raise
+    assert "t:lowercase" in rules(text, ruleids.BLOCKS["limit_paths"].id(1) + 1)
+
+
+def test_the_reported_limits_are_the_generated_ones():
+    """limits show / status and the rules agree, also for an exact host under a wildcard site."""
+    from openwaf.service import limits_summary
+
+    cfg = config.loads(
+        "limits: {body_bytes: 65536}\n"
+        "sites:\n"
+        "  '*.example.com': {limits: {body_bytes: 8192, args: 50}}\n"
+        "  app.example.com: {limits: {args: 20}}\n"
+        "  other.example.com: {}\n"
+    )
+    text = generator.generate(cfg)["openwaf-before.conf"]
+    summary = limits_summary(cfg, every_site=True)["sites"]
+    assert summary["app.example.com"] == {
+        "body_bytes": 65536,  # the global one: the wildcard's 8192 does not apply to it
+        "args": 20,
+        "from": {"body_bytes": "global", "args": "site"},
+        "paths": [],
+    }
+    assert summary["other.example.com"]["body_bytes"] == 65536
+    assert summary["*.example.com"]["body_bytes"] == 8192
+    wildcard = next(
+        rules(text, rule_id)
+        for rule_id in range(ruleids.BLOCKS["limit_sites"].first, ruleids.BLOCKS["limit_sites"].last)
+        if f"id:{rule_id}," in text and "setvar:tx.openwaf_body_limit=8192" in rules(text, rule_id)
+    )
+    for host in ("app", "other"):  # both are sites of their own: excluded from the wildcard's rule
+        assert f"{host}\\\\.example\\\\.com" in wildcard.splitlines()[1]
 
 
 def test_checks_monitor_and_block_variants():
@@ -394,6 +424,14 @@ def test_classify_names_the_engine_refusals():
         },
     }
     assert collector.classify(native, modes)[:2] == ("blocked", "Body limit")
+    # what the engine really writes above its ceiling: a message without a rule, no action, the response status
+    engine_413 = {
+        "request": {"headers": {"Host": "a.example.com"}},
+        "response": {"status": 413},
+        "audit_data": {"messages": ["Request body no files data length is larger than the configured limit (204800)."]},
+    }
+    assert collector.classify(engine_413, modes)[:2] == ("blocked", "Body limit")
+    assert collector.classify({**engine_413, "response": {"status": 200}}, modes)[0] == "logged"
 
 
 # ---------------------------------------------------------------- service, CLI, REST, MCP

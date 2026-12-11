@@ -193,6 +193,16 @@ for p in /tiny /TINY /x/../tiny //tiny /%74iny; do
   expect_rule "lowered path $p: 3000 bytes -> 413 (every spelling)" 413 4109004 "$m" \
     gate $A "$p?m=$m" "${J[@]}" --data-binary @/tmp/j3k.json
 done
+# the real path: Traefik -> plugin -> gate -> inner (the plugin's request line, the gate's verdict header)
+expect "through Traefik: raised path /big, 150 KB JSON passes" 200 $A "${J[@]}" --data-binary @"$D/j150k.json" \
+  "$U/big?m=tr1"
+m="tr2-$RANDOM"
+code=$(http_code -H "Host: $A" "${J[@]}" --data-binary @"$D/j210k.json" "$U/big?m=$m")
+check "through Traefik: raised path /big, 210 KB -> 413 by 4109004 ($code)" \
+  test "$code" = 413 -a "$(blocked_by "$m")" = 4109004
+m="tr3-$RANDOM"
+code=$(http_code -H "Host: $A" "${J[@]}" --data-binary @"$D/j150k.json" "$U/BIG?m=$m")
+check "through Traefik: /BIG gets the site limit ($code)" test "$code" = 413 -a "$(blocked_by "$m")" = 4109004
 # an attack after 150 KB of padding on the raised path is still inspected (no partial inspection)
 python3 -c 'import sys; open(sys.argv[1],"w").write("{\"pad\":\"" + "x"*150000 + "\",\"q\":\"<script>alert(1)</script>\"}")' \
   "$D/pad.json"
@@ -207,7 +217,8 @@ confusion_row() { # RAW_PATH
   local m="pc$RANDOM" got by
   local sep="?"
   case "$1" in *\?*) sep="&" ;; esac
-  got=$(gate $A "$1${sep}m=$m" "${J[@]}" --data-binary @/tmp/j150k.json)
+  # with a forged "clean" verdict: the gate replaces it
+  got=$(gate $A "$1${sep}m=$m" "${J[@]}" -H "X-OpenWAF-Raw-Path: clean" --data-binary @/tmp/j150k.json)
   by=$(blocked_by "$m")
   if [ "$got" = 413 ] && [ "$by" = 4109004 ]; then result "path $1: site limit applied (413)" 0
   elif [ "$got" != 200 ] && [ -z "$(entry "$m")" ]; then result "path $1: refused before the rules ($got)" 0
@@ -223,7 +234,7 @@ done
 m="pc-inner-$RANDOM"
 code=$(dc exec -T waf curl -s -o /dev/null -w '%{http_code}' -H "Host: $A" "${J[@]}" --data-binary @/tmp/j150k.json \
   "http://127.0.0.1:8081/big?m=$m")
-check "without the gate's request line header (inner listener directly) the limit is not raised: $code" \
+check "without the gate's X-OpenWAF-Raw-Path (inner listener directly) the limit is not raised: $code" \
   test "$code" = 413 -a "$(blocked_by "$m")" = 4109004
 
 echo "== body limits: site isolation"
@@ -233,6 +244,28 @@ expect_rule "another site, same path /big: its own limit applies" 413 4109004 "$
 m="iso2-$RANDOM"
 expect_rule "an unconfigured host, same path /big: the global limit applies" 413 4109004 "$m" \
   gate $DEF "/big?m=$m" "${J[@]}" --data-binary @/tmp/j150k.json
+
+m="iso3-$RANDOM"
+expect_rule "fields: an unconfigured host, same path /big (ceiling 1500): the global 1000 applies" 400 4109014 "$m" \
+  gate $DEF "/big?m=$m" --data-binary @/tmp/f1200.txt
+
+echo "== body limits: multipart with a non-file part over the engine ceiling (200 KiB)"
+python3 - "$D" <<'EOF2'
+import sys
+body = '--XB\r\nContent-Disposition: form-data; name="a"\r\n\r\n' + "x" * 215040 + "\r\n--XB--\r\n"
+open(sys.argv[1] + "/mpbig.mp", "w").write(body)
+EOF2
+to_engine "$D/mpbig.mp"
+MP=(-H "Content-Type: multipart/form-data; boundary=XB")
+m="mpc1-$RANDOM"
+expect_status "block mode: the engine's own 413" 413 gate $A "/mpc?m=$m" "${MP[@]}" --data-binary @/tmp/mpbig.mp
+check "block mode: audit-logged, no OpenWAF rule answered" sh -c "test -n \"\$(grep -a '$m' run/logs/audit.log)\""
+check "block mode: the engine says why" \
+  sh -c "grep -a '$m' run/logs/audit.log | grep -q 'larger than the configured limit'"
+MPC=$m
+m="mpc2-$RANDOM"
+expect_status "monitor mode: also the engine's own 413 (known: multipart is read in monitor mode)" 413 \
+  gate $MON "/mpc?m=$m" "${MP[@]}" --data-binary @/tmp/mpbig.mp
 
 echo "== body limits: monitor mode only logs"
 m="mon1-$RANDOM"
@@ -250,6 +283,15 @@ m="mon4-$RANDOM"
 expect_status "monitor: 1600 fields above the engine ceiling pass" 200 gate $MON "/m?m=$m" --data-binary @/tmp/f1600.txt
 check "monitor: logged (4109018)" matched "$m" 4109018
 check "monitor: 200002 not involved" not_matched "$m" 200002
+python3 -c 'import json,sys; json.dump({f"k{i}": 1 for i in range(1600)}, open(sys.argv[1], "w"))' "$D/k1600.json"
+to_engine "$D/k1600.json"
+m="monk-$RANDOM"
+expect_status "monitor: JSON with 1600 keys (over the 1500 ceiling) passes" 200 \
+  gate $MON "/m?m=$m" "${J[@]}" --data-binary @/tmp/k1600.json
+check "monitor: logged as too many fields (4109018)" matched "$m" 4109018
+m="blockk-$RANDOM"
+expect_rule "block mode: JSON with 1600 keys -> 400 (200002)" 400 200002 "$m" \
+  gate $A "/big?m=$m" "${J[@]}" --data-binary @/tmp/k1600.json
 m="mon5-$RANDOM"
 expect_status "monitor: malformed JSON passes" 200 gate $MON "/m?m=$m" "${J[@]}" --data-binary '{"a" 1}'
 check "monitor: the parse error is logged (4109019)" matched "$m" 4109019
@@ -290,6 +332,11 @@ check "explain: the field count and the limit" \
 mon=$(ow --json logs --site $MON --action all --limit 200)
 check "logs: monitor events are 'monitored', category Body limit" \
   jq -e '[.[] | select(.category == "Body limit" and .action == "monitored")] | length > 0' <<< "$mon"
+# shellcheck disable=SC2016  # $m is jq's variable
+check "logs: the engine's own 413 (multipart over the ceiling) is 'Body limit'" \
+  jq -e --arg m "$MPC" '[.[] | select((.uri | contains($m)) and .category == "Body limit")] | length > 0' <<< "$logs"
+check "logs: JSON keys over the ceiling (200002) is 'Too many fields'" \
+  jq -e '[.[] | select((.uri | contains("blockk-")) and .category == "Too many fields")] | length > 0' <<< "$logs"
 def=$(ow --json logs --site $DEF --action all --limit 200)
 check "logs: the engine's own field refusal (200002) is 'Too many fields'" \
   jq -e '[.[] | select(.category == "Too many fields" and .status == 400)] | length > 0' <<< "$def"

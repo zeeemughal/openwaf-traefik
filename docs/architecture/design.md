@@ -324,10 +324,12 @@ Made while building the backend (simplest secure option where the spec left a ch
   - **Path scoping.** Path limits live under a site, so every path rule is chained on the Host (a wildcard site's
     also on "not a separately configured exact host"). A raise matches strictly: the decoded, normalised
     `REQUEST_FILENAME` (case-sensitive, prefix at a segment boundary, regex anchored at both ends) AND a raw target
-    without `%`, `\`, `;`, `//`, dot segments - checked on `REQUEST_URI_RAW` (the gate proxies with `nocanon`) and on
-    the request line the gate received (`X-OpenWAF-Request-Line`, set with `expr=%{THE_REQUEST}`; verified:
-    `ProxyPass /` matches `//big` like `/big` and forwards `/big`). Both are negated conditions, so a missing header
-    raises nothing. A lowering matches loosely (case-folded, normalised, no raw check). Raises are emitted before
+    without `%`, `\`, `;`, `//`, dot segments - checked on `REQUEST_URI_RAW` (the gate proxies with `nocanon`) and by
+    the gate on the request line it received: `X-OpenWAF-Raw-Path: unclean`, then `clean` when `%{THE_REQUEST}` does
+    not match the same regex (verified: `ProxyPass /` matches `//big` like `/big` and forwards `/big`;
+    `MergeSlashes Off` does not change that). A verdict word, not the line itself: the first version passed the
+    line on, and the CRS rules that inspect request headers then matched the request line's attack twice (e2e
+    section 30 caught it). The inner rule needs `clean`, so a missing header raises nothing. A lowering matches loosely (case-folded, normalised, no raw check). Raises are emitted before
     lowerings, so a lowering wins.
   - **Not done here:** per-upload-path "pass uninspected" (later PR), app presets, the UI.
 - **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
