@@ -60,6 +60,7 @@ CATEGORY_TAGS = [
     ("openwaf/anon-vpn", "VPN"),
     ("openwaf/anon-datacenter", "Datacenter"),
     ("openwaf/access", "Access rule"),
+    ("openwaf/not-fully-inspected", "Not fully inspected"),
     ("attack-sqli", "SQL injection"),
     ("attack-xss", "XSS"),
     ("attack-rce", "Remote code execution"),

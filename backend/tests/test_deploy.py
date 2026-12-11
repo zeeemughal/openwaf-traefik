@@ -106,6 +106,15 @@ def test_empty_variables_mean_the_default(monkeypatch):
     assert s.mcp_host == "openwaf-api" and s.api_enabled is False
 
 
+def test_engine_pcre_limits_can_be_set_and_match_the_e2e_engine():
+    """Issue #30: the image's 100000 skipped CRS rules on large WordPress posts; the e2e engine runs the default."""
+    engine = compose("deploy/docker-compose.yml")["services"]["openwaf-engine"]["environment"]
+    e2e = compose("tests/e2e/docker-compose.yml")["services"]["waf"]["environment"]
+    for name in ("MODSEC_PCRE_MATCH_LIMIT", "MODSEC_PCRE_MATCH_LIMIT_RECURSION"):
+        assert f"{name}=${{{name}:-1000000}}" in engine, name
+        assert f"{name}=1000000" in [v.split("#")[0].strip() for v in e2e], name
+
+
 def test_engine_body_limits_can_be_set_and_default_to_the_images():
     engine = compose("deploy/docker-compose.yml")["services"]["openwaf-engine"]["environment"]
     for name, image_default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_REQ_BODY_LIMIT", "13107200"),

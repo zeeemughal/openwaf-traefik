@@ -75,3 +75,23 @@ Request body limits of the engine (advanced; the defaults are the image's own). 
 | `MODSEC_REQ_BODY_NOFILES_LIMIT` | `131072` (128 KiB) | A body without files (JSON, form, text) larger than this gets `413` - also in monitor mode. See [Known limitations](../limitations.md). |
 | `MODSEC_REQ_BODY_LIMIT` | `13107200` (12.5 MiB) | Any larger body gets `413`. Keep it above the plugin's `maxBodyBytes` (10 MiB), which decides for uploads. |
 | `MODSEC_ARGUMENTS_LIMIT` | `1000` | A body with more fields (JSON keys, form fields) gets `400`. |
+
+Regex limits of the engine (advanced). The CRS rules are regular expressions (PCRE2, with JIT). A rule whose regex
+needs more matching steps than the limit on one value is **skipped** for that value. OpenWAF then treats the request
+as **not fully inspected**:
+
+- in block mode it is blocked with the deny status (`403` by default), log category **Not fully inspected**
+  (rule `4100005`);
+- in monitor mode it is only logged (rule `4100006`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODSEC_PCRE_MATCH_LIMIT` | `1000000` (the image: `100000`) | Match limit per regex and value (`SecPcreMatchLimit`). At the image's `100000`, ordinary WordPress posts from about 50 KB were not fully inspected. `1000000` covers every large WordPress, Elementor, menu and WooCommerce body we measured, up to 350 KB. |
+| `MODSEC_PCRE_MATCH_LIMIT_RECURSION` | `1000000` | PCRE2's depth limit (`SecPcreMatchLimitRecursion`). Only used when a regex runs without JIT. |
+
+If you raise `MODSEC_REQ_BODY_NOFILES_LIMIT`, raise `MODSEC_PCRE_MATCH_LIMIT` with it: `10000000` for 1 MiB (we
+measured up to 6 million steps on 1 MiB of Elementor page data). Otherwise large posts get `403` "Not fully inspected".
+
+The match limit counts matching steps, not time: it is **not a CPU limit**. Some CRS regexes take much longer per
+step than others. A higher limit lets the rules finish their work on longer values, so the worst case per request
+grows with the limit and with the body limit. Keep both as low as your sites allow.

@@ -150,3 +150,22 @@ def test_counted_events_are_attacks(settings):
     assert [e["action"] for e in collector.query(settings.db_file, action="attacks")] == ["counted"]
     assert collector.query(settings.db_file, action="counted")[0]["category"] == "Rate limit"
     assert collector.query(settings.db_file, action="monitored") == []
+
+
+NOT_INSPECTED_MSG = (
+    'Access denied with code 403 (phase 2). Operator EQ matched 1 at TX:MSC_PCRE_LIMITS_EXCEEDED. [file "/etc/'
+    'modsecurity.d/owasp-crs/plugins/openwaf-after.conf"] [line "4"] [id "4100005"] [msg "Not fully inspected: PCRE '
+    'limits exceeded"] [severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/not-fully-inspected"]'
+)
+NOT_INSPECTED_MONITOR_MSG = (
+    'Warning. Operator EQ matched 1 at TX:MSC_PCRE_LIMITS_EXCEEDED. [file "/etc/modsecurity.d/owasp-crs/plugins/'
+    'openwaf-after.conf"] [line "6"] [id "4100006"] [msg "Not fully inspected: PCRE limits exceeded (monitor mode)"] '
+    '[severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/not-fully-inspected"]'
+)
+
+
+def test_not_fully_inspected_category():
+    act, cat, rid, *_ = collector.classify(rate_entry(NOT_INSPECTED_MSG, 403, True), MODES)
+    assert (act, cat, rid) == ("blocked", "Not fully inspected", "4100005")
+    act, cat, rid, *_ = collector.classify(rate_entry(NOT_INSPECTED_MONITOR_MSG, 200, False), MODES)
+    assert (act, cat, rid) == ("monitored", "Not fully inspected", "4100006")
