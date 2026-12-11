@@ -110,6 +110,15 @@ custom_case "id range" 'SecRuleRemoveById 4108000-4108010'
 custom_case "wide range" 'SecRuleRemoveById 1-9999999'
 custom_case "several ids" 'SecRuleRemoveById 942100 "4108007"'
 custom_case "continuation line" "$(printf 'SecRuleRemoveById \\\n  4108007')"
+custom_case "id split across a continuation (round 2)" "$(printf 'SecRuleRemoveById 41080\\\n07')"
+custom_case "status:511abc (ModSecurity reads 511)" 'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:511abc"'
+custom_case "status split across a continuation" "$(printf 'SecRule ARGS "@rx x" "id:10001,phase:1,deny,\\\nstatus:511"')"
+custom_case "PCRE class in RemoveByMsg (round 2, L6)" 'SecRuleRemoveByMsg "[[:alpha:]]"'
+# shellcheck disable=SC1003  # the backslash is the rule text (a continuation line), not an escape
+custom_case "M2 reproduction: split id + a 511 only for the check's host" "$(printf '%s\n' \
+  'SecRuleRemoveById 41080\' '07' \
+  'SecRule REQUEST_HEADERS:Host "@streq openwaf-auth-check.invalid" "id:10001,phase:1,deny,status:511abc,chain"' \
+  'SecRule &REQUEST_HEADERS:X-OpenWAF-Key "@eq 0" "t:none"')"
 custom_case "update action, quoted" 'SecRuleUpdateActionById "4108007" "pass"'
 custom_case "update target" 'SecRuleUpdateTargetById 4108006 "!REQUEST_HEADERS"'
 custom_case "by tag" 'SecRuleRemoveByTag openwaf'
@@ -120,6 +129,8 @@ custom_case "status 0511" 'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:05
 check "control: a harmless custom rule is accepted" \
   sh -c "printf '%s\n' 'SecRuleRemoveById 942100' | docker compose exec -T backend openwaf custom-rules set - >/dev/null"
 check "control: ... and a request without the key still gets 511" test "$(from_neighbour "/?c=$RANDOM")" = 511
+check "after all these attempts openwaf status says: engine auth: enforced" \
+  sh -c "docker compose exec -T backend openwaf status | grep -q '^engine auth: enforced'"
 # hand-written rule files (engine without the backend) are not linted: the backend's status still finds out, by
 # asking the engine; and SecRuleRemoveByTag / ...ByMsg / ctl:ruleRemove* never reach the refusal (no tag, no msg,
 # it runs first) - verified on the engine itself, bypassing the backend's checks
@@ -163,6 +174,12 @@ check "control: that SecRuleRemoveByMsg does remove rules with a msg (direct IP:
 hand_restore
 check "control: ... and the direct-IP rule is back" \
   test "$(direct_ip_keyed)" = 403
+check "hand-written removal + a 511 only for the check's host suffix: in the rules and reloaded" hand "$(printf '%s\n' \
+  'SecRuleRemoveById 4108007' \
+  'SecRule REQUEST_HEADERS:Host "@endsWith .openwaf-check.invalid" "id:10003,phase:1,deny,status:511"')"
+check "the check is not fooled: it also asks for a real site (status: not enforced)" sh -c \
+  "docker compose exec -T backend openwaf status | grep -q 'engine authentication not enforced: a request without the engine key (Host app.localhost)'"
+hand_restore
 check "hand-written SecRuleRemoveById 4108007: in the rules and reloaded" hand 'SecRuleRemoveById 4108007'
 check "a hand-written removal of the refusal: requests without the key get through (what the checks prevent)" \
   test "$(from_neighbour "/?h=$RANDOM")" = 200
