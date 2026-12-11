@@ -131,22 +131,24 @@ reload_after() { # CHECKSUM - wait until the watcher reloaded rules with another
   done
   return 1
 }
-hand() { # LINE - append to the engine's rules, wait for the reload
+# the backend writes the rule files as uid 999 (0644): edit them as root inside the engine container
+RULES_IN_ENGINE=/etc/modsecurity.d/owasp-crs/plugins/openwaf-before.conf
+hand() { # LINE - append to the engine's rules (checked: really in the file), wait for the reload
   local was
   was=$(jq -r .checksum run/status/reload.json)
-  cp run/rules/openwaf-before.conf run/before.saved
-  printf '%s\n' "$1" >> run/rules/openwaf-before.conf
-  reload_after "$was" && sleep 1
+  dc exec -T -u 0 waf cp "$RULES_IN_ENGINE" /tmp/before.saved
+  printf '%s\n' "$1" | dc exec -T -u 0 waf sh -c "cat >> $RULES_IN_ENGINE"
+  dc exec -T waf grep -qxF -- "$1" "$RULES_IN_ENGINE" && reload_after "$was" && sleep 1
 }
 hand_restore() {
   local was
   was=$(jq -r .checksum run/status/reload.json)
-  cp run/before.saved run/rules/openwaf-before.conf && reload_after "$was" && sleep 1
+  dc exec -T -u 0 waf sh -c "cat /tmp/before.saved > $RULES_IN_ENGINE" && reload_after "$was" && sleep 1
 }
 for line in 'SecRuleRemoveByMsg "."' 'SecRuleRemoveByTag "."' 'SecRuleUpdateTargetByMsg "." "!REQUEST_HEADERS"' \
   'SecAction "id:10002,phase:1,pass,nolog,ctl:ruleRemoveById=4108007"' \
   'SecAction "id:10002,phase:1,pass,nolog,ctl:ruleEngine=Off"'; do
-  hand "$line"
+  check "engine, hand-written \`$line\`: in the rules and reloaded" hand "$line"
   check "engine, hand-written \`$line\`: a request without the key still gets 511" \
     test "$(from_neighbour "/?h=$RANDOM")" = 511
   hand_restore
@@ -155,13 +157,13 @@ direct_ip_keyed() { # status of a keyed request with an IP address as Host (the 
   dc exec -T neighbour wget -q -S -T 5 -O /dev/null --header "Host: 192.0.2.9" --header "X-OpenWAF-Key: $ENGINE_KEY" \
     "http://waf:8080/" 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
 }
-hand 'SecRuleRemoveByMsg "."'
+check "hand-written SecRuleRemoveByMsg: in the rules and reloaded" hand 'SecRuleRemoveByMsg "."'
 check "control: that SecRuleRemoveByMsg does remove rules with a msg (direct IP: 403 -> 200 with the key)" \
   test "$(direct_ip_keyed)" = 200
 hand_restore
 check "control: ... and the direct-IP rule is back" \
   test "$(direct_ip_keyed)" = 403
-hand 'SecRuleRemoveById 4108007'
+check "hand-written SecRuleRemoveById 4108007: in the rules and reloaded" hand 'SecRuleRemoveById 4108007'
 check "a hand-written removal of the refusal: requests without the key get through (what the checks prevent)" \
   test "$(from_neighbour "/?h=$RANDOM")" = 200
 check "openwaf status reports it: engine authentication not enforced" \
