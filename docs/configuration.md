@@ -252,6 +252,7 @@ instance that fails open marks the request as handled: a later instance in the c
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 | `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` (`deploy/docker-compose.yml`: `/engine-key/engine-key`) | The engine key file, created by the first `openwaf apply` / `openwaf key` (0600). Traefik reads the same file (`engineKeyFile`): it must be in a directory Traefik mounts too - see [Engine key](#engine-key). |
+| `OPENWAF_ENGINE_URL` | `http://openwaf-engine:8080` | The engine as the backend reaches it. After every apply the backend sends a request without the engine key (it must get 511) and one with it (it must not); otherwise the apply is rolled back. `openwaf status` repeats the check (`engine auth: enforced`). |
 | `OPENWAF_KEY_ROTATION_GRACE` | `300` | Seconds the previous key stays accepted after `openwaf key --rotate` (at least 10; the plugin re-reads the file every 2 s). The first apply after that drops it; `openwaf serve` applies on its own. |
 
 `deploy/docker-compose.yml` also needs `OPENWAF_KEY_DIR` in `deploy/.env` (no default: `docker compose` refuses to
@@ -292,7 +293,9 @@ address. So:
   bind mount (it would keep the old file when the key is replaced). Create it owned by the backend's uid 999 and
   listable by Traefik: `sudo mkdir -p <dynamic>/openwaf && sudo chown 999:999 <dynamic>/openwaf && sudo chmod 755
   <dynamic>/openwaf` (Traefik reads subdirectories when it loads the directory: one it cannot list may fail the whole file provider). The key file itself
-  is 0600: Traefik running as root (the default image, Dokploy) reads it.
+  is 0600, owned by 999: Traefik running as root (the default image, Dokploy) reads it. `deploy/engine-key.sh` run
+  with `sudo` sets exactly that (owner `KEY_OWNER`, default `999:999`); a key file the backend cannot read stops
+  `openwaf apply` with a permission message (the e2e suite runs the script as root and checks `999 600`).
 - **A missing or wrong key is "engine unavailable"**: the plugin answers `errorStatus` (or lets the request through
   uninspected with `failOpen`) and logs `engine authentication failed` (at most every 10 s per middleware) - never a
   403 for every visitor. After a refusal it looks at the key file again within 250 ms.
@@ -305,6 +308,25 @@ address. So:
   the previous key is still accepted after the grace period. Verified in the e2e suite under load: no failed request.
   If the engine rejects the new rules, nothing changes; a key file that is not a valid key stops `openwaf apply` (it
   is never overwritten without `--rotate`).
+- **Every apply proves it.** Once the engine has loaded new rules, the backend asks it (`OPENWAF_ENGINE_URL`): a
+  request without the key must get 511, one with the backend's key must not. Anything else rolls the apply back
+  (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the reason - whatever the cause: a
+  custom rule nobody foresaw, `MODSEC_RULE_ENGINE` other than `On` (`DetectionOnly` logs the refusal but does not
+  enforce it - keep it `On`; OpenWAF's monitor mode does not use it), hand-edited rule files, a digest that does not
+  match the key file. The status check runs at most every 30 s.
+- **Custom rules cannot touch it.** They are checked like Apache reads them (continuation lines joined, arguments
+  quoted or bare): `SecRuleRemoveById`, `SecRuleUpdateActionById`, `SecRuleUpdateTargetById` and
+  `ctl:ruleRemoveById` / `ctl:ruleRemoveTargetById` may not name any id in OpenWAF's block 4100000-4199999 (in any
+  argument, list or range - `1-9999999` included). Directives and `ctl:` actions that select rules by tag or msg
+  (`SecRuleRemoveByTag/ByMsg`, `SecRuleUpdateTargetByTag/ByMsg`, `ctl:ruleRemove*ByTag/ByMsg`) take a regex: it is
+  checked against the tags and msgs of the rules actually generated, and refused if it matches one (e.g.
+  `SecRuleRemoveByMsg .`) or cannot be checked. The authentication rules have no tag and no msg, so no such pattern
+  reaches them - verified in the engine: `SecRuleRemoveByMsg "."` and `SecRuleRemoveByTag "."` remove other rules but
+  a request without the key still gets 511; `ctl:ruleRemoveById=4108007` and `ctl:ruleEngine=Off` in a custom rule run
+  after the refusal and cannot undo it (e2e section 50).
+- **Every mode.** OpenWAF's monitor mode (global or per site) only raises the CRS threshold, and a site `off`
+  switches the engine off with rules that run after the refusal: requests without the key are refused in every mode
+  (e2e: global monitor, site monitor, site off).
 - **One key** authenticates the plugin and gates per-app settings.
 - `openwaf status` (with `OPENWAF_TRAEFIK_API`) warns when the key is visible in Traefik's API, when a middleware
   still has an inline `engineKey`, and when an inspecting middleware has no `engineKeyFile`.
@@ -322,7 +344,10 @@ address. So:
   there that Traefik loads - the backend is trusted with Traefik's routes in this layout. Where you can add a mount
   to Traefik, a directory outside the dynamic configuration directory avoids that.
 - `engineKeyFile` is refused on middlewares from Docker labels (and every provider except `@file`): an app could
-  otherwise point `wafUrl` at its own server and receive the key. Another container that joins Traefik's network
+  otherwise point `wafUrl` at its own server and receive the key. The check trusts whoever writes Traefik's dynamic
+  configuration files: **on Dokploy every app's routes are files in that directory** (`/etc/dokploy/traefik/dynamic`),
+  and a Dokploy user who may edit an app's Traefik file could add a file-provider middleware with `engineKeyFile` and
+  their own `wafUrl`. Give that permission only to people you would trust with the key. Another container that joins Traefik's network
   with the engine's name as a network alias (Docker DNS) could still receive engine requests - keep untrusted apps
   off the network the engine is on where you can.
 - The plugin must send the key: this repository's plugin, or the catalog plugin v0.2.0 or later. Older plugins send

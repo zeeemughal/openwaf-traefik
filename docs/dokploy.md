@@ -47,6 +47,10 @@ sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik lists it (it
 echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' >> .env
 ```
 
+Who may edit Traefik files in Dokploy matters now: a file-provider middleware with `engineKeyFile` and its own
+`wafUrl` would receive the key, and every app's routes are files in this directory - give that permission only to
+people you would trust with the key.
+
 Traefik's file provider loads only `.yml` / `.yaml` / `.toml` files, so the key file (`engine-key`) is not read as
 configuration and never shows in Traefik's API (or the Dokploy dashboard's Traefik view).
 

@@ -29,7 +29,13 @@ First release.
   initial `openwaf-before.conf` refuses every request until a key digest is in it - copy the new file. Needs this
   repository's plugin or the catalog plugin **v0.2.0** (v0.1.0 sends no key). e2e: forged requests from another
   container (no 429, no event), the key not in `/api/rawdata` / `/api/http/middlewares`, wrong / missing key, key
-  rotation under load with 0 failed requests. Docs: [configuration](docs/configuration.md#engine-key),
+  rotation under load with 0 failed requests. **Every apply proves engine authentication** against the running
+  engine (`OPENWAF_ENGINE_URL`): a request without the key must get 511, one with it must not - otherwise the apply is
+  rolled back and `openwaf status` reports `engine authentication not enforced`. Custom rules are checked like Apache
+  parses them (quoted ids, lists, ranges, continuation lines, `ctl:ruleRemove*`; tag / msg patterns against the
+  generated rules), so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
+  engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
+  Docs: [configuration](docs/configuration.md#engine-key),
   [Dokploy](docs/dokploy.md).
 - Images on GHCR, built for linux/amd64 and linux/arm64 by the `v*` tag: `ghcr.io/zeeemughal/openwaf-backend:0.1.0`
   and `ghcr.io/zeeemughal/openwaf-ui:0.1.0`. `deploy/docker-compose.yml` uses them; `deploy/docker-compose.build.yml`

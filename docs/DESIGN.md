@@ -218,6 +218,16 @@ Made while building the backend (simplest secure option where the spec left a ch
     digest out and removes the state only once the engine loaded those rules (`openwaf serve` checks every collect
     round). `status` (and `rules_in_sync`) uses the same digest set as the last apply, and reports a rotation in
     progress / an overdue previous key. e2e: 0 failed requests under load across a rotation.
+  - **Proof instead of enumeration** (review of #22): the custom-rule lint had been bypassed twice (quoted ids;
+    before that, comment continuations), so after every apply the backend asks the engine itself - keyless must get
+    511, keyed must not - and rolls back otherwise (`apply.apply_files(verify=...)`, result `unverified`); `status`
+    repeats it (cached 30 s). That covers bypasses nobody listed (DetectionOnly, hand-edited files, a wrong digest).
+    The lint still refuses what it can see, now by parsing like Apache (`config.conf_args`: continuation lines
+    joined, quoted / bare arguments, every id and range of every id argument and of `ctl:ruleRemove*ById`), and
+    by-tag / by-msg regexes are matched against the tags / msgs of the generated rules (`generator.
+    custom_rule_conflicts`). Verified in the engine: the auth rules (no tag, no msg) survive `SecRuleRemoveByMsg "."`
+    / `ByTag "."`; `ctl:ruleRemoveById` / `ctl:ruleEngine=Off` in later rules cannot undo a phase-1 deny that already
+    ran; OpenWAF's monitor mode (threshold) and site `off` (rules after the refusal) keep the refusal.
   - **One key** for authentication and per-app settings. The CLI never prints it (nobody needs it: the plugin
     reads the file); `openwaf labels key` stays as an alias of `openwaf key`.
 - **One inspection per chain.** The inspecting instance marks the request in the request context (one plain string
