@@ -106,6 +106,7 @@ describe('Rate limits', () => {
       action: 'block',
       penalty: 0,
       status: 429,
+      collection: 'session',
     };
     const { calls } = fakeBackend({
       'GET /api/rate-limits': { rules: [rule] },
@@ -117,6 +118,7 @@ describe('Rate limits', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     const body = calls.find((c) => c.method === 'POST')?.body as Record<string, unknown>;
     expect(body).not.toHaveProperty('index');
+    expect(body).not.toHaveProperty('collection'); // assigned by OpenWAF (the API rejects it)
     expect(body).toMatchObject({ name: 'API', limit: 300, replace: true });
   });
 });

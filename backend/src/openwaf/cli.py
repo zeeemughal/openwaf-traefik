@@ -81,7 +81,7 @@ def render_status(status: dict[str, Any]) -> str:
     lines.append(
         "labels:     engine key set"
         if status.get("engine_key")
-        else "labels:     no engine key - per-app settings are ignored (`openwaf labels key`)"
+        else "labels:     no engine key - per-app settings that relax protection are ignored (`openwaf labels key`)"
     )
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)

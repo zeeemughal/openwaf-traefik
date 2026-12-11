@@ -10,6 +10,8 @@ services:
       - --api.insecure=true
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
+      # only this project's containers (other stacks on the same Docker host must not add or clash with routers)
+      - --providers.docker.constraints=Label(`com.docker.compose.project`,`openwaf-e2e`)
       - --providers.file.directory=/dynamic
       # our own plugin, loaded from disk (no download from GitHub at start)
       - --experimental.localplugins.openwaf.modulename=github.com/zeeemughal/openwaf-traefik/plugin
@@ -18,7 +20,10 @@ services:
       - --entrypoints.web.http.middlewares=bodylimit@file,waf@file
       # baseline entrypoint without WAF (latency comparison only)
       - --entrypoints.bare.address=:81
-    ports: ["8000:80", "8001:81"]
+      # the WAF without the buffering middleware (Traefik's buffering holds whole responses: no server-sent events)
+      - --entrypoints.stream.address=:82
+      - --entrypoints.stream.http.middlewares=waf@file
+    ports: ["8000:80", "8001:81", "8002:82"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./run/dynamic:/dynamic:ro
@@ -33,7 +38,7 @@ services:
       - MODSEC_RULE_ENGINE=On
       - MODSEC_AUDIT_LOG_FORMAT=JSON
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
-      - MODSEC_REQ_BODY_LIMIT=13107200
+      - MODSEC_REQ_BODY_LIMIT=13107200   # above the plugin's maxBodyBytes (10 MiB); no-files limit: the image's 128 KiB
       # the WAF only sees the allow backend's answer, never the app's response -> response inspection is useless here
       - MODSEC_RESP_BODY_ACCESS=Off
       - REMOTEIP_HEADER=X-Real-Ip
@@ -90,6 +95,13 @@ services:
       - traefik.http.routers.labels-static.rule=Host(`static.localhost`)
       - traefik.http.routers.labels-static.entrypoints=bare
       - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
+  echo:    # WebSocket echo and server-sent events through the plugin (jmalloc/echo-server: /.ws, /.sse)
+    image: jmalloc/echo-server:v0.3.7@sha256:c87f80de8dbb976a59b228fc9ecf257e0574c6f760c2f1c5f05f64c7ac7fbc1e
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.e2e-echo.rule=Host(`echo.localhost`)
+      - traefik.http.routers.e2e-echo.entrypoints=web,bare,stream   # bare: without the WAF (comparison)
+      - traefik.http.services.e2e-echo.loadbalancer.server.port=8080
   # OpenWAF backend (built from backend/): shares the rules dir, the reload status and the audit log with the engine.
   # No docker.sock. The REST API is enabled here for the tests (it is off by default); the port is not published.
   backend:

@@ -71,22 +71,13 @@ def test_names_are_unique():
         config.parse({"rate_limits": [{"name": "Login", "limit": 1}, {"name": "login", "limit": 2}]})
 
 
-def balanced_names(per_collection=ruleids.RATE_RULES_PER_COLLECTION):
-    """Rule names that fill every collection exactly up to per_collection."""
-    count = dict.fromkeys(ruleids.RATE_COLLECTIONS, 0)
-    names, i = [], 0
-    while len(names) < per_collection * len(count):
-        name, i = f"r{i}", i + 1
-        if count[ruleids.rate_collection(name)] < per_collection:
-            count[ruleids.rate_collection(name)] += 1
-            names.append(name)
-    return names
+def names(n=ruleids.LIMITS["rate_limits"]):
+    return [f"rule{i}" for i in range(1, n + 1)]
 
 
 def test_limit_on_rule_count():
     limit = ruleids.LIMITS["rate_limits"]
-    rules = [{"name": name, "limit": 5} for name in balanced_names()]
-    assert len(rules) == limit
+    rules = [{"name": name, "limit": 5} for name in names()]  # any names: rule1..rule30 (21 failed before)
     before(*rules)  # at the limit: fine, and the ids fit below the country block
     with pytest.raises(ConfigError, match=f"rate_limits: at most {limit}"):
         config.parse({"rate_limits": [*rules, {"name": "one more", "limit": 5, "enabled": False}]})
@@ -105,7 +96,7 @@ def test_block_rule_with_penalty():
     text = before(LOGIN)
     base = ruleids.BLOCKS["rate_limits"].id(1)
     key = generator.rate_key(config.parse({"rate_limits": [LOGIN]}).rate_limits[0])
-    collection = ruleids.rate_collection("Login")
+    collection = "resource"  # the first rule goes into the first collection
     var, VAR = f"{collection}.{key}", f"{collection.upper()}:{key.upper()}"
     scope = rule_lines(text, base)
     assert "@beginsWith /login" in scope[0] and "t:urlDecodeUni,t:normalizePath,t:lowercase" in scope[0]
@@ -194,7 +185,7 @@ def test_methods_are_matched_exactly():
 def test_rules_are_spread_over_collections_with_bounded_records():
     limit = ruleids.LIMITS["rate_limits"]
     assert limit == len(ruleids.RATE_COLLECTIONS) * ruleids.RATE_RULES_PER_COLLECTION
-    rules = [{"name": name, "limit": 1000000, "penalty": 3600} for name in balanced_names()]
+    rules = [{"name": name, "limit": 1000000, "penalty": 3600} for name in names()]
     text = before(*rules)
     keys = [generator.rate_key(rule) for rule in config.parse({"rate_limits": rules}).rate_limits]
     for collection, rule_id in ruleids.RATE_COLLECTIONS.items():
@@ -209,33 +200,33 @@ def test_rules_are_spread_over_collections_with_bounded_records():
     assert all(len(k) == 8 for k in keys) and "_c=" not in text
 
 
-# review of #13, M2: a rule's collection depends on its name only - removing or disabling other rules never moves
-# its counter (which would reset it and lift its bans)
-def test_a_rules_collection_survives_edits_of_other_rules():
-    names = balanced_names(4)
-
-    def placement(rules):
-        text = before(*rules)
-        out = {}
-        for r in rules:
-            if r.get("enabled", True):
-                key = generator.rate_key(config.parse({"rate_limits": [r]}).rate_limits[0])
-                out[r["name"]] = re.search(r"setvar:(\w+)\." + key + r"=\+1", text).group(1)
-        return out
-
-    full = [{"name": n, "limit": 5} for n in names]
-    base = placement(full)
-    assert base == {n: ruleids.rate_collection(n) for n in names}
-    assert placement(full[3:]) == {n: base[n] for n in names[3:]}  # the first three removed
-    disabled = [dict(r, enabled=(i % 2 == 0)) for i, r in enumerate(full)]
-    assert placement(disabled) == {n: base[n] for i, n in enumerate(names) if i % 2 == 0}
+# review of #13, M2 / review of #13 (2), N1: a rule's collection is stored in openwaf.yml - assigned to the least-full
+# collection when the rule is created, never changed: removing, disabling or reordering other rules never moves its
+# counter (which would reset it and lift its bans), and any 30 names fit
+def test_collections_are_assigned_once_and_kept():
+    cfg = config.parse({"rate_limits": [{"name": n, "limit": 5} for n in names(6)]})
+    assert [r.collection for r in cfg.rate_limits] == ["resource", "session", "user"] * 2  # least-full, in order
+    stored = config.to_dict(cfg)["rate_limits"]  # what openwaf.yml keeps
+    assert all(r["collection"] for r in stored)
+    kept = [dict(r, enabled=r["name"] != "rule5") for r in stored if r["name"] != "rule1"]  # remove one, disable one
+    edited = [*reversed(kept), {"name": "new", "limit": 1}]  # reordered, one added
+    after = {r.name: r.collection for r in config.parse({"rate_limits": edited}).rate_limits}
+    assert {n: after[n] for n in names(6)[1:]} == {r["name"]: r["collection"] for r in stored[1:]}
+    assert after["new"] == "resource"  # the least-full one (rule1 left it; disabled rules keep their place)
 
 
-def test_a_full_counter_record_is_a_clear_error():
-    crowded = [n for n in (f"x{i}" for i in range(200)) if ruleids.rate_collection(n) == "session"][:11]
-    with pytest.raises(ConfigError, match=r"share one counter record of the engine .* rename or disable one"):
-        config.parse({"rate_limits": [{"name": n, "limit": 5} for n in crowded]})
-    config.parse({"rate_limits": [{"name": n, "limit": 5, "enabled": n != crowded[0]} for n in crowded]})
+def test_a_config_without_collections_migrates_deterministically():
+    old = {"rate_limits": [{"name": n, "limit": 5} for n in names()]}  # written by an older version
+    first = config.to_dict(config.parse(old))["rate_limits"]
+    assert first == config.to_dict(config.parse(old))["rate_limits"]
+    assert sorted(r["collection"] for r in first).count("user") == ruleids.RATE_RULES_PER_COLLECTION
+
+
+def test_a_hand_written_overfull_collection_is_a_clear_error():
+    rules = [{"name": n, "limit": 5, "collection": "session"} for n in names(11)]
+    with pytest.raises(ConfigError, match="more than 10 rules have collection session"):
+        config.parse({"rate_limits": rules})
+    config.parse({"rate_limits": [*rules[:10], {"name": "x", "limit": 5}]})  # 10 + an unassigned one: fine
 
 
 def test_colliding_counter_keys_are_an_error(monkeypatch):

@@ -184,16 +184,9 @@ check "rate del (all)" sh -c 'docker compose exec -T backend openwaf rate del e2
 check "back to the e2e config" ow apply
 
 echo "== rate limits: every rule counts one client (per-IP records stay small enough to be stored)"
-balanced_names() { # N PER-COLLECTION PREFIX - rule names that fill every counter collection equally (the backend's hash)
-  dc exec -T backend python -c "
-from openwaf.ruleids import RATE_COLLECTIONS, rate_collection
-count, names, i = dict.fromkeys(RATE_COLLECTIONS, 0), [], 0
-while len(names) < $1:
-    name, i = f'$3-{i}', i + 1
-    if count[rate_collection(name)] < $2:
-        count[rate_collection(name)] += 1
-        names.append(name)
-print(' '.join(names))"
+names() { # N PREFIX - N rule names (any names fit: OpenWAF assigns each rule a counter collection once)
+  local i
+  for i in $(seq 1 "$1"); do printf '%s-%s ' "$2" "$i"; done
 }
 rules_yml() { # PATH NAME... - a config with these rules on PATH (limit 2 per 60 s, 600 s ban)
   local path=$1 name
@@ -204,7 +197,7 @@ rules_yml() { # PATH NAME... - a config with these rules on PATH (limit 2 per 60
   backend_config run/many.yml
 }
 # shellcheck disable=SC2046  # word splitting of the names is intended
-rules_yml /rl-many/ $(balanced_names 30 10 "many-$RANDOM")
+rules_yml /rl-many/ $(names 30 "many-$RANDOM")
 check "30 rate limits on one path (the maximum) applied" ow apply
 before_errors=$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")
 codes=""
@@ -214,20 +207,52 @@ check "no per-IP record was too large to store" \
   test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
 
 echo "== rate limits: editing other rules within a window keeps a rule's counter and its ban"
-# 13 rules, the stable one last: a collection chosen by position (as before) would move it to another collection when
-# four rules before it are removed - resetting its counter and lifting the ban
-read -r -a others <<< "$(balanced_names 12 4 "other-$RANDOM")"
+# 13 rules made with the CLI (it stores each rule's counter collection in openwaf.yml), the stable one last; then
+# four rules before it are removed and one is added. A collection chosen by position (before) moved it - resetting
+# its counter and lifting the ban
+backend_config openwaf.yml
 stable="stable-$RANDOM"
-rules_yml /rl-stable/ "${others[@]}" "$stable"
-check "13 rules applied" ow apply
+read -r -a others <<< "$(names 12 "other-$RANDOM")"
+added_all() {
+  local name
+  for name in "${others[@]}" "$stable"; do ow rate add --name "$name" --limit 2 --window 60 --penalty 600 \
+    --path /rl-stable/ --no-apply >/dev/null || return 1; done
+  ow apply
+}
+check "13 rules added with the CLI" added_all
 codes=""
 for _ in 1 2 3; do codes="$codes $(from_traefik $A /rl-stable/x)"; done
 check "the client is banned:$codes" test "$codes" = " 200 200 429"
-rules_yml /rl-stable/ "${others[@]:4}" "added-$RANDOM" "$stable"  # 4 removed before it, 1 added
-check "other rules removed and added" ow apply
+edit_others() {
+  local name
+  for name in "${others[@]:0:4}"; do ow rate del "$name" --no-apply >/dev/null || return 1; done
+  ow rate add --name "added-$RANDOM" --limit 2 --window 60 --path /rl-stable/ --no-apply >/dev/null && ow apply
+}
+check "four rules before it removed, one added" edit_others
 check "the ban survives the edits of other rules" test "$(from_traefik $A /rl-stable/x)" = 429
 check "no per-IP record was too large to store (after the edits)" \
   test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
+echo "== rate limits: a hand-edited openwaf.yml (review of #15, M1)"
+read -r -a hand <<< "$(names 12 "hand-$RANDOM")"
+hstable="hstable-$RANDOM"
+rules_yml /rl-hand/ "${hand[@]}" "$hstable"  # written by hand: no collections
+check "13 hand-written rules applied (collections assigned and saved)" ow apply
+check "openwaf.yml now holds every rule's collection" sh -c \
+  "docker compose exec -T backend grep -c 'collection: ' /data/openwaf.yml | grep -qx 13"
+# another client than the sections above: their 43 rules (600 s bans) still fill the Traefik container's records -
+# variables of removed rules stay in a client's record until they expire (see docs: at most 10 rules per record)
+codes=""
+for _ in 1 2 3; do codes="$codes $(http_code -H "Host: $A" "$U/rl-hand/x")"; done
+check "the client is banned:$codes" test "$codes" = " 200 200 429"
+hand_edit() { # remove the first four rules by hand (the rest stays as saved), then openwaf apply
+  dc exec -T backend python -c 'import yaml
+path = "/data/openwaf.yml"
+data = yaml.safe_load(open(path))
+data["rate_limits"] = data["rate_limits"][4:]
+open(path, "w").write(yaml.safe_dump(data, sort_keys=False))' && ow apply
+}
+check "four rules before it removed by hand, openwaf apply" hand_edit
+check "the ban survives the hand edit" test "$(http_code -H "Host: $A" "$U/rl-hand/x")" = 429
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
 

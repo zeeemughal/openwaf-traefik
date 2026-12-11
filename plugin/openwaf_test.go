@@ -738,3 +738,20 @@ func TestStaticFileFixture(t *testing.T) {
 		t.Error("a double-encoded path must not be static")
 	}
 }
+
+// only settings that relax protection need the key: a tightening-only instance logs nothing
+func TestTighteningSettingsWithoutEngineKeyAreNotReported(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	cfg.Mode = "block"
+	cfg.Paranoia = 3
+	h := mw(t, cfg, &app{})
+	var out bytes.Buffer
+	h.(*OpenWAF).logger = log.New(&out, "", 0)
+	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
+	if out.Len() != 0 {
+		t.Fatalf("log: %q", out.String())
+	}
+}

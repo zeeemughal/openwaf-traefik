@@ -245,7 +245,8 @@ with an IP allowlist and a login). Setup, security model and remote access: **[d
 ![Overview](docs/img/ui/overview.png)
 
 ```
-docker compose --profile backend --profile ui up -d --build    # in deploy/, after the steps in docs/ui.md
+docker compose --profile backend --profile ui up -d    # in deploy/, after the steps in docs/ui.md (released images)
+# from this source tree instead: docker compose -f docker-compose.yml -f docker-compose.build.yml ... up -d --build
 make test-ui && make e2e-ui                                    # vitest; Playwright against the real stack
 ```
 

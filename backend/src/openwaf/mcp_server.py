@@ -40,7 +40,7 @@ from .choices import (
 from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import OpError, Service
-from .settings import Settings
+from .settings import MIN_TOKEN_LENGTH, Settings
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 READ_NET = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
@@ -287,8 +287,10 @@ class BearerAuth:
     """Pure ASGI middleware: every HTTP request needs `Authorization: Bearer <token>` (constant-time compare)."""
 
     def __init__(self, app: Any, token: str) -> None:
-        if not token:
-            raise ValueError("a token is required")
+        if len(token or "") < MIN_TOKEN_LENGTH:  # the same rule as the REST API
+            raise ValueError(
+                f"MCP over HTTP needs a token of at least {MIN_TOKEN_LENGTH} characters (OPENWAF_API_TOKEN)"
+            )
         self.app = app
         self.token = token.encode()
 
@@ -323,8 +325,11 @@ def run(settings: Settings, transport: str = "stdio", host: str | None = None, p
         build(lambda: Service(settings, interface="mcp")).run("stdio")
         return
     token = settings.api_token()
-    if not token:
-        raise SystemExit("MCP over HTTP needs a token: set OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE)")
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise SystemExit(
+            f"MCP over HTTP needs a token of at least {MIN_TOKEN_LENGTH} characters: set OPENWAF_API_TOKEN "
+            "(or OPENWAF_API_TOKEN_FILE)"
+        )
     settings.mcp_host = host or settings.mcp_host
     uvicorn.run(
         http_app(token, settings),

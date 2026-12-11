@@ -293,7 +293,7 @@ def test_actor_from_a_forward_auth_header(basic_config, watcher):
     assert c.put("/api/mode", headers={**H, "Remote-User": "alice <x>"}, json={"mode": "monitor"}).status_code == 200
     assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "alicex@testclient"
     assert c.put("/api/mode", headers={**H, "Remote-User": "admin@10.0.0.1"}, json={"mode": "block"}).status_code == 200
-    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "admin10.0.0.1@testclient"  # no forged address
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "admin_at_10.0.0.1@testclient"  # no forged address
     assert c.put("/api/mode", headers=H, json={"mode": "block"}).status_code == 200
     assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "testclient"
     plain = TestClient(create_app(TOKEN, dataclasses.replace(basic_config, api_actor_header="")))
@@ -372,3 +372,27 @@ def test_accept_large_change_needs_names_and_refusals_show_in_status(client, bas
     lst = lists.Lists(basic_config.data_dir)
     lst._save_state({"tor": {"error": "x", "refused": {"time": 1, "reason": "tor: the new list changes too much"}}})
     assert "tor: the new list changes too much" in client.get("/api/status", headers=H).json()["warnings"]
+
+
+def test_actor_keeps_distinct_users_apart(basic_config, watcher):
+    basic_config.api_actor_header = "Remote-User"
+    c = TestClient(create_app(TOKEN, basic_config))
+    for user in ("a@lice.com", "al@ice.com"):
+        c.put("/api/mode", headers={**H, "Remote-User": user}, json={"mode": "monitor"})
+    actors = [e["actor"] for e in audit.tail(basic_config.audit_trail)[-2:]]
+    assert actors == ["a_at_lice.com@testclient", "al_at_ice.com@testclient"]
+
+
+# review of #13 (2), N5: the UI polls status - the Traefik API is asked for the label check at most once a minute
+def test_status_caches_the_label_check(basic_config, monkeypatch):
+    from openwaf import discovery
+
+    calls = []
+    monkeypatch.setattr(discovery, "http_get_json", lambda url, timeout=5.0, auth="": calls.append(url) or [])
+    basic_config.traefik_api = "http://traefik:8080"
+    for _ in range(3):
+        Service(basic_config).status()
+    assert len(calls) == 2  # routers + middlewares, once
+    monkeypatch.setattr(service, "LABEL_WARNINGS_SECONDS", 0)
+    Service(basic_config).status()
+    assert len(calls) == 4
