@@ -150,3 +150,52 @@ def test_counted_events_are_attacks(settings):
     assert [e["action"] for e in collector.query(settings.db_file, action="attacks")] == ["counted"]
     assert collector.query(settings.db_file, action="counted")[0]["category"] == "Rate limit"
     assert collector.query(settings.db_file, action="monitored") == []
+
+
+# recorded from the engine (tests/e2e/60-pcre-limits.sh): the chained rules report their last condition
+NOT_INSPECTED_MSG = (
+    'Access denied with code 403 (phase 2). Match of "eq 1" against "TX:openwaf_monitor" required. [file "/etc/'
+    'modsecurity.d/owasp-crs/plugins/openwaf-after.conf"] [line "3"] [id "4100005"] [msg "Not fully inspected: PCRE '
+    'limits exceeded"] [severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/not-fully-inspected"]'
+)
+NOT_INSPECTED_MONITOR_MSG = (
+    'Warning. Operator EQ matched 1 at TX:openwaf_monitor. [file "/etc/modsecurity.d/owasp-crs/plugins/'
+    'openwaf-after.conf"] [line "5"] [id "4100006"] [msg "Not fully inspected: PCRE limits exceeded (monitor mode)"] '
+    '[severity "CRITICAL"] [tag "openwaf"] [tag "openwaf/not-fully-inspected"]'
+)
+# the skipped rule's own message (no tags): it must not become the event's rule
+PCRE_ERROR_MSG = (
+    'Rule ffff9da5c658 [id "941400"][file "/etc/modsecurity.d/owasp-crs/rules/REQUEST-941-APPLICATION-ATTACK-XSS.conf"]'
+    '[line "884"] - Execution error - PCRE limits exceeded (-47): (null).'
+)
+
+
+def test_not_fully_inspected_category():
+    entry = rate_entry(NOT_INSPECTED_MSG, 403, True)
+    entry["audit_data"]["messages"].insert(0, PCRE_ERROR_MSG)
+    act, cat, rid, *_ = collector.classify(entry, MODES)
+    assert (act, cat, rid) == ("blocked", "Not fully inspected", "4100005")
+    entry = rate_entry(NOT_INSPECTED_MONITOR_MSG, 200, False)
+    entry["audit_data"]["messages"].insert(0, PCRE_ERROR_MSG)
+    act, cat, rid, *_ = collector.classify(entry, MODES)
+    assert (act, cat, rid) == ("monitored", "Not fully inspected", "4100006")
+
+
+# recorded from the engine (tests/e2e/60-pcre-limits.sh): a phase-1 rule hit the PCRE limit, the image's 200005 blocks
+MSC_200005_MSG = (
+    'Access denied with code 403 (phase 2). Match of "streq 0" against "TX:MSC_PCRE_LIMITS_EXCEEDED" required. '
+    '[file "/etc/modsecurity.d/modsecurity.conf"] [line "68"] [id "200005"] '
+    '[msg "ModSecurity internal error flagged: TX:MSC_PCRE_LIMITS_EXCEEDED"]'
+)
+CT_920420_MSG = (
+    'Warning. Match of "within %{tx.allowed_request_content_type}" against "TX:content_type" required. [file "/etc/'
+    'modsecurity.d/owasp-crs/rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf"] [line "1"] [id "920420"] '
+    '[msg "Request content type is not allowed by policy"] [severity "CRITICAL"] [tag "attack-protocol"]'
+)
+
+
+def test_phase_one_pcre_limit_block_is_not_fully_inspected():
+    entry = rate_entry(CT_920420_MSG, 403, True)
+    entry["audit_data"]["messages"] += [PCRE_ERROR_MSG, MSC_200005_MSG]
+    act, cat, rid, *_ = collector.classify(entry, MODES)
+    assert (act, cat, rid) == ("blocked", "Not fully inspected", "200005")

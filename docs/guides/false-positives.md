@@ -82,3 +82,11 @@ open them: see [Access rules](ip-lists.md#only-some-ips-may-open-a-path).
 
 Apps can also carry exclusions in their labels (`excludeRules`), but only rules the admin allows. See
 [Per-app settings](per-app-labels.md).
+
+## "Not fully inspected" (rule 4100005)
+
+This block is not a false positive of a single rule. Some CRS rules hit the engine's regex limit on a very long field,
+were skipped, and OpenWAF blocks requests it could not fully inspect (in monitor mode it only logs them, as rule
+`4100006`). An exclusion does not help here. If the request is legitimate (for example a very long post), raise
+`MODSEC_PCRE_MATCH_LIMIT` in `deploy/.env`: see the
+[environment variables](../reference/environment.md#engine-openwaf-engine-container).

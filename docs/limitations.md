@@ -33,6 +33,8 @@ MODSEC_ARGUMENTS_LIMIT=5000
 ```
 
 Larger limits cost memory and time per request (a 1 MiB JSON body took about 265 ms in the engine in our tests).
+Text fields from about 350 KB exceed the engine's regex limit and are then blocked as "Not fully inspected" - see
+`MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](reference/environment.md).
 Proper body handling - inspect the first part and let the rest through, like AWS WAF - is planned.
 
 ## 2. WordPress editing is blocked at the defaults
@@ -59,13 +61,22 @@ docker compose exec openwaf-engine grep ' 511 ' /var/log/apache2/access.log
 ```
 Do not use that log to find out who attacked you; use `openwaf logs`.
 
-## 5. Some rules are skipped for very large text in one field
+## 5. Very large text in one field is blocked as "not fully inspected"
 
-From about 49 KB of text in a single argument (one form field, JSON value or query parameter), some OWASP CRS rules
-(941200, 941350, 942190, 942230, 942240, 933210) exceed ModSecurity's PCRE match limit and are skipped for that
-request. An attack hidden after large, regex-heavy content may therefore not be detected by those rules (the other
-rules still run). A fix is planned for the next release:
-[issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30).
+A CRS rule whose regular expression needs more matching steps than the engine's limit (`MODSEC_PCRE_MATCH_LIMIT`)
+is skipped for that field. In 0.1.0 the image's limit (100000) skipped rules 941200, 941350, 942190, 942230, 942240
+and 933210 from about 49 KB of ordinary text in one field, so an attack in such a field could go undetected
+([issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30)). Fixed in the next release:
+
+- the default limit is now `1000000`, which covers every large WordPress / Elementor / menu / WooCommerce body we
+  measured (up to 350 KB);
+- a request on which a rule still had to be skipped is **not fully inspected**. In block mode it is blocked (rule
+  `4100005`, log category "Not fully inspected"); in monitor mode it is only logged (`4100006`).
+
+With the default body limit (128 KiB) legitimate requests do not reach the limit. If you raise
+`MODSEC_REQ_BODY_NOFILES_LIMIT` (e.g. to 1 MiB), a single text field of about 350 KB or more can, and is then
+blocked in block mode. A higher match limit lets such fields through but costs much more engine CPU per request on
+regex-heavy input - see the [environment variables](reference/environment.md).
 
 ## Also good to know
 

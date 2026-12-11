@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **Requests the CRS could not fully inspect are blocked** (issue #30). A CRS rule whose regex hits the PCRE match
+  limit is skipped for that value. At the image's default (`100000`) this happened from about 50 KB of ordinary text
+  in one field (WordPress posts, Elementor pages, menus) for rules 941200, 941350, 942190, 942230, 942240 and 933210,
+  so an attack placed after enough such text was not detected by them. Now:
+  - `MODSEC_PCRE_MATCH_LIMIT` and `MODSEC_PCRE_MATCH_LIMIT_RECURSION` default to `1000000` in
+    `deploy/docker-compose.yml` (settable in `deploy/.env`). This covers every large WordPress / Elementor / menu /
+    WooCommerce body measured, up to 350 KB.
+  - A new rule after the CRS rules denies a request with `TX:MSC_PCRE_LIMITS_EXCEEDED` in block mode (deny status,
+    log category **Not fully inspected**, rule `4100005`) and logs it in monitor mode (rule `4100006`). The
+    engine's initial rules (`engine/rules/openwaf-after.conf`, before the first `openwaf apply`) block too.
+  - Monitor mode now only logs such requests also when a rule on the request headers hit the limit: the image's rule
+    `200005` (`TX:/^MSC_/` -> deny, also in monitor mode) is removed for monitor-mode requests (`4100007`). In
+    block mode it still blocks; its events are categorised "Not fully inspected" too.
+  - **Upgrade note:** if you raised `MODSEC_REQ_BODY_NOFILES_LIMIT`, text fields from about 350 KB now get `403`
+    "Not fully inspected" in block mode. A higher `MODSEC_PCRE_MATCH_LIMIT` lets them through, but the worst case per
+    request grows steeply with it - see the environment variables reference.
+
 ### Documentation
 - **Documentation website** (MkDocs + Material for MkDocs, https://zeeemughal.github.io/openwaf-traefik/): quick
   starts for Dokploy and plain Traefik, task guides, reference, operations (upgrade, backup, troubleshooting,

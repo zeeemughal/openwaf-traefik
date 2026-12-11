@@ -25,6 +25,12 @@ services:
       - MODSEC_REQ_BODY_NOFILES_LIMIT=${MODSEC_REQ_BODY_NOFILES_LIMIT:-131072}
       - MODSEC_REQ_BODY_LIMIT=${MODSEC_REQ_BODY_LIMIT:-13107200}
       - MODSEC_ARGUMENTS_LIMIT=${MODSEC_ARGUMENTS_LIMIT:-1000}
+      # Advanced: regex limits of the engine (PCRE2 match limit; the recursion limit is PCRE2's depth limit, unused
+      # with JIT). A CRS rule whose regex needs more is skipped and the request is "not fully inspected": blocked in
+      # block mode, logged in monitor mode. 1000000 (the image: 100000) covers the large WordPress / Elementor bodies
+      # we measured (up to 350 KB). Higher values cost engine CPU on regex-heavy input; it is not a CPU limit.
+      - MODSEC_PCRE_MATCH_LIMIT=${MODSEC_PCRE_MATCH_LIMIT:-1000000}
+      - MODSEC_PCRE_MATCH_LIMIT_RECURSION=${MODSEC_PCRE_MATCH_LIMIT_RECURSION:-1000000}
       - REMOTEIP_HEADER=X-Real-Ip          # real visitor IP from Traefik
       # Traefik's network range(s), space separated - from .env (./detect-network.sh). Wrong range = every visitor
       # is logged as Traefik's address (`openwaf status` warns about that).

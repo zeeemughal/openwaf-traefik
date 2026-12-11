@@ -7,7 +7,8 @@ Pure: no filesystem access. `generate(cfg, ctx)` returns {relative path: content
   openwaf-before.conf    included before the CRS rules: host normaliser, lists, access rules, direct IP, URL
                          allowlist, sites, countries, anonymous networks, rate limits, monitor mode, per-site and
                          per-app (label) settings, scoped exclusions, custom rules
-  openwaf-after.conf     included after the CRS rules: global exclusions (SecRuleRemoveById / UpdateTarget...)
+  openwaf-after.conf     included after the CRS rules: global exclusions (SecRuleRemoveById / UpdateTarget...),
+                         then the "not fully inspected" rules (PCRE limits exceeded)
   openwaf-lists/*.txt    IP lists referenced with @ipMatchFromFile
 
 Sites are matched on TX:openwaf_host - the Host header lower-cased without port and trailing dots, set by the first
@@ -420,6 +421,13 @@ def site_rules(build: _Build) -> list[str]:
         f"setvar:tx.inbound_anomaly_score_threshold={MONITOR_THRESHOLD},"
         f'setvar:tx.outbound_anomaly_score_threshold={MONITOR_THRESHOLD}"'
     )
+    # the image's rule 200005 (modsecurity.conf, phase 2 before the CRS: TX:/^MSC_/ -> deny) blocks a request whose
+    # phase-1 rules hit the PCRE limit - also in monitor mode. Monitor mode only logs: remove it for this request
+    # (4100006 logs it after the CRS rules); block mode keeps it (and 4100005 covers the phase-2 rules).
+    out.append(
+        f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.MONITOR_NO_200005},phase:1,t:none,pass,nolog,'
+        'ctl:ruleRemoveById=200005"'
+    )
     return out
 
 
@@ -690,6 +698,28 @@ def config_conf(cfg: Config) -> str:
     )
 
 
+NOT_INSPECTED_FLAG = "TX:MSC_PCRE_LIMITS_EXCEEDED"
+NOT_INSPECTED_TAGS = "tag:'openwaf',tag:'openwaf/not-fully-inspected'"
+NOT_INSPECTED_MSG = "Not fully inspected: PCRE limits exceeded"
+
+
+def not_inspected_rules(build: _Build) -> list[str]:
+    """A rule whose regex hits SecPcreMatchLimit is not evaluated - "no match", and ModSecurity sets
+    TX:MSC_PCRE_LIMITS_EXCEEDED. Such a request was not fully inspected: block it in block mode (fail closed),
+    log it in monitor mode. In openwaf-after.conf, so in phase 2 these rules run after every CRS request rule
+    (the flag then covers all of them, phases 1 and 2); the CRS anomaly block (949110) comes first when it applies.
+    """
+    return [
+        "# requests some rules could not inspect (PCRE limits exceeded): block mode blocks, monitor mode logs",
+        f'SecRule {NOT_INSPECTED_FLAG} "@eq 1" "id:{ruleids.NOT_INSPECTED},phase:2,t:none,deny,'
+        f"status:{build.deny},log,auditlog,msg:'{NOT_INSPECTED_MSG}',{NOT_INSPECTED_TAGS},severity:2,chain\"",
+        '    SecRule TX:OPENWAF_MONITOR "!@eq 1" "t:none"',
+        f'SecRule {NOT_INSPECTED_FLAG} "@eq 1" "id:{ruleids.NOT_INSPECTED_MONITOR},phase:2,t:none,pass,log,auditlog,'
+        f"msg:'{NOT_INSPECTED_MSG} (monitor mode)',{NOT_INSPECTED_TAGS},severity:2,chain\"",
+        '    SecRule TX:OPENWAF_MONITOR "@eq 1" "t:none"',
+    ]
+
+
 # ---------------------------------------------------------------- entry points
 def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     """{relative path: content} for the CRS plugin directory. Raises GenerateError."""
@@ -717,6 +747,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     after = [HEADER, *global_exclusions]
     if build.deny != 403:
         after.append(f'SecRuleUpdateActionById 949110 "status:{build.deny}"')
+    after += not_inspected_rules(build)
     build.files[CONFIG_FILE] = config_conf(cfg)
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"

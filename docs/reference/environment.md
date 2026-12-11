@@ -75,3 +75,28 @@ Request body limits of the engine (advanced; the defaults are the image's own). 
 | `MODSEC_REQ_BODY_NOFILES_LIMIT` | `131072` (128 KiB) | A body without files (JSON, form, text) larger than this gets `413` - also in monitor mode. See [Known limitations](../limitations.md). |
 | `MODSEC_REQ_BODY_LIMIT` | `13107200` (12.5 MiB) | Any larger body gets `413`. Keep it above the plugin's `maxBodyBytes` (10 MiB), which decides for uploads. |
 | `MODSEC_ARGUMENTS_LIMIT` | `1000` | A body with more fields (JSON keys, form fields) gets `400`. |
+
+Regex limits of the engine (advanced). The CRS rules are regular expressions (PCRE2, with JIT). A rule whose regex
+needs more matching steps than the limit on one value is **skipped** for that value. OpenWAF then treats the request
+as **not fully inspected**:
+
+- in block mode it is blocked with the deny status (`403` by default), log category **Not fully inspected**
+  (rule `4100005`; when the skipped rule inspects the request headers, the image's own rule `200005` blocks it
+  earlier, with `403` - same category);
+- in monitor mode it is only logged (rule `4100006`); OpenWAF switches the image's rule `200005` off for such
+  requests (rule `4100007`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODSEC_PCRE_MATCH_LIMIT` | `1000000` (the image: `100000`) | Match limit per regex and value (`SecPcreMatchLimit`). At the image's `100000`, ordinary WordPress posts from about 50 KB were not fully inspected. `1000000` covers every large WordPress, Elementor, menu and WooCommerce body we measured, up to 350 KB. |
+| `MODSEC_PCRE_MATCH_LIMIT_RECURSION` | `1000000` | PCRE2's depth limit (`SecPcreMatchLimitRecursion`). Only used when a regex runs without JIT. |
+
+**If you raise `MODSEC_REQ_BODY_NOFILES_LIMIT`:** with the default match limit, text fields from about 350 KB (a
+very large post or Elementor page) are not fully inspected and get `403` in block mode. A higher match limit lets
+them through, but it is expensive. The match limit counts matching steps, not time, and on regex-heavy input the
+time per request grows with it. In our tests, one 1 MiB request took more than 60 seconds of engine CPU at
+`5000000`, compared to about 0.2 seconds at `1000000`. Keep the default unless you must, and raise it only as far as
+your largest legitimate request needs.
+
+The match limit is **not a CPU limit** at any value: some CRS regexes cost a lot of time without counting many
+steps. That is tracked separately.

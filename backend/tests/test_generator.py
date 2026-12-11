@@ -193,3 +193,60 @@ def test_site_modes_map():
     m = sites.site_modes(full())
     assert m["global_mode"] == "block" and m["hosts"]["second.example.com"] == "monitor"
     assert m["hosts"]["www.app.example.com"] == "block" and m["thresholds"]["*.wild.example.com"] == 10
+
+
+def not_inspected(after):
+    lines = after.splitlines()
+    block = next(i for i, x in enumerate(lines) if "id:4100005," in x)
+    monitor = next(i for i, x in enumerate(lines) if "id:4100006," in x)
+    return lines, block, monitor
+
+
+def test_not_fully_inspected_rules_come_last_in_the_after_file():
+    # issue #30: a CRS rule whose regex hits SecPcreMatchLimit is skipped (no match) and ModSecurity sets
+    # TX:MSC_PCRE_LIMITS_EXCEEDED; the flag only covers rules that already ran, so the rules are the last of the
+    # after file (included after the CRS rules), after the global exclusions
+    files = generator.generate(full(), CTX)
+    lines, block, monitor = not_inspected(files["openwaf-after.conf"])
+    assert block > max(i for i, x in enumerate(lines) if x.startswith(("SecRuleRemove", "SecRuleUpdate")))
+    assert "4100005" not in files["openwaf-before.conf"]
+    rule = lines[block] + lines[block + 1]
+    assert 'SecRule TX:MSC_PCRE_LIMITS_EXCEEDED "@eq 1"' in rule and "phase:2" in rule
+    assert "deny,status:406" in rule  # the configured block status (full.yml)
+    assert "msg:'Not fully inspected: PCRE limits exceeded'" in rule and "tag:'openwaf/not-fully-inspected'" in rule
+    assert lines[block + 1].strip() == 'SecRule TX:OPENWAF_MONITOR "!@eq 1" "t:none"'
+    rule = lines[monitor] + lines[monitor + 1]
+    assert "pass,log,auditlog" in rule and "deny" not in rule
+    assert lines[monitor + 1].strip() == 'SecRule TX:OPENWAF_MONITOR "@eq 1" "t:none"'
+
+
+@pytest.mark.parametrize("text", ["", "mode: monitor", "deny_status: 429"])
+def test_not_fully_inspected_rules_in_every_mode(text):
+    files = gen(text)
+    assert lint(files) == []
+    lines, block, _monitor = not_inspected(files["openwaf-after.conf"])
+    assert f"deny,status:{429 if '429' in text else 403}," in lines[block]
+    # the flag the rules read is set in every config (monitor mode: logged by 4100006 instead)
+    assert "setvar:tx.openwaf_monitor=" in files["openwaf-before.conf"]
+
+
+def test_engine_rules_without_backend_block_not_fully_inspected_requests():
+    path = os.path.join(os.path.dirname(FIX), "..", "..", "engine", "rules", "openwaf-after.conf")
+    with open(path) as f:
+        rules = [x for x in f.read().splitlines() if x.startswith("SecRule")]
+    assert len(rules) == 1
+    assert 'TX:MSC_PCRE_LIMITS_EXCEEDED "@eq 1" "id:4100005,phase:2,t:none,deny,status:403,' in rules[0]
+    assert "tag:'openwaf/not-fully-inspected'" in rules[0]
+
+
+@pytest.mark.parametrize("text", ["", "mode: monitor"])
+def test_monitor_mode_removes_the_images_msc_rule(text):
+    # the image's 200005 (TX:/^MSC_/ -> deny, phase 2 before the CRS) blocks phase-1 PCRE limit hits; monitor mode
+    # only logs: removed per request once the monitor flag is final (after per-site and label settings)
+    before = gen(text)["openwaf-before.conf"].splitlines()
+    rule = next(i for i, x in enumerate(before) if "id:4100007," in x)
+    threshold = next(i for i, x in enumerate(before) if "id:4100002," in x)
+    assert rule == threshold + 1
+    assert before[rule] == (
+        'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:4100007,phase:1,t:none,pass,nolog,ctl:ruleRemoveById=200005"'
+    )
