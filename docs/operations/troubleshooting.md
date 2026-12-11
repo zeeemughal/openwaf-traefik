@@ -11,10 +11,12 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | Symptom | Most likely cause | Jump to |
 |---|---|---|
 | **Every site answers 404** | Traefik cannot load the plugin | [404](#every-site-answers-404) |
-| **Every site answers 502** | The engine is down or unreachable | [502](#every-site-answers-502) |
+| **Every site answers 502** | The engine is down, unreachable, or refuses the engine key | [502](#every-site-answers-502) |
+| **Every site answers 511** | An old plugin that sends no engine key (catalog v0.1.0) | [511](#every-site-answers-511) |
 | Logs show `172.x` / `10.0.x` instead of visitors | Wrong trusted proxy range | [Real IP](#the-logs-show-traefiks-address-not-the-visitors) |
 | Sites went 404 after a Dokploy change | Dokploy re-created Traefik | [Dokploy](#dokploy-re-created-traefik) |
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
+| A form or JSON request gets 413 or 400 | The engine's body limits (also in monitor mode) | [413 / 400](#requests-with-a-body-get-413-or-400) |
 | Large uploads get 413 | Body over `maxBodyBytes` | [413](#large-uploads-get-413) |
 | `openwaf status` reports a refused list update | A downloaded list changed a lot | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
 | `openwaf test` fails | Monitor mode, or the wrong target | [Canary](#openwaf-test-fails) |
@@ -38,7 +40,17 @@ plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
 
 ## Every site answers 502
 
-The plugin cannot reach the engine and `failOpen` is `false` (the safe default).
+The plugin cannot reach the engine, or the engine refused the plugin's [engine key](../guides/engine-key.md), and
+`failOpen` is `false` (the safe default). First look at Traefik's log:
+
+```sh
+docker logs --tail 100 <traefik container> 2>&1 | grep -E 'engine authentication failed|WAF unreachable'
+```
+
+- **`engine authentication failed`**: the key. Check `engineKeyFile` (the path inside the Traefik container), that
+  Traefik can read it (`docker exec <traefik> test -r <path> && echo ok`), and that `openwaf apply` ran
+  (`openwaf status`: `engine key: set`). Details: [Engine key](../guides/engine-key.md#when-the-key-is-wrong-or-missing).
+- **`WAF unreachable`**: the engine itself:
 
 ```sh
 cd openwaf-traefik/deploy
@@ -55,6 +67,13 @@ docker compose logs --tail 50 openwaf-engine
 - **Slow engine:** the plugin waits `timeoutMillis` (2 s) and then answers `502`.
 
 To keep sites online while you fix it: set `failOpen: true` ([how](../getting-started/turn-off.md#engine-down-502-or-unprotected)).
+
+## Every site answers 511
+
+The plugin sends no engine key, so the engine refuses every request and the old plugin passes the `511` on. This is
+the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use this repository's plugin (copy it
+again: [Upgrade](upgrade.md)) or the catalog plugin v0.2.0
+([how](../getting-started/dokploy.md#catalog-plugin-v020)).
 
 ## The logs show Traefik's address, not the visitor's
 
@@ -76,8 +95,8 @@ Behind Cloudflare or another CDN, `X-Real-Ip` is usually the CDN's address. This
 ## Dokploy re-created Traefik
 
 Dokploy re-creates `dokploy-traefik` when you change its settings. The copied plugin is gone and every site answers
-404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). A newer catalog
-plugin release will avoid this ([why not v0.1.0](../getting-started/dokploy.md#later-catalog-plugin)).
+404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). The
+[catalog plugin v0.2.0](../getting-started/dokploy.md#catalog-plugin-v020) avoids this (Traefik downloads it).
 
 ## A normal request gets 403
 
@@ -86,21 +105,28 @@ suggested exclusion: [Fix a false positive](../guides/false-positives.md).
 
 If many requests are blocked at once, switch to monitor mode first: `openwaf mode set monitor`.
 
+## Requests with a body get 413 or 400
+
+A known limitation of 0.1.0 ([Known limitations](../limitations.md)): the engine refuses a body without files
+(JSON, a form, text) larger than 128 KiB with `413`, and a body with more than 1000 fields with `400` - **also in
+monitor mode**. Saving in the WordPress block editor or Elementor is a typical case. If you need it, raise the limits in `deploy/.env` and re-create the engine:
+
+```sh
+echo 'MODSEC_REQ_BODY_NOFILES_LIMIT=1048576' >> .env    # 1 MiB
+echo 'MODSEC_ARGUMENTS_LIMIT=5000' >> .env
+docker compose --profile backend up -d
+```
+
 ## Large uploads get 413
 
 The plugin refuses bodies over `maxBodyBytes` (10 MB by default) without asking the engine. Raise it in the
 middleware, e.g. `maxBodyBytes: 52428800` (50 MB). The engine has its own limit, `MODSEC_REQ_BODY_LIMIT` (the image's
-default is 13107200 bytes, 12.5 MB): raise it too, in a `docker-compose.override.yml` next to
-`deploy/docker-compose.yml`:
+default is 13107200 bytes, 12.5 MB): raise it too, in `deploy/.env`, then re-create the engine:
 
-```yaml
-services:
-  openwaf-engine:
-    environment:
-      - MODSEC_REQ_BODY_LIMIT=52428800
+```sh
+echo 'MODSEC_REQ_BODY_LIMIT=52428800' >> .env
+docker compose --profile backend up -d
 ```
-
-Then `docker compose --profile backend up -d` re-creates the engine.
 
 ## `openwaf test` fails
 
@@ -109,7 +135,7 @@ Then `docker compose --profile backend up -d` re-creates the engine.
   block mode, and check the entrypoints.
 - **`canary request to ... failed`**: Traefik was not reachable at that address. Set the target:
   `openwaf test --url http://<traefik container> --host <site>`, or set `OPENWAF_TEST_URL` / `OPENWAF_TEST_HOST`
-  ([how](../reference/environment.md#set-backend-variables)).
+  in `deploy/.env` ([how](../reference/environment.md#set-backend-variables)).
 - **`no target host`**: set `OPENWAF_TRAEFIK_API` (site discovery), or pass `--host`.
 
 ## Other messages
@@ -119,8 +145,12 @@ Then `docker compose --profile backend up -d` re-creates the engine.
 | `run openwaf lists update` | Country or network rules need their lists: `openwaf lists update`. |
 | `the target ... never matched` (on `exclusion add`) | The field name is probably wrong. Copy it from `openwaf explain`. |
 | `Permission denied` in the backend log | `sudo chown -R 999:999 openwaf-traefik/deploy/data` |
-| `no engine key - per-app settings are ignored` | Only matters if you use Docker label settings that relax protection: [engine key](../guides/per-app-labels.md#1-create-the-engine-key). |
-| Label settings shown as `ignored` in `openwaf sites` | OpenWAF is on the entrypoint, or `engineKey` is missing / wrong: [Per-app settings](../guides/per-app-labels.md). |
+| `engine key: MISSING` | Run `docker exec openwaf-backend openwaf apply`. Until then the engine refuses every request. |
+| `engine auth: NOT ENFORCED` / `UNKNOWN` | [Engine key: check it](../guides/engine-key.md#check-it). |
+| `docker compose`: `set OPENWAF_KEY_DIR in .env` | Add the key folder: [Engine key](../guides/engine-key.md#set-it-up). |
+| `Permission denied` on the key file during `openwaf apply` | The key folder and file must belong to 999: `sudo chown -R 999:999 <key folder>`. |
+| Traefik reports the `openwaf` middleware as broken after an upgrade | It still has the removed `engineKey` option: use `engineKeyFile` ([Upgrade](upgrade.md#upgrading-an-install-from-before-010)). |
+| Label settings shown as `ignored` in `openwaf sites` | OpenWAF is on the entrypoint, or the inspecting middleware has no `engineKeyFile`: [Per-app settings](../guides/per-app-labels.md). |
 | Web UI: every call 401 | Wrong token, or the token was rotated: sign in again. Behind basic auth? Use a cookie-based login ([Web UI](../guides/web-ui.md#remote-access)). |
 | Exit code 1 and an Apache message after a change | The engine refused the new rules. Nothing changed: the previous rules and `openwaf.yml` are back. Usually a custom rule; check it with `openwaf validate`. |
 

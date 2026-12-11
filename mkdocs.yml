@@ -99,6 +99,7 @@ nav:
       - Quick start - plain Traefik: getting-started/traefik.md
       - Verify it works: getting-started/verify.md
       - Turn it off quickly: getting-started/turn-off.md
+  - Known limitations: limitations.md
   - Guides:
       - guides/index.md
       - Monitor first, then block: guides/monitor-then-block.md
@@ -107,6 +108,8 @@ nav:
       - Countries, VPN and datacenter lists: guides/countries-networks.md
       - Rate limits: guides/rate-limits.md
       - Per-app settings (Docker labels): guides/per-app-labels.md
+      - Custom rules: guides/custom-rules.md
+      - Engine key: guides/engine-key.md
       - Web UI: guides/web-ui.md
       - AI assistants (MCP): guides/mcp.md
       - Command line (CLI): guides/cli.md

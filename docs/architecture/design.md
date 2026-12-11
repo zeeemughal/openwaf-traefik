@@ -273,9 +273,13 @@ Made while building the backend (simplest secure option where the spec left a ch
   rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
   spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
   `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
-  applies (custom rules must not initialise these collections). A rule's collection is a hash of its name
-  (`ruleids.rate_collection`) - with the position, removing a rule moved others to another collection, resetting
-  their counters and lifting bans (review of #13; e2e: a ban survives removing four rules before it). `ip` is left
+  applies (custom rules must not initialise these collections). A rule's collection is stored in `openwaf.yml`
+  (`collection`): assigned to the least-full collection when the rule is created and kept from then on (also by
+  `--replace`), so any names fit and enabling a rule never fails. Neither the position (removing a rule moved others
+  to another collection, resetting their counters and lifting bans) nor a hash of the name (names falling into a
+  full collection were refused, the real cap was ~20) worked (reviews of #13 and #15; e2e: a ban survives removing
+  four rules before it, also from a hand-edited config). Every apply path saves `openwaf.yml` under the lock when a
+  rule has no collection yet, so a hand-written rule keeps its slot - at the price of the file's comments. `ip` is left
   to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
   before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
   record. Custom collection names (`initcol:foo=...`) are

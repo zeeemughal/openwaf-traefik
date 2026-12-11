@@ -11,6 +11,8 @@ Short, task-based pages. Each one shows the commands to copy. Most tasks can be 
 | Block countries, Tor, VPNs or datacenters | [Countries, VPN and datacenter lists](countries-networks.md) |
 | Stop brute force on my login page | [Rate limits](rate-limits.md) |
 | Set the WAF per app with Docker labels | [Per-app settings](per-app-labels.md) |
+| Write my own ModSecurity rules | [Custom rules](custom-rules.md) |
+| Understand or rotate the engine key, fix `511` / `502` after setup | [Engine key](engine-key.md) |
 | Click instead of type | [Web UI](web-ui.md) |
 | Let Claude, Cursor or another assistant manage it | [AI assistants (MCP)](mcp.md) |
 | Run commands on the server | [Command line (CLI)](cli.md) |
@@ -37,3 +39,5 @@ docker exec openwaf-backend openwaf apply              # load it; the old rules 
 ```
 
 The CLI, UI, MCP and REST API rewrite this file when they change something: your comments in it are not kept.
+`openwaf apply` can rewrite it too, once, when a rate limit has no `collection` yet (it stores the counter slot it
+assigned - see [Rate limits](rate-limits.md#good-to-know)). Keep your own commented copy elsewhere if you need one.

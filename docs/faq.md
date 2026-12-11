@@ -2,7 +2,8 @@
 
 ## Is it ready for production?
 
-No. It is in early development. Try it on a test server, then in monitor mode on a real one. The
+No. It is in early development. Try it on a test server, then in monitor mode on a real one. Read the
+[known limitations in 0.1.0](limitations.md) first (WordPress editing is blocked at the defaults). The
 [roadmap](roadmap.md) lists what is left.
 
 ## Does it slow my sites down?
@@ -16,8 +17,14 @@ unprotected instead. See [Turn it off quickly](getting-started/turn-off.md).
 
 ## Do I need the backend? The web UI?
 
-The plugin and the engine work alone: you can write the rule files by hand. The **backend** gives you the CLI, logs,
-lists, rate limits and the canary test - recommended. The **web UI** is optional.
+The plugin and the engine work alone: you can write the rule files by hand, and create the engine key with
+`deploy/engine-key.sh` ([how](guides/engine-key.md#engine-without-the-backend)). The **backend** gives you the CLI,
+logs, lists, rate limits, the engine key and the canary test - recommended. The **web UI** is optional.
+
+## Can another app on the same Docker network misuse the engine?
+
+No. The plugin sends a secret engine key with every request, and the engine refuses every request without it before
+any rule, counter or log sees it. See [Engine key](guides/engine-key.md).
 
 ## Does it inspect HTTPS traffic?
 
@@ -66,7 +73,7 @@ datacenter, crawlers) once a day when your config uses them. Nothing else leaves
 ## Can I edit openwaf.yml by hand?
 
 Yes. Run `openwaf validate` and `openwaf apply` afterwards. Changes from the CLI, UI, MCP or REST API rewrite the file,
-so comments are not kept. See [how to edit it](guides/index.md#edit-openwafyml-by-hand).
+so comments are not kept (`openwaf apply` too, when it stores a new rate limit's counter slot). See [how to edit it](guides/index.md#edit-openwafyml-by-hand).
 
 ## How is this different from the aaPanel plugin?
 

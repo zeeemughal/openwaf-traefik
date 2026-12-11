@@ -6,7 +6,7 @@ Read this before you need it. From gentle to complete:
 |---|---|---|
 | Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**. |
 | One site only | `docker exec openwaf-backend openwaf site set shop.example.com --mode off` | No OWASP rules, IP block list, country, network rules or rate limits for that host. The global allow list, access rules and the direct-IP block still apply. Other sites stay protected. |
-| Keep sites up if the engine dies | `failOpen: true` in the middleware | If the engine is unreachable, requests pass **unprotected** instead of `502`. |
+| Keep sites up if the engine dies | `failOpen: true` in the middleware | If the engine is unreachable (or refuses the engine key), requests pass **unprotected** instead of `502`. |
 | WAF completely off | remove `openwaf@file` from the entrypoints, restart Traefik | No request goes through the WAF any more. The plugin stays loaded (`localPlugins`); remove that block too for a full removal - [see below](#remove-the-waf-from-traefik). |
 
 All commands take effect within seconds. Undo with `openwaf mode set block`, `openwaf site remove shop.example.com`
@@ -23,7 +23,8 @@ rules, country and network rules set to `block`, rate limits, and the block on r
 
 ## Engine down: 502 or unprotected?
 
-The plugin asks the engine about every request. If the engine is stopped or does not answer within 2 seconds:
+The plugin asks the engine about every request. If the engine is stopped, does not answer within 2 seconds, or
+refuses the [engine key](../guides/engine-key.md) (`511`):
 
 - `failOpen: false` (default): requests get `502 Bad Gateway`. Safe, but your sites are down.
 - `failOpen: true`: requests reach your app **without inspection**. Traefik logs "WAF unreachable (fail open)".

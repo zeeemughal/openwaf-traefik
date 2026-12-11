@@ -44,42 +44,47 @@ changes nothing):
 docker exec openwaf-backend openwaf mcp-check
 ```
 
-## Over the network (HTTP)
+## Over HTTP, through the web UI tunnel
 
-Prefer the `docker exec` / SSH setup above: it opens no port. MCP over HTTP is **off** unless you enable it, and it
-listens on `127.0.0.1` inside the backend container unless you say otherwise, so a client in another container
-needs these settings in a [`docker-compose.override.yml`](../reference/environment.md#set-backend-variables) (not
-`.env`):
+Prefer the `docker exec` / SSH setup above: it opens no port. If your client can only speak HTTP, MCP over HTTP is
+reached **through the web UI container**, over the same SSH tunnel as the UI. It is never on Traefik's network.
 
-```yaml title="deploy/docker-compose.override.yml"
-services:
-  openwaf-backend:
-    environment:
-      - OPENWAF_MCP_HTTP=on
-      - OPENWAF_API_TOKEN_FILE=/data/api-token        # the same token as the REST API; use 32+ random characters
-      - OPENWAF_MCP_HOST=0.0.0.0                      # listen on every network of the backend - see the warning
-      - OPENWAF_MCP_ALLOWED_HOSTS=openwaf-backend:8081  # the Host header your client sends (DNS-rebinding protection)
-```
+1. Set up the [web UI](web-ui.md#enable-it) first (API token of at least 16 characters, `OPENWAF_API_TOKEN_FILE`,
+   `OPENWAF_LISTEN_HOST=openwaf-api` in `.env`). MCP over HTTP uses the same token.
+2. Start the backend and the UI with the MCP override file:
 
-!!! warning
-    `0.0.0.0` puts MCP on Traefik's network: every container there (on Dokploy: **every app**) can connect, and only
-    the token protects it. Unlike the REST API, MCP does not enforce a minimum token length - use a long random token
-    (`openssl rand -hex 32`). `OPENWAF_MCP_HOST=openwaf-api` instead limits it to the UI network (the client's
-    container must then join that network).
+    ```sh
+    docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend --profile ui up -d
+    ```
 
-The client then uses:
+    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/docker-compose.mcp.yml)
+    turns MCP over HTTP on, makes it listen on the UI network only (`openwaf-api`), and accepts only the Host the
+    tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the backend.
 
-```json
-{
-  "mcpServers": {
-    "openwaf": {
-      "type": "http",
-      "url": "http://openwaf-backend:8081/mcp",
-      "headers": { "Authorization": "Bearer <OPENWAF_API_TOKEN>" }
+3. On your computer, open the tunnel:
+
+    ```sh
+    ssh -N -L 8090:127.0.0.1:8090 user@your-server
+    ```
+
+4. Configure the client:
+
+    ```json
+    {
+      "mcpServers": {
+        "openwaf": {
+          "type": "http",
+          "url": "http://127.0.0.1:8090/mcp",
+          "headers": { "Authorization": "Bearer <the API token>" }
+        }
+      }
     }
-  }
-}
-```
+    ```
+
+!!! note
+    Changed `OPENWAF_UI_PORT`? The URL and the accepted Host follow it (`127.0.0.1:<port>`). The Host check is
+    protection against DNS rebinding in a browser, not access control: the token and the tunnel are. Run the
+    `docker compose` command above with the same `-f` files for every later `up -d`, or MCP over HTTP is off again.
 
 ## Your own client (Python)
 

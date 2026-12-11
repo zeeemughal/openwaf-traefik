@@ -2,16 +2,21 @@
 
 Dokploy runs Traefik v3 as the container `dokploy-traefik` on the Docker Swarm network `dokploy-network`
 (subnet e.g. `10.0.1.0/24`). Apps are routed on the entrypoints `web` (HTTP) and `websecure` (HTTPS). Dokploy
-mounts two things into Traefik: its static configuration `traefik.yml` and the directory for dynamic configuration.
+mounts two things into Traefik: its static configuration `traefik.yml` and the directory for dynamic configuration
+(`/etc/dokploy/traefik/dynamic`).
 
-Run everything below on the Dokploy server, as a user that may run `docker`.
+Run everything below on the Dokploy server, as a user that may run `docker` (and `sudo`).
 
 !!! danger "Read this first: a re-created Traefik container means 404 on every site"
-    Today the plugin is copied **into** the Traefik container (step 5). When Dokploy
+    With the local plugin, the plugin is copied **into** the Traefik container (step 6). When Dokploy
     re-creates `dokploy-traefik` (for example when you change its web-server settings), the copy is gone. Traefik
     then cannot load the plugin, and **every router answers 404 - all your sites are down.**
-    Keep the [recovery commands](#recovery-all-sites-404) at hand. A [catalog plugin](#later-catalog-plugin) that
-    Traefik downloads itself will fix this once a release with all protections is out.
+    Keep the [recovery commands](#recovery-all-sites-404) at hand. The [catalog plugin](#catalog-plugin-v020)
+    v0.2.0, which Traefik downloads itself, avoids this.
+
+!!! warning "Before you start"
+    Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
+    monitor mode, so **do not put 0.1.0 in front of a WordPress site you edit**.
 
 ## 1. Get the files and detect the network
 
@@ -44,58 +49,95 @@ git clone https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefi
 
     !!! warning
         The insecure API has no login: **every app on `dokploy-network` can read it**, including your whole
-        Traefik configuration and the OpenWAF middleware (with `engineKey`, if you set one). Without the API
-        everything still works: give `openwaf test` a target with `--url` and `--host`.
+        Traefik configuration (the engine key is not in it - it stays in a file). Without the API everything still
+        works: give `openwaf test` a target with `--url` and `--host`.
 
-## 2. Start the engine and the backend
+## 2. Make a folder for the engine key
+
+Every app on `dokploy-network` can reach the engine, so the engine only answers requests that carry a secret
+[engine key](../guides/engine-key.md). The backend writes the key into a folder that Traefik can read too - a
+subfolder of Traefik's dynamic configuration directory:
+
+```sh
+sudo mkdir -p /etc/dokploy/traefik/dynamic/openwaf
+sudo chown 999:999 /etc/dokploy/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
+sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik must be able to list it
+echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' >> .env
+```
+
+The backend mounts only this folder, never the directory with every app's routes. Traefik loads only `.yml` /
+`.yaml` / `.toml` files, so the key file (`engine-key`) is never read as configuration and never shows in Traefik's
+API or the Dokploy dashboard.
+
+!!! note "Who may edit Traefik files in Dokploy"
+    Every app's routes are files in this directory. A user who may edit them could add a middleware that sends the
+    key to a server of their own: give that permission only to people you would trust with the key.
+
+## 3. Start the engine and the backend
 
 ```sh
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d --build
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
 docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
+docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
+ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600 (-rw-------)
 ```
 
-The containers join `dokploy-network`, so Traefik reaches the engine as `openwaf-engine:8080`.
-Nothing is published on the host.
+Until this first `openwaf apply`, the engine refuses every request (it has no key yet) - nothing uses it yet.
+The containers join `dokploy-network`, so Traefik reaches the engine as `openwaf-engine:8080`. Nothing is published
+on the host.
 
-## 3. Start in monitor mode (servers with real visitors)
+??? info "Build the images from source instead"
+    `docker compose -f docker-compose.yml -f docker-compose.build.yml --profile backend up -d --build` builds the
+    backend (and with `--profile ui` the web UI) from this checkout instead of pulling the released images.
+
+## 4. Start in monitor mode (servers with real visitors)
 
 The WAF blocks by default. On a Dokploy server with real visitors, switch to **monitor** mode before Traefik uses
 it: attacks are then logged, not blocked, and a false positive cannot lock out a real user.
 
 ```sh
-docker exec openwaf-backend openwaf apply              # generate the rules and load them
 docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on a test server
 ```
 
-!!! warning "Still enforced in monitor mode: requests to the bare IP address"
-    `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing, also in monitor
-    mode. Uptime monitors or health checks that call `http://<server IP>/` get `403`: give them a host name, or see
-    [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+!!! warning "Still enforced in monitor mode"
+    - `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing. Uptime monitors or
+      health checks that call `http://<server IP>/` get `403`: give them a host name, or see
+      [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+    - The engine's body limits: request bodies without files over 128 KiB get `413`, bodies with more than 1000
+      fields `400` ([Known limitations](../limitations.md)).
 
 Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
 
-## 4. Add the middleware (dynamic configuration)
+## 5. Add the middleware (dynamic configuration)
 
-Find the host directory Dokploy mounts as Traefik's dynamic configuration (the mount that is not `traefik.yml`):
+Check where Dokploy mounts Traefik's dynamic configuration directory (the mount that is not `traefik.yml`):
 
 ```sh
 docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'
 ```
 
-Copy [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml)
-there (use the `Source` path printed above):
+Usually it is `/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic` (the same path inside Traefik). Copy
+[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml)
+there, point `engineKeyFile` to the key as Traefik sees it, and check that Traefik can read it:
 
 ```sh
 sudo cp dynamic/openwaf.yml /etc/dokploy/traefik/dynamic/openwaf.yml
+sudo sed -i 's|engineKeyFile: .*|engineKeyFile: /etc/dokploy/traefik/dynamic/openwaf/engine-key|' \
+  /etc/dokploy/traefik/dynamic/openwaf.yml
+docker exec dokploy-traefik test -r /etc/dokploy/traefik/dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
 
-This only defines the middleware. Nothing uses it yet. `failOpen: false` (the default) answers `502` while the engine
-is down; `true` keeps the sites online, unprotected.
+**Do not go on before the last command prints `Traefik can read the key`.** With a wrong path, every site answers
+`502` later (the engine refuses requests without the key). If `docker inspect` showed another destination, use that
+path in `engineKeyFile` instead.
 
-## 5. Copy the plugin into the Traefik container
+This only defines the middleware. Nothing uses it yet. `failOpen: false` (the default) answers `502` while the engine
+is down or refuses the key; `true` keeps the sites online, unprotected.
+
+## 6. Copy the plugin into the Traefik container
 
 ```sh
 docker exec dokploy-traefik mkdir -p /plugins-local/src/github.com/zeeemughal/openwaf-traefik
@@ -103,9 +145,10 @@ docker cp ../plugin dokploy-traefik:/plugins-local/src/github.com/zeeemughal/ope
 docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin   # openwaf.go ...
 ```
 
-Do this **before** step 6: once `traefik.yml` uses the middleware, a missing plugin means 404 on every site.
+Do this **before** step 7: once `traefik.yml` uses the middleware, a missing plugin means 404 on every site.
+(Using the [catalog plugin v0.2.0](#catalog-plugin-v020) instead? Skip this step.)
 
-## 6. Turn it on (static configuration)
+## 7. Turn it on (static configuration)
 
 Edit `/etc/dokploy/traefik/traefik.yml` on the host and merge in
 [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml):
@@ -143,16 +186,17 @@ docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no pl
     completely, also delete the `localPlugins` block and the dynamic `openwaf.yml` - a `localPlugins` entry whose
     folder is missing (after Dokploy re-creates Traefik) disables **all** Traefik plugins.
 
-## 7. Verify
+## 8. Verify
 
-The test attack must be blocked, so it needs a site in **block** mode. In monitor mode (step 3), put one app you can
+The test attack must be blocked, so it needs a site in **block** mode. In monitor mode (step 4), put one app you can
 test with (a staging app) in block mode first:
 
 ```sh
 docker exec openwaf-backend openwaf site set staging.example.com --mode block   # only in monitor mode
 docker exec openwaf-backend openwaf test --url http://dokploy-traefik --host staging.example.com
-docker exec openwaf-backend openwaf status     # engine reloaded, no WARNING about client addresses
+docker exec openwaf-backend openwaf status     # engine key: set, engine auth: enforced, no WARNING
 docker exec openwaf-backend openwaf sites      # with OPENWAF_TRAEFIK_API: your apps and the mode of each
+docker logs dokploy-traefik 2>&1 | grep 'engine authentication failed'   # nothing: the plugin's key is accepted
 ```
 
 With `OPENWAF_TRAEFIK_API`, `openwaf test` needs no arguments: it sends the request to `http://dokploy-traefik` (port
@@ -166,6 +210,16 @@ from `10.0.1.0/24`. More checks: [Verify it works](verify.md).
 **Next:** watch the logs, fix false positives, and when the logs look clean, switch to block -
 [Monitor first, then block](../guides/monitor-then-block.md). Optional web UI: [Web UI](../guides/web-ui.md).
 
+## Rotating the engine key
+
+```sh
+docker exec openwaf-backend openwaf key --rotate
+```
+
+The engine accepts the new and the previous key, the new key file replaces the old one (the plugin re-reads it
+within 2 s, no restart), and the previous key is dropped after 5 minutes (`OPENWAF_KEY_ROTATION_GRACE`). No request
+fails. Rotate when the key may have leaked. More: [Engine key](../guides/engine-key.md).
+
 ## Per-app settings (labels) on Dokploy
 
 Here the OpenWAF middleware is on the entrypoints. Traefik runs entrypoint middlewares before an app's own
@@ -175,8 +229,8 @@ shows the settings as ignored.
 
 Tune single apps in `openwaf.yml` instead: `openwaf site set <host> --mode monitor`, exclusions, rate limits.
 Label settings work only when an app's router has a settings-only instance in front of an inspecting one, its
-entrypoint has no OpenWAF middleware, and (for relaxing settings) the inspecting middleware has the engine key. See
-[Per-app settings](../guides/per-app-labels.md).
+entrypoint has no OpenWAF middleware, and the inspecting middleware is `openwaf@file` (labels cannot carry
+`engineKeyFile`). See [Per-app settings](../guides/per-app-labels.md).
 
 ## Recovery: all sites 404
 
@@ -198,31 +252,25 @@ docker exec openwaf-backend openwaf test
 `traefik.yml` and restart Traefik. The sites are back online, **unprotected**. (With only the middleware lines
 removed, Traefik still cannot load the missing plugin and disables all plugins, so other plugin middlewares fail.)
 
-## Later: catalog plugin
+## Catalog plugin v0.2.0
 
 The plugin is also published for the Traefik plugin catalog as `github.com/zeeemughal/traefik-openwaf`. Traefik
 downloads a catalog plugin at start, so a re-created container keeps working (Traefik needs outbound access to the
 catalog when it starts).
 
-!!! warning "Not recommended yet: v0.1.0 lacks protections of the local plugin"
-    The only release, **v0.1.0**, is older than the plugin in this repository:
+!!! warning "Use v0.2.0 - v0.1.0 does not work with OpenWAF 0.1.0"
+    **v0.2.0** is the first catalog release that sends the engine key (`engineKeyFile`). The older v0.1.0 sends no
+    key: the engine refuses all its requests and every site answers `511`. v0.1.0 also does not remove `X-OpenWAF-*`
+    headers sent by clients and has a weaker `skipStaticFiles`.
 
-    - it does **not** remove `X-OpenWAF-*` headers sent by clients;
-    - it has no `settingsOnly`, `mode`, `paranoia`, `excludeRules` or `engineKey` options (no per-app settings);
-    - its `skipStaticFiles` only looks at the extension of the last path segment, so paths like
-      `/wp-login.php/x.css`, `/api/x;.js` or encoded paths would skip the WAF. **Do not use `skipStaticFiles` with
-      v0.1.0.**
-
-    Use the local plugin until a newer catalog release is out.
-
-When a newer release is out, replace the `localPlugins` block in `traefik.yml` with (use the newer version):
+Replace the `localPlugins` block in `traefik.yml` with:
 
 ```yaml
 experimental:
   plugins:
     openwaf:
       moduleName: github.com/zeeemughal/traefik-openwaf
-      version: v0.1.0
+      version: v0.2.0
 ```
 
 The entrypoints and the dynamic configuration stay the same (the middleware is still `plugin: openwaf:`). Restart

@@ -9,7 +9,7 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | Method and path | Returns |
 |---|---|
 | `GET /healthz` | `{"ok": true}` (no token) |
-| `GET /api/status` | Engine, config, rules, logs, lists status (like `openwaf status`) |
+| `GET /api/status` | Engine, config, rules, logs, lists status, engine key and `engine_auth` (`enforced` / `not enforced` / `unknown`) - like `openwaf status` |
 | `GET /api/config` | The effective configuration with all defaults |
 | `GET /api/sites` | Configured and discovered sites, label settings applied / ignored |
 | `GET /api/logs?site=&ip=&action=attacks&rule_id=&hours=&limit=` | `{"events": [...]}` |
@@ -39,7 +39,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
 | `DELETE /api/rate-limits/{name}` | - |
 | `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
-| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused) |
+| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused - only the exact content that was refused, see [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads)) |
 
 ## Dry run and preview binding
 

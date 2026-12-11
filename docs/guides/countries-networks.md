@@ -70,10 +70,27 @@ Before a new list is used, OpenWAF checks it:
 - Very wide ranges are dropped, also after merging: wider than `/8` (IPv4) or `/16` (IPv6) for Tor, VPN,
   datacenter, crawler and relay lists, wider than `/6` or `/12` for the country database.
 - An update that changes a list in use too much is refused, and the old list stays: more than half of its entries
-  added or removed, more than half of its addresses removed, or more than a `/8` (IPv4) / `/32` (IPv6) of addresses
-  added. `openwaf status` and the web UI show the refusal.
-- If the change is expected, check it, then apply it with `openwaf lists update --accept-large-change vpn` (one or
-  more list names; in the UI: **Accept new list…**). `--force` only downloads again.
+  added or removed, more than half of its addresses removed, or more new address space than half of the list's
+  (at least a `/16` / `/44`, at most a `/8` / `/32`). For the country database: more than 10% of the IPv4 addresses
+  moved to other countries. `openwaf status` and the web UI show the refusal.
+
+### A refused update
+
+1. The refused download is **kept for review**: `deploy/data/backend/lists/<name>.refused.txt` (for example
+   `vpn.refused.txt`), with its SHA-256 in the backend's state. Look at it, or compare it with the list in use.
+2. If the change is expected, **accept** it:
+
+    ```sh
+    docker exec openwaf-backend openwaf lists update --accept-large-change vpn
+    ```
+
+    (One or more list names; in the UI: **Accept new list…**; REST / MCP: `accept_large_change`.) This downloads the
+    list again and applies it **only if it is exactly the content that was refused** (same SHA-256) - so you accept
+    what you looked at, never something newer. If the source changed in the meantime, the new download is refused
+    and kept for review instead; check that one. Even when accepting, a list may not grow by more than four `/8`s
+    (IPv4) or a `/20` (IPv6) at once. A refused country database is accepted only for the same version.
+3. `--force` is something else: it only downloads again even when the source says nothing changed. It never
+   accepts a refused update.
 
 ## Sources and licenses
 

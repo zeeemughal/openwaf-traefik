@@ -24,9 +24,13 @@ OPENWAF_LISTEN_HOST=openwaf-api
 OPENWAF_API_TOKEN_FILE=/data/api-token
 EOF
 
-# 3. start backend + UI
-docker compose --profile backend --profile ui up -d --build
+# 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.0)
+docker compose --profile backend --profile ui up -d
 ```
+
+To build the UI from this checkout instead: `docker compose -f docker-compose.yml -f docker-compose.build.yml
+--profile backend --profile ui up -d --build`. An AI assistant can use the same tunnel:
+[MCP over HTTP](mcp.md#over-http-through-the-web-ui-tunnel).
 
 The UI listens on `127.0.0.1:8090` on the server only. From your computer, open an SSH tunnel and browse to
 `http://localhost:8090`:
@@ -84,7 +88,7 @@ Open sessions get a 401 and return to the sign-in form.
 </div>
 
 Not in the UI yet: editing countries / anonymous networks, access rules and the URL allowlist (edit `openwaf.yml`
-and apply it in **Settings**), and a published image (the UI is built from source).
+and apply it in **Settings**), and rotating the engine key (`openwaf key --rotate` on the CLI).
 
 ## Every change is previewed
 
@@ -124,8 +128,8 @@ services:
 - Use a **cookie-based** login (forward auth). HTTP basic auth (`basicauth`) does not work in front of the UI: the UI
   sends its own `Authorization: Bearer` header to `/api/`, which replaces the browser's basic credentials, so Traefik
   would answer every API call with 401.
-- Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets;
-  [in an override file](../reference/environment.md#set-backend-variables), not `.env`) so the audit trail records
+- Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets; in
+  [`.env`](../reference/environment.md#set-backend-variables)) so the audit trail records
   `user@address` instead of the UI container's address.
 - Once the UI joins the Traefik network, its `/api/` proxy can be reached by every container on that network. Then
   only the API token protects it (as it would with `OPENWAF_LISTEN_HOST=0.0.0.0`).

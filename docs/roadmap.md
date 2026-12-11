@@ -8,7 +8,7 @@ servers, in the order we plan to do it.
 | # | Item | What "done" means |
 |---|---|---|
 | 1 | **Review fixes merged** (done) | All findings from the security and code reviews fixed, tested, reviewed again. |
-| 2 | **First release** | Tagged pre-release, backend and UI images on GHCR, compose uses the images (no build from source), catalog plugin v0.2.0. |
+| 2 | **First release** (0.1.0, with engine authentication) | Tagged pre-release, backend and UI images on GHCR, compose uses the images (no build from source), catalog plugin v0.2.0. |
 | 3 | **Simple install** | One `install.sh` (or `openwaf install`) that detects Traefik/Dokploy, creates folders with the right owner, writes `.env`, generates the API token and engine key, adds the plugin and middleware, and starts in **monitor** mode. Goal: as simple as the aaPanel plugin. |
 | 4 | **Documentation website** | GitHub Pages site: quick starts, task guides, reference, troubleshooting. |
 
@@ -17,7 +17,7 @@ servers, in the order we plan to do it.
 | # | Item | What "done" means |
 |---|---|---|
 | 5 | **Engine health and upgrades** | Engine health check with automatic restart, `failOpen` documented per site type, and a documented engine upgrade path (a brief fail-open window or a few seconds of `502`, the user's choice). |
-| 6 | **Traffic types tested** | WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
+| 6 | **Traffic types tested** | Request bodies over the engine's limits (128 KiB without files, 1000 fields) handled instead of refused - inspect the first part and pass the rest, like AWS WAF ([known limitation](limitations.md)). WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
 | 7 | **Operations runbook** | Install, upgrade, rollback to the previous version, turn the WAF off in seconds, backup/restore of `openwaf.yml` and keys. Every step tested on a real server. |
 | 8 | **Log rotation and retention** | Audit log rotated, events database size and age limits, disk usage shown in `openwaf status`. |
 | 9 | **Load test on real hardware** | Numbers on a real VPS, published in the docs. |
@@ -29,7 +29,7 @@ add exclusions, and switch to block.
 
 | # | Item | What "done" means |
 |---|---|---|
-| 10 | **Real-traffic soak results** | Monitor-mode findings fixed; common apps (WordPress, Laravel, Node APIs, OnlyOffice, dbgate) have documented exclusions or presets. |
+| 10 | **Real-traffic soak results and app presets** | Monitor-mode findings fixed; common apps (WordPress first - editing is blocked at the 0.1.0 defaults - then Laravel, Node APIs, OnlyOffice, dbgate) have presets or documented exclusions. |
 | 11 | **Engine update process** | New CRS / ModSecurity image versions tested by CI (false-positive and attack suites) before the pinned digest is bumped. |
 | 12 | **"Early development" warning removed** | Only after phases 1–3 are done. |
 

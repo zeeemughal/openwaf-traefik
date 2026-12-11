@@ -13,7 +13,8 @@ make setup && make test    # backend + plugin unit tests, the plugin in Yaegi, U
 make lint                  # ruff, mypy, shellcheck, gofmt; UI: eslint, prettier, svelte-check
 tests/e2e/test.sh          # starts Traefik + plugin + engine + backend + test app, runs all checks, stops it
 KEEP=1 tests/e2e/test.sh   # keep it running: http://app.localhost:8000/
-SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend, 40 labels + rate limits)
+SECTIONS="10 30" tests/e2e/test.sh   # only some sections (10 plugin, 20 reload, 30 backend, 40 labels + rate limits,
+                                     # 50 engine authentication)
 ```
 
 Backend only: `cd backend && pip install -e '.[dev]' && pytest`.

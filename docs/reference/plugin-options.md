@@ -7,6 +7,10 @@ the dynamic configuration without a restart.
 The plugin inspects every HTTP request, including WebSocket handshakes; once a WebSocket is upgraded (`101`), the
 messages that follow are passed on without inspection.
 
+Plugin versions: this repository's `plugin/` (local plugin), or the catalog plugin
+`github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 sends no engine key and does not work
+with OpenWAF 0.1.0.
+
 ```yaml title="deploy/dynamic/openwaf.yml"
 --8<-- "deploy/dynamic/openwaf.yml"
 ```
@@ -16,15 +20,16 @@ messages that follow are passed on without inspection.
 | `wafUrl` | – | The engine, e.g. `http://openwaf-engine:8080`. Required unless `settingsOnly`. |
 | `timeoutMillis` | `2000` | Engine answer timeout. |
 | `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
-| `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
-| `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
-| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding (this plugin; the catalog plugin v0.1.0 only checks the last segment's extension - do not use `skipStaticFiles` with it). |
+| `failOpen` | `false` | Engine unreachable, or it refused the engine key: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
+| `errorStatus` | `502` | Status when the engine is unreachable or refused the engine key, and `failOpen` is off. |
+| `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding. |
 | `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
 | `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
 | `excludeRules` | – | Per-app rule exclusions, comma separated: `942100,tag:attack-sqli` (only refs in `labels.exclude_rules`). |
 | `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
-| `engineKey` | – | Inspecting instances: the backend's engine key (`openwaf labels key`, 32-128 characters), sent to the engine as `X-OpenWAF-Key`. Per-app settings that **relax** protection (this instance's and a settings instance's) apply only with it; tightening ones (`mode: block`, a higher paranoia level) apply without it. Not needed on `settingsOnly` instances. |
+| `engineKeyFile` | – | Inspecting instances: path of the engine key file **inside the Traefik container**, e.g. `/etc/dokploy/traefik/dynamic/openwaf/engine-key` (see [Engine key](../guides/engine-key.md)). Its content is sent to the engine as `X-OpenWAF-Key` with every request; without a valid key the engine refuses every request (`errorStatus` / `failOpen`). Re-read when the file changes (checked every 2 s). Only accepted on file-provider middlewares (`@file`). Not needed on `settingsOnly` instances. |
+| `engineKey` | – | **Removed**: an inline key is readable in Traefik's API. The plugin refuses a middleware with this option (Traefik then reports the middleware as broken); use `engineKeyFile`. |
 
 ## Per-app settings
 
@@ -53,7 +58,7 @@ request (in the request context, invisible to clients and apps); later instances
 
 `failOpen` and `skipStaticFiles` are decided by the plugin itself: an inspecting instance always uses its own; from a
 settings instance they relax protection and are used only when `labels` allows it (`allowed`, `stricter_only:
-false`) and the engine key matches - the engine tells the plugin with `X-OpenWAF-Labels-Relax`. The plugin learns
+false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`. The plugin learns
 that from the engine's answers, so after a Traefik restart a settings instance's `failOpen` applies only once the
 engine has answered (while it has been unreachable since the start, requests get `errorStatus` - the safe side). An
 instance that fails open marks the request as handled: a later instance in the chain does not ask the engine again.

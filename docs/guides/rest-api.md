@@ -6,7 +6,7 @@ The backend has a REST API for your own tools and for the [web UI](web-ui.md). I
 
 The simplest way to reach the API is through the web UI container, which proxies `/api/` and is published on
 `127.0.0.1:8090` on the server. So enable it exactly as in [Web UI → Enable it](web-ui.md#enable-it) (token file,
-three lines in `deploy/.env`, `docker compose --profile backend --profile ui up -d --build`). The `.env` lines:
+three lines in `deploy/.env`, `docker compose --profile backend --profile ui up -d`). The `.env` lines:
 
 ```sh
 OPENWAF_API=on

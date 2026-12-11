@@ -3,7 +3,9 @@
 The WAF policy lives in one YAML file, `openwaf.yml` (on the server: `deploy/data/backend/openwaf.yml`; in the backend container: `/data/openwaf.yml`). A commented
 example is in [`deploy/openwaf.example.yml`](#example). `openwaf validate` checks it strictly
 (unknown keys are errors), `openwaf config` prints it with every default filled in, `openwaf apply` loads it.
-Changes made with the CLI, the MCP server or the REST API rewrite this file (comments are not kept).
+Changes made with the CLI, the web UI, the MCP server or the REST API rewrite this file (comments are not kept).
+`openwaf apply` may rewrite it too: when a rate limit has no `collection` yet, it stores the one it assigned (see
+[`rate_limits`](#rate_limits-list-at-most-30)) - so keep a copy of a hand-commented file.
 
 Where the backend finds things and which interfaces it runs is set with [environment variables](environment.md). The
 Traefik middleware has its own [plugin options](plugin-options.md).
@@ -15,11 +17,11 @@ Traefik middleware has its own [plugin options](plugin-options.md).
 | `mode` | `block` | `block` or `monitor` (log only; `detect` is accepted as `monitor`). Monitor raises the CRS anomaly threshold; OpenWAF's own rules (IP lists, access rules, countries, anonymous networks in `block`, direct IP) still enforce. |
 | `paranoia` | `1` | OWASP CRS paranoia level 1-4 (blocking and detection level). |
 | `inbound_threshold` | `5` | CRS inbound anomaly score threshold. |
-| `deny_status` | `403` | HTTP status for requests blocked by OpenWAF rules and the CRS. |
+| `deny_status` | `403` | HTTP status for requests blocked by OpenWAF rules and the CRS (400-599, not 511: reserved for engine authentication). |
 | `block_direct_ip` | `true` | Deny requests without a `Host` header or with an IP address as Host (also in monitor mode). Loopback and `/.well-known/` are exempt. |
 | `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). |
 | `ip_block` | `[]` | IPs / CIDRs that are always denied. |
-| `custom_rules` | `""` | Your own ModSecurity rules, appended last before the CRS rules. Only `SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveById/ByTag/ByMsg`, `SecRuleUpdateTargetById/ByTag/ByMsg`, `SecRuleUpdateActionById`; ids 1-99999 or 1000000-3999999; no `exec:`, piped targets or file operators. Syntax is checked by the engine (`httpd -t`); rejected rules are rolled back. |
+| `custom_rules` | `""` | Your own ModSecurity rules, appended last before the CRS rules. Only `SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveById/ByTag/ByMsg`, `SecRuleUpdateTargetById/ByTag/ByMsg`, `SecRuleUpdateActionById`; one directive per line (no backslash continuation lines); ids 1-99999 or 1000000-3999999 (never OpenWAF's 4100000-4199999, also not in remove / update by id); `status:` 3 plain digits 100-599, not 511; tag / msg selectors literal text only; no `exec:`, piped targets or file operators. Syntax is checked by the engine (`httpd -t`); rejected rules are rolled back. See [Custom rules](../guides/custom-rules.md). |
 
 ## `sites` (keyed by host)
 
@@ -47,7 +49,7 @@ Paths are matched URL-decoded, normalised (`//`, `/./`, `/../`) and case-insensi
 | `match` | `prefix` | `prefix`, `exact` or `regex`. |
 | `action` | `block` | `block` these IPs, or allow `only` these IPs. |
 | `ips` | – | IPs / CIDRs (at least one). |
-| `status` | `403` | HTTP status when denied. |
+| `status` | `403` | HTTP status when denied (400-599, not 511). |
 
 ## `url_allow` (list, at most 999)
 
@@ -105,7 +107,7 @@ Needs the lists: `openwaf lists update`.
 | `allow_relay` | `true` | Apple iCloud Private Relay is never treated as VPN traffic. |
 | `paths` | `[]` | Only these path prefixes (empty = all paths). |
 | `exempt_sites` | `[]` | Hosts the rules do not apply to. |
-| `status` | `403` | HTTP status when blocked. |
+| `status` | `403` | HTTP status when blocked (400-599, not 511). |
 
 ## `rate_limits` (list, at most 30)
 
@@ -115,9 +117,11 @@ window. While an IP is over the limit, its requests get `status` (429) with `Ret
 the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
 pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
 per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 30
-rules, and at most 10 enabled rules per counter record (ModSecurity stores the counters of one IP in three small
-records; the record of a rule is chosen by its name, so editing, disabling or removing other rules never moves it -
-a validation error names the rules that share a full record: rename or disable one). Requests of one
+rules, any names. ModSecurity stores the counters of one IP in three small records (`collection`, at most 10 rules
+each, disabled ones included): OpenWAF gives a new rule the least-full record and stores it in `openwaf.yml`, so
+editing, disabling or removing other rules never moves a rule's counter or lifts its ban. `openwaf apply` writes the
+file back when a rule has no `collection` yet (a hand-written rule, an older config) - comments in the file are lost
+then. Requests of one
 IP that arrive at the same moment read the same stored counter: a burst of parallel requests can pass before it is
 counted (the next request is then refused), and can end a `penalty` ban at the end of the window - a limit of
 ModSecurity's persistent collections. Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
@@ -127,7 +131,7 @@ has that name).
 
 | Field | Default | Meaning |
 |---|---|---|
-| `name` | – | Unique (case-insensitive); letters, digits, spaces, `_-.()/`. The counters are keyed by the name. |
+| `name` | – | Unique (case-insensitive); letters, digits, spaces, `_-.()/`. |
 | `enabled` | `true` | |
 | `limit` | – | Requests per window and client IP (1-1000000). The request after the limit is answered with `status`. |
 | `window` | `60` | Seconds: `10`, `30`, `60`, `120`, `300` or `600`. |
@@ -138,7 +142,8 @@ has that name).
 | `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css` or `/default.aspx./x.css`, nothing with a `;` such as `/api/x;.js` (Java servers route it to `/api/x`), nothing still encoded after decoding). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
 | `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
-| `status` | `429` | HTTP status while blocked. |
+| `status` | `429` | HTTP status while blocked (400-599, not 511). |
+| `collection` | assigned | Set by OpenWAF, not by you: the engine record (`resource`, `session` or `user`) that holds this rule's counters. Assigned when the rule is created and kept from then on (also by `rate add --replace`). Leave it out of rules you write by hand; `openwaf apply` fills it in. More than 10 rules with the same `collection` is an error. |
 
 Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages
 (`^/(?:wp-login\.php|xmlrpc\.php|.*log-?in.*|.*sign-?in.*)`), 20 per 300 s, then a 900 s ban; `api` - `/api/`, 300
@@ -152,7 +157,7 @@ only forwards the settings. Precedence: global settings and `sites` in this file
 `openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
 
 Per-app settings reach the engine only from the plugin: every engine request must carry the [engine
-key](#engine-key). Settings that **relax** protection (`mode: monitor|off`, exclusions, setting a lower paranoia
+key](../guides/engine-key.md). Settings that **relax** protection (`mode: monitor|off`, exclusions, setting a lower paranoia
 level, `failOpen` / `skipStaticFiles` from settings instances) apply only with `stricter_only: false`; settings that
 only **tighten** it (`mode: block`, a higher paranoia level) apply whenever labels are `allowed`. `openwaf status` and
 the UI overview warn when discovered apps have settings that are ignored because their inspecting middleware has no

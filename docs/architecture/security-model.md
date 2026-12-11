@@ -18,6 +18,9 @@ answer as soon as possible. Fixes are released with an advisory that credits you
 - Anything in the backend that could change the engine's configuration beyond plain ModSecurity rules (custom-rule
   validation), authentication of the REST API / MCP over HTTP, the audit trail.
 - The plugin's handling of requests (body limits, hop-by-hop headers, fail-open behaviour).
+- Engine authentication: requests that reach the engine's rate limits, bans, IP lists or logs without the engine
+  key, ways to read the key (Traefik's API, logs, interfaces of the backend). Known limits are listed
+  [below](#limits-of-this-protection).
 - The web UI (token handling, rendering of attacker-controlled log data).
 
 False positives / negatives of the OWASP Core Rule Set itself belong to the
@@ -39,8 +42,9 @@ flowchart LR
 | Boundary | Protection |
 |---|---|
 | Client → plugin | Every request is inspected, WebSocket handshakes too; no header skips inspection. WebSocket messages after the upgrade (`101`) are not inspected. `X-OpenWAF-*` headers from clients are removed. Hop-by-hop headers are not forwarded. Bodies over `maxBodyBytes` get 413. |
-| Plugin → engine | Engine unreachable: `502` by default (`failOpen: false`). Per-app settings that relax protection apply only with the **engine key** (`X-OpenWAF-Key`, checked as a SHA-1 in the rules; masked in the audit log). |
-| Backend → engine | Shared files only, no Docker socket. Rules are tested with `httpd -t` before a graceful reload; an invalid set is rolled back. Custom rules are an allowlist of plain directives (no `exec:`, no file operators, no OpenWAF / CRS id ranges). |
+| Any container → engine | Every request must carry the **engine key** (`X-OpenWAF-Key`). The engine's key gate - outside ModSecurity - refuses the rest with `511` before any rule, counter or log sees them. See [Engine key](#engine-key). |
+| Plugin → engine | Engine unreachable or key refused: `502` by default (`failOpen: false`). |
+| Backend → engine | Shared files only, no Docker socket. Rules are tested with `httpd -t` before a graceful reload; an invalid set is rolled back. Every apply checks that the running engine refuses requests without the key (and rolls back if not). Custom rules are an allowlist of plain directives (one per line, no `exec:`, no file operators, no OpenWAF / CRS id ranges, no `status:511`). |
 | Admin → backend | CLI through `docker exec` (no port). REST API and MCP over HTTP are **off** unless enabled, need a bearer token (compared in constant time), and listen on `127.0.0.1` unless configured. |
 | UI → backend | The API listens only on the UI network (`OPENWAF_LISTEN_HOST=openwaf-api`); containers on the Traefik network cannot connect. |
 
@@ -51,7 +55,9 @@ flowchart LR
 - **Default mode `block`.** Installing the backend never silently weakens protection.
 - **Monitor mode** relaxes only the OWASP rules; your IP lists, access rules, country and network blocks and rate
   limits still enforce.
-- **Per-app labels may only tighten protection** by default (`stricter_only: true`); relaxing ones need the engine key.
+- **Per-app labels may only tighten protection** by default (`stricter_only: true`).
+- **No request without the engine key reaches a rule**, in every mode (monitor, a site `off`, even
+  `MODSEC_RULE_ENGINE=DetectionOnly`).
 - **Official images, pinned by digest.** The engine is the unchanged `owasp/modsecurity-crs` image; OpenWAF adds only
   environment variables and mounted files.
 - **Audit trail** of every change from every interface (CLI, MCP, REST, UI), including failed changes and rollbacks.
@@ -67,20 +73,68 @@ this case. Details: [R&D notes](../rd-notes/research-step1-2.md).
 
 ## Engine key
 
-The engine must not take per-app settings (`X-OpenWAF-Mode: off`, ...) from whoever reaches it - an older plugin
-(the catalog v0.1.0 does not strip these headers) or another proxy could forward a client's own header. So:
+Every container on Traefik's network can reach the engine (on Dokploy: every app). The engine trusts the visitor
+address in `X-Real-Ip` (rate limits, bans, IP lists, countries, logs) and per-app settings in `X-OpenWAF-*` headers.
+Without authentication, any app could get any visitor banned (a rate limit with a penalty) or forge log entries under
+any address. How to set it up: [Engine key guide](../guides/engine-key.md).
 
-- The backend creates a random 256-bit key (`openwaf labels key`, file `$OPENWAF_DATA/engine-key`, mode 0600).
-- The inspecting middleware sends it (`engineKey` → `X-OpenWAF-Key`).
-- Every label rule that relaxes protection is chained on the key's SHA-1. The rule files never contain the key itself.
-- Without the right key, relaxing settings (`mode: monitor|off`, exclusions, a lower paranoia level, `failOpen` /
-  `skipStaticFiles` from settings instances) are ignored (fail safe). Tightening ones (`mode: block`, a higher
-  paranoia level) apply without a key: whoever sends them only tightens their own request.
-- `openwaf labels key --new` stores the new key only after the rules with it were applied.
-- The engine masks the header in its audit log; the collector never stores it; no REST / MCP answer or audit entry
-  contains it. Only `openwaf labels key` on the CLI prints it.
-- **Not covered:** whoever can read Traefik's dynamic configuration or API can read the key, and gets exactly what
-  the `labels:` policy allows an app.
+- **Two layers in the engine.** The engine's public ports (8080, and 8443 for TLS) are the **outer gate**: Apache
+  with ModSecurity **off**, which compares `sha1()` of the `X-OpenWAF-Key` header with the accepted digests in
+  `openwaf-gate.conf` and proxies only authenticated requests to the **inner listener** on `127.0.0.1:8081`. The inner
+  listener holds every ModSecurity rule and trusts `X-Real-Ip` only from `127.0.0.1`. A request without a valid key
+  gets `511` with `X-OpenWAF-Engine-Auth: refused` and never reaches ModSecurity: no rate counter, ban, list or log
+  rule sees it, no audit log entry is written, and **no ModSecurity directive - not even a custom rule - can remove,
+  change or imitate the check**.
+- **The key lives in a file**, never in Traefik's configuration (which Traefik's API shows to whoever reaches it).
+  The backend writes it (256 bits, random, mode 0600, owner 999) into a subdirectory of Traefik's dynamic
+  configuration directory; the plugin reads it (`engineKeyFile`), checks it for changes every 2 s and keeps the last
+  valid key if the file breaks. The gate file holds only SHA-1 digests; the inner rules mask the header in the audit
+  log; the collector never stores it; no CLI, REST or MCP answer contains it.
+- **`engineKeyFile` only on file-provider middlewares.** On a middleware from Docker labels an app could point
+  `wafUrl` at its own server and receive the key; the plugin refuses that.
+- **A refusal is "engine unavailable", not a block.** The plugin takes only the gate's answer (511 **and** the header)
+  as a refusal and then answers `errorStatus` (or fails open) and logs `engine authentication failed`. The gate strips
+  that header from everything it proxies, so a 511 produced inside the engine (a rule relaying another server) is an
+  ordinary block, also with `failOpen`.
+- **Every apply proves it** (a safety net behind the gate): once the engine loaded the new files, the backend sends
+  forged requests without the key (random host, the configured sites, the canary host) - they must get the gate's
+  refusal - and one with the key, which must not. Otherwise the apply is rolled back, and `openwaf status` reports
+  `engine auth: NOT ENFORCED` (or `UNKNOWN` if the engine cannot be reached). This catches an old
+  `engine/waf-vhosts.conf` without the gate, a missing or hand-edited gate file, a digest that does not match the key.
+- **Rotation without failed requests:** `openwaf key --rotate` first applies a gate that accepts the new and the
+  previous key, then replaces the key file; the previous key is dropped after `OPENWAF_KEY_ROTATION_GRACE` (300 s).
+- **Custom rules no longer guard authentication.** Their checks (one directive per line, no ids in
+  4100000-4199999, no `status:511`, literal tag / msg selectors that do not match OpenWAF's rules) protect OpenWAF's
+  other generated rules, not the gate. These checks are a list of known cases; a closed grammar for custom rules is
+  planned.
+
+### Who is trusted
+
+- **The rules directory is Apache configuration.** The gate file and ModSecurity's includes live in
+  `deploy/data/rules`. Whoever can write it - the backend container, the server's admins - can change the gate, and
+  is trusted with it.
+- **Whoever can read the key file** (root on the host, the Traefik and backend containers) or the Traefik container's
+  memory can authenticate.
+- **The backend can write into Traefik's dynamic directory** (its key subdirectory), so it could also drop a `.yml`
+  file there that Traefik loads: the backend is trusted with Traefik's routes in this layout. Where you can add a
+  mount to Traefik, a directory outside the dynamic configuration directory avoids that.
+- **On Dokploy, every app's routes are files in the dynamic directory.** A Dokploy user who may edit an app's Traefik
+  file could add a file-provider middleware with `engineKeyFile` and their own `wafUrl`. Give that permission only to
+  people you would trust with the key.
+
+### Limits of this protection
+
+- The engine's own Apache **access log** (container stdout) still lists refused requests, with the address the sender
+  put into `X-Real-Ip` (`mod_remoteip` applies it from Traefik's network range there). The audit log, the events
+  database, rate counters and bans never see them.
+- The image's health check (`/healthz`) gets the gate's `511` too; it only checks that the request completed, so the
+  container stays healthy.
+- Another container that joins Traefik's network with the engine's name as a network alias (Docker DNS) could still
+  receive engine requests - keep untrusted apps off the network the engine is on where you can.
+- The plugin must send the key: this repository's plugin, or the catalog plugin v0.2.0 or later. Older plugins send
+  no key, so the engine refuses all their requests (and they pass the `511` on to visitors).
+- Cost: about +1 ms per request, and two engine worker slots per request in flight
+  ([Performance](../operations/performance.md#how-many-requests-at-once)).
 
 ## Web UI
 

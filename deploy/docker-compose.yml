@@ -72,8 +72,9 @@ services:
       - OPENWAF_API_TOKEN=${OPENWAF_API_TOKEN:-}       # prefer OPENWAF_API_TOKEN_FILE (not in the environment)
       - OPENWAF_API_TOKEN_FILE=${OPENWAF_API_TOKEN_FILE:-}
       - OPENWAF_API_ACTOR_HEADER=${OPENWAF_API_ACTOR_HEADER:-}
-      # MCP over HTTP (off by default; same token). Reachable from your computer through an SSH tunnel: use
-      # docker-compose.mcp.yml, which publishes it on 127.0.0.1 only and sets host / allowed hosts to match.
+      # MCP over HTTP (off by default; same token). Reachable from your computer through the web UI's SSH tunnel: use
+      # docker-compose.mcp.yml, which makes it listen on the UI network only (the UI passes /mcp on) and sets the
+      # allowed hosts to match.
       - OPENWAF_MCP_HTTP=${OPENWAF_MCP_HTTP:-off}
       - OPENWAF_MCP_HOST=${OPENWAF_MCP_HOST:-}
       - OPENWAF_MCP_PORT=${OPENWAF_MCP_PORT:-}

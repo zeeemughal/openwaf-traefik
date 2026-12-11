@@ -55,9 +55,11 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
 
 - Rate limits also apply in monitor mode. They do not apply to sites switched `off`, allow-listed IPs or URLs.
 - One log event per IP, rule and episode: repeats are not logged.
-- At most **30** rules, and at most 10 enabled rules per counter record (what the engine can store per client IP).
-  A rule's record is chosen by its name; if a record is full, the error names the rules that share it - rename or
-  disable one. Editing or removing other rules never resets a rule's counter or lifts a ban.
+- At most **30** rules, any names. The engine stores the counters of one client IP in three small records; each rule
+  gets one of them when it is created, saved as `collection` in `openwaf.yml` (you never set it). So editing,
+  disabling or removing other rules never resets a rule's counter or lifts a ban.
+- A rule written into `openwaf.yml` by hand gets its `collection` on the next `openwaf apply`, which then **saves
+  `openwaf.yml` again - comments in the file are lost**.
 - Counters live in the engine's memory and start from zero when the engine restarts.
 - Requests of one IP that arrive at the same moment read the same counter. A burst of parallel requests can pass
   before it is counted (the next request is refused). This is a ModSecurity limit.

@@ -19,7 +19,7 @@ as soon as possible; fixes are released with an advisory that credits you unless
 - The plugin's handling of requests (body limits, hop-by-hop headers, fail-open behaviour).
 - Engine authentication: requests that reach the engine's rate limits, bans, IP lists or logs without the engine
   key, ways to read the key (Traefik's API, logs, interfaces of the backend). Known limits are listed in
-  [the engine key page](docs/guides/engine-key.md).
+  the [security model](docs/architecture/security-model.md#limits-of-this-protection).
 
 False positives / negatives of the OWASP Core Rule Set itself belong to the CRS project
 (https://github.com/coreruleset/coreruleset).

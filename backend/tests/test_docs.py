@@ -93,7 +93,10 @@ def test_dokploy_guide_is_in_the_nav_and_complete():
         "openwaf test",
         "openwaf sites",
         "moduleName: github.com/zeeemughal/traefik-openwaf",
-        "version: v0.1.0",
+        "version: v0.2.0",
+        "OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf",
+        "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
+        "openwaf key --rotate",
     ):
         assert needed in DOKPLOY, needed
     # the risk is prominent (a warning box before the first step) and the recovery is documented
@@ -128,7 +131,7 @@ def test_traefik_static_snippet():
     block = lines[first : first + 4]
     catalog = yaml.safe_load("\n".join(line.replace("  # ", "", 1) for line in block))
     assert catalog == {
-        "plugins": {"openwaf": {"moduleName": "github.com/zeeemughal/traefik-openwaf", "version": "v0.1.0"}}
+        "plugins": {"openwaf": {"moduleName": "github.com/zeeemughal/traefik-openwaf", "version": "v0.2.0"}}
     }
 
 
@@ -160,3 +163,23 @@ def test_every_plugin_option_is_documented():
     assert "settingsOnly" in options and "excludeRules" in options
     missing = [o for o in options if f"| `{o}` |" not in CONFIG_DOC]
     assert not missing, f"docs/reference/plugin-options.md is missing plugin options: {missing}"
+
+
+def test_known_limitations_are_prominent():
+    """The 0.1.0 limitations page is in the nav, linked from the home page and both quick starts, and its body limits
+    are the ones deploy/docker-compose.yml gives the engine."""
+    assert "limitations.md" in (ROOT / "mkdocs.yml").read_text()
+    limits = (DOCS / "limitations.md").read_text()
+    for page in ("index.md", "getting-started/index.md", "getting-started/dokploy.md", "getting-started/traefik.md"):
+        assert "limitations.md" in (DOCS / page).read_text(), page
+    compose = (ROOT / "deploy" / "docker-compose.yml").read_text()
+    for name, default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_ARGUMENTS_LIMIT", "1000")):
+        assert f"{name}:-{default}" in compose and f"{name}={default}" in limits, name
+    assert "WordPress" in limits and "monitor mode" in limits
+
+
+def test_mcp_over_http_goes_through_the_ui():
+    """MCP over HTTP is documented as deploy/docker-compose.mcp.yml through the UI's SSH tunnel, like the override."""
+    override = (ROOT / "deploy" / "docker-compose.mcp.yml").read_text()
+    assert "http://127.0.0.1:8090/mcp" in override and "http://127.0.0.1:8090/mcp" in MCP_GUIDE
+    assert "docker-compose.mcp.yml" in MCP_GUIDE and "8091" not in MCP_GUIDE

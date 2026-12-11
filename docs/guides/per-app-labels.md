@@ -4,7 +4,7 @@ You can put WAF settings next to an app's Traefik routing labels: its mode, para
 The admin decides in `openwaf.yml` what apps may change.
 
 !!! info "The simple way: `openwaf.yml`"
-    Per-app labels need a special middleware order (and the engine key for anything that relaxes protection). If OpenWAF is on your **entrypoints** (as in
+    Per-app labels need a special middleware order. If OpenWAF is on your **entrypoints** (as in
     both quick starts), labels are **ignored**. Tune single apps with `openwaf site set <host> ...`, exclusions and
     rate limits instead. That always works.
 
@@ -18,36 +18,12 @@ A request is inspected **once**. Traefik runs entrypoint middlewares before an a
 | No OpenWAF on the entrypoint; the router has a settings-only instance, then the inspecting one | **Applied** (one engine call with the app's settings). |
 | A single inspecting instance on the router with settings | **Applied.** |
 
-## 1. Create the engine key
+## 1. The inspecting middleware
 
-Label settings that **relax** protection (`mode=monitor|off`, exclusions, a lower paranoia level, `failOpen` /
-`skipStaticFiles` from a settings instance) apply only on requests that carry the **engine key**. Without it, anyone
-who could reach the engine (or an older plugin that forwards client headers) could send `X-OpenWAF-Mode: off`.
-Settings that only **tighten** protection (`mode=block`, a higher paranoia level) apply without a key.
-
-```sh
-docker exec openwaf-backend openwaf labels key        # creates the key the first time and prints it
-```
-
-Add it to the **inspecting** middleware in Traefik's dynamic configuration (your copy of `openwaf.yml` in Traefik's
-dynamic directory):
-
-```yaml hl_lines="7"
-http:
-  middlewares:
-    openwaf:
-      plugin:
-        openwaf:
-          wafUrl: http://openwaf-engine:8080
-          engineKey: <the key printed above>
-```
-
-!!! warning "Keep the key private"
-    It is in Traefik's dynamic configuration (file, API, dashboard): protect those like any other Traefik secret.
-    `openwaf labels key --new` replaces it (stored only after the new rules were applied) - update `engineKey` right
-    after; until then relaxing label settings are ignored. `openwaf status` and the UI warn about apps whose settings
-    are ignored for a missing or wrong key.
-    The key needs this repository's plugin (or a catalog release with `engineKey`, after v0.1.0).
+The middleware that inspects must be a **file-provider** middleware with `engineKeyFile`, normally `openwaf@file`
+from the quick start: every engine request has to carry the [engine key](engine-key.md), and the plugin accepts
+`engineKeyFile` only on file-provider middlewares (an app's labels could otherwise send the key to a server of their
+own). The app's own instance is a settings-only instance and needs no key.
 
 ## 2. Add the labels to your app
 
@@ -88,7 +64,7 @@ docker exec openwaf-backend openwaf sites
 ```
 
 For each discovered app it shows which instance inspects, which settings are applied, and which are ignored and why
-(including a missing or wrong `engineKey`).
+(for example an inspecting middleware without `engineKeyFile`).
 
 ## Good to know
 
@@ -98,7 +74,7 @@ For each discovered app it shows which instance inspects, which settings are app
   limits still apply.
 - Clients cannot fake it: the plugin removes every `X-OpenWAF-*` header a client sends.
 - `failOpen` and `skipStaticFiles` on a settings-only instance relax protection; they apply only when the policy
-  allows it (`allowed`, `stricter_only: false`) and the engine key matches.
+  allows it (`allowed`, `stricter_only: false`).
 
 All options: [Plugin options](../reference/plugin-options.md) and
 [`labels`](../reference/configuration.md#labels-per-app-settings-from-traefik-docker-labels).

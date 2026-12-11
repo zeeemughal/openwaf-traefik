@@ -12,6 +12,10 @@ The example uses these folders. Change the paths if yours differ:
 
 Trying it on a laptop? Use folders in your home directory instead - see [Try it on a laptop](#try-it-on-a-laptop).
 
+!!! warning "Before you start"
+    Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
+    monitor mode, so **do not put 0.1.0 in front of a WordPress site you edit**.
+
 ## 1. Get the files
 
 ```sh
@@ -34,7 +38,7 @@ real visitor address (from `X-Real-Ip`), not Traefik's.
 
 ??? info "Optional: let the backend find your sites (Traefik API)"
     With `OPENWAF_TRAEFIK_API` the backend lists your sites (`openwaf sites`) and picks a site for the test attack by
-    itself. It needs Traefik's API on port 8080 inside the network (`--api.insecure=true`, step 5):
+    itself. It needs Traefik's API on port 8080 inside the network (`--api.insecure=true`, step 6):
 
     ```sh
     echo 'OPENWAF_TRAEFIK_API=http://traefik:8080' >> .env   # traefik = the name of your Traefik service
@@ -42,46 +46,71 @@ real visitor address (from `X-Real-Ip`), not Traefik's.
 
     !!! warning
         The insecure API has no login. **Every container on that network can read it**, including your whole
-        Traefik configuration and the OpenWAF middleware (with `engineKey`, if you set one). Never publish port 8080.
+        Traefik configuration (the engine key is not in it - it stays in a file). Never publish port 8080.
         Without the API everything still works: give `openwaf test` a target with `--url` and `--host`.
 
-## 3. Start the engine and the backend
+## 3. Make Traefik's dynamic folder and the engine key folder
+
+Every container on Traefik's network can reach the engine, so the engine only answers requests that carry a secret
+[engine key](../guides/engine-key.md). The backend writes the key into a subfolder of Traefik's dynamic configuration
+directory, where Traefik can read it too:
+
+```sh
+sudo mkdir -p /opt/traefik/dynamic/openwaf
+sudo chown 999:999 /opt/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
+sudo chmod 755 /opt/traefik/dynamic/openwaf       # Traefik must be able to list it
+echo 'OPENWAF_KEY_DIR=/opt/traefik/dynamic/openwaf' >> .env
+```
+
+The backend mounts only this subfolder. Traefik loads only `.yml` / `.yaml` / `.toml` files, so the key file
+(`engine-key`) is never read as configuration and never shows in Traefik's API.
+
+## 4. Start the engine and the backend
 
 ```sh
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d --build
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
 docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
+docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
+ls -l /opt/traefik/dynamic/openwaf             # engine-key, owned by 999, mode 0600 (-rw-------)
 ```
 
+Until this first `openwaf apply`, the engine refuses every request (it has no key yet) - nothing uses it yet.
 Nothing is published on the host. Traefik reaches the engine as `openwaf-engine:8080`.
 
-## 4. Start in monitor mode (servers with real visitors)
+??? info "Build the images from source instead"
+    `docker compose -f docker-compose.yml -f docker-compose.build.yml --profile backend up -d --build` builds the
+    backend (and with `--profile ui` the web UI) from this checkout instead of pulling the released images.
+
+## 5. Start in monitor mode (servers with real visitors)
 
 The WAF blocks by default. On a server with real visitors, switch to **monitor** mode before Traefik uses it:
 attacks are then logged, not blocked, and a false positive cannot lock out a real user.
 
 ```sh
-docker exec openwaf-backend openwaf apply              # generate the rules and load them
 docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on a test server
 ```
 
-!!! warning "Still enforced in monitor mode: requests to the bare IP address"
-    `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing, also in monitor
-    mode. Uptime monitors or health checks that call `http://<server IP>/` get `403`: give them a host name, or see
-    [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+!!! warning "Still enforced in monitor mode"
+    - `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing. Uptime monitors or
+      health checks that call `http://<server IP>/` get `403`: give them a host name, or see
+      [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
+    - The engine's body limits: request bodies without files over 128 KiB get `413`, bodies with more than 1000
+      fields `400` ([Known limitations](../limitations.md)).
 
 Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
 
-## 5. Add OpenWAF to Traefik
+## 6. Add OpenWAF to Traefik
 
 First give Traefik its own copy of the middleware file (you will edit it later, e.g. for `failOpen`; a copy keeps
-`git pull` in the repository clean):
+`git pull` in the repository clean), and point `engineKeyFile` to the key **as the Traefik container sees it**
+(`/opt/traefik/dynamic` is mounted at `/dynamic` below):
 
 ```sh
-sudo mkdir -p /opt/traefik/dynamic
 sudo cp /opt/openwaf-traefik/deploy/dynamic/openwaf.yml /opt/traefik/dynamic/openwaf.yml
+sudo sed -i 's|engineKeyFile: .*|engineKeyFile: /dynamic/openwaf/engine-key|' /opt/traefik/dynamic/openwaf.yml
 ```
 
 Then add the marked lines to your Traefik service and keep everything else:
@@ -130,12 +159,16 @@ and **if the plugin cannot be loaded, every site answers 404** - keep the undo b
 ```sh
 cd /opt/traefik && docker compose up -d
 docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors
+docker compose exec traefik test -r /dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
+
+If the last command does not print `Traefik can read the key`, every site answers `502` (the engine refuses requests
+without the key): check the folder's owner and mode (step 3) and the `engineKeyFile` path.
 
 !!! tip "Undo"
     Remove the `--entrypoints.*.http.middlewares=openwaf@file` lines and run `docker compose up -d` again.
 
-## 6. Verify
+## 7. Verify
 
 The test attack must be blocked, so it needs a site in **block** mode.
 
@@ -145,7 +178,7 @@ The test attack must be blocked, so it needs a site in **block** mode.
     docker exec openwaf-backend openwaf test --url http://traefik --host shop.example.com
     ```
 
-=== "Monitor mode (step 4)"
+=== "Monitor mode (step 5)"
 
     Put one site you can test with (a staging site, or the `whoami` app below) in block mode, then test it:
 
@@ -161,6 +194,11 @@ PASS: attack blocked - protection is on (http://traefik with Host test.example.c
 ```
 
 `--url` is Traefik as the backend reaches it (the service name). With `OPENWAF_TRAEFIK_API` set, both are optional.
+
+```sh
+docker exec openwaf-backend openwaf status     # engine key: set, engine auth: enforced, no WARNING
+```
+
 More checks: [Verify it works](verify.md).
 
 ## Try it on a laptop
@@ -170,13 +208,14 @@ with "mounts denied". Use home folders instead:
 
 ```sh
 git clone https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
-mkdir -p ~/traefik/dynamic && cp ~/openwaf-traefik/deploy/dynamic/openwaf.yml ~/traefik/dynamic/
+mkdir -p ~/traefik/dynamic/openwaf
 cd ~/openwaf-traefik/deploy
 ```
 
-Then follow steps 2-6 with `~/openwaf-traefik` instead of `/opt/openwaf-traefik` and `~/traefik` instead of
-`/opt/traefik` (in the compose file: `${HOME}/openwaf-traefik/plugin:...` and `${HOME}/traefik/dynamic:/dynamic:ro`).
-On Docker Desktop (Mac, Windows) skip the `chown` and `sudo`. On Linux with Docker Engine keep `sudo chown -R 999:999
+Then follow steps 2-7 with `~/openwaf-traefik` instead of `/opt/openwaf-traefik` and `~/traefik` instead of
+`/opt/traefik` (`OPENWAF_KEY_DIR=$HOME/traefik/dynamic/openwaf` with your real home path; in the compose file:
+`${HOME}/openwaf-traefik/plugin:...` and `${HOME}/traefik/dynamic:/dynamic:ro`).
+On Docker Desktop (Mac, Windows) skip the `chown` and `sudo` (and use `sed -i ''` on a Mac). On Linux with Docker Engine keep `sudo chown -R 999:999
 data`: the engine and the backend run as uid 999. Add a test app to the Traefik compose file:
 
 ```yaml

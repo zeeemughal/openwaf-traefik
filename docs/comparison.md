@@ -28,19 +28,24 @@ where they run and how you install them.
 | Custom ModSecurity rules | Yes | Yes (allowlisted directives) |
 | CRS category on / off switches | Yes | No (use exclusions with `tag:...`) |
 | Response inspection (data leakage) | Yes | No - the engine never sees your app's response |
-| Per-app settings from Docker labels | - | Yes (relaxing settings need the engine key) |
+| Per-app settings from Docker labels | - | Yes (only stricter by default) |
+| Large request bodies (page builders) | - | **Refused over 128 KiB / 1000 fields**, also in monitor mode - WordPress editing is blocked at the 0.1.0 defaults ([known limitations](limitations.md)) |
 | AI assistants (MCP), REST API | - | Yes |
-| Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | Not yet: a re-created Traefik needs the plugin copied back (Dokploy, until the catalog plugin) |
+| Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | With the catalog plugin v0.2.0, Traefik downloads it again. With the local plugin, a re-created Traefik needs it copied back (Dokploy) |
 
 ## Why the Traefik version has more steps
 
 aaPanel owns the server: the plugin can compile a module, edit Apache's configuration and run cron jobs. Traefik runs
 in a container that OpenWAF does not own, so today you:
 
-1. create folders with the right owner (`chown 999:999`),
+1. create folders with the right owner (`chown 999:999`), one of them for the engine key in Traefik's dynamic
+   directory,
 2. write the network settings (`detect-network.sh`),
-3. give Traefik the plugin (a mount, or a copy into the container on Dokploy),
-4. add the middleware to Traefik's configuration.
+3. give Traefik the plugin (a mount, a copy into the container on Dokploy, or the catalog plugin v0.2.0),
+4. add the middleware to Traefik's configuration, pointing it at the engine key file.
+
+The engine key is the price of running the engine as its own container on a shared Docker network: without it any
+other app on that network could ban your visitors. The aaPanel plugin runs inside Apache and needs none.
 
 A one-command installer that does all of this and starts in monitor mode is on the [roadmap](roadmap.md) ("Simple
 install").

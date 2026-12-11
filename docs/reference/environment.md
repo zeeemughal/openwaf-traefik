@@ -2,21 +2,28 @@
 
 ## Set backend variables
 
-`deploy/docker-compose.yml` passes only a few variables from `deploy/.env` to the backend today:
-`OPENWAF_TRAEFIK_API`, `REMOTEIP_INT_PROXY` (as `OPENWAF_REMOTEIP_INT_PROXY`), `OPENWAF_API`, `OPENWAF_LISTEN_HOST`
-and `OPENWAF_API_TOKEN_FILE`. **Any other variable in `.env` is ignored.** Set the others in a
-`docker-compose.override.yml` next to `deploy/docker-compose.yml` (compose reads it automatically):
+Put them into `deploy/.env` (next to `deploy/docker-compose.yml`): the compose file passes every backend variable on
+from there. A variable that is not set, or set to an empty value, means the default below.
 
-```yaml title="deploy/docker-compose.override.yml"
-services:
-  openwaf-backend:
-    environment:
-      - OPENWAF_TEST_URL=http://traefik
-      - OPENWAF_TEST_HOST=shop.example.com
-      - OPENWAF_LISTS_UPDATE_INTERVAL=43200
+```sh title="deploy/.env"
+OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf
+OPENWAF_TEST_URL=http://traefik
+OPENWAF_TEST_HOST=shop.example.com
+OPENWAF_LISTS_UPDATE_INTERVAL=43200
 ```
 
-Then re-create the backend: `docker compose --profile backend up -d` (add `--profile ui` if you use the web UI).
+Then re-create the containers: `docker compose --profile backend up -d` (add `--profile ui` if you use the web UI).
+
+## Compose variables (`deploy/.env`)
+
+Used by `deploy/docker-compose.yml` itself, not by the backend:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENWAF_KEY_DIR` | – (**required**) | The host directory mounted into the backend at `/engine-key`: a subdirectory of Traefik's dynamic configuration directory, owned by 999, mode 755 (e.g. `/etc/dokploy/traefik/dynamic/openwaf`). `docker compose` refuses to start without it. See [Engine key](../guides/engine-key.md). |
+| `TRAEFIK_NETWORK` | `traefik` | The Docker network Traefik uses; written by `detect-network.sh`. |
+| `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Traefik's network range(s); written by `detect-network.sh`. Passed to the engine and, as `OPENWAF_REMOTEIP_INT_PROXY`, to the backend. |
+| `OPENWAF_UI_PORT` | `8090` | Port of the web UI on `127.0.0.1` (and of MCP over HTTP through it). |
 
 ## Backend (`openwaf-backend` container)
 
@@ -38,8 +45,8 @@ Then re-create the backend: `docker compose --profile backend up -d` (add `--pro
 | `OPENWAF_TEST_HOST` | a discovered / configured site | Host header of the canary. Default: the first site discovered from Traefik (sites in `block` mode and on the `web` entrypoint first), else the first configured site. |
 | `OPENWAF_REMOTEIP_INT_PROXY` | – | The engine's `REMOTEIP_INT_PROXY` (space or comma separated), only for `openwaf status`: it warns when all recent events come from inside this range or from one internal address - the engine then logs Traefik instead of the visitors. `deploy/docker-compose.yml` passes the same value to both. |
 | `OPENWAF_API` | off | `on` enables the REST API. |
-| `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). |
-| `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both (REST: at least 16 characters). |
+| `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). Use `deploy/docker-compose.mcp.yml` rather than setting it by hand: [MCP over HTTP](../guides/mcp.md#over-http-through-the-web-ui-tunnel). |
+| `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both, at least 16 characters. Prefer the file (it is not in the container's environment). |
 | `OPENWAF_LISTEN_HOST` | `127.0.0.1` | Listen address of the REST API (and default for MCP over HTTP): an IP address or a host name. For the web UI: `openwaf-api`, the backend's name on the UI network only ([Web UI](../guides/web-ui.md)). |
 | `OPENWAF_LISTEN_PORT` | `8080` | REST API port. |
 | `OPENWAF_API_ACTOR_HEADER` | – | Request header with the user name a forward-auth proxy in front of the web UI sets (e.g. `Remote-User`): the audit trail records `user@address` instead of the UI container's address. Only a label, not authentication - set it only when that proxy always sets (overwrites) the header. |
@@ -47,7 +54,9 @@ Then re-create the backend: `docker compose --profile backend up -d` (add `--pro
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
-| `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` | The engine key for per-app settings (created by `openwaf labels key`; see [`labels`](configuration.md#labels-per-app-settings-from-traefik-docker-labels)). |
+| `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` (`deploy/docker-compose.yml`: `/engine-key/engine-key`) | The engine key file, created by the first `openwaf apply` / `openwaf key` (0600). Traefik reads the same file (`engineKeyFile`): it must be in a directory Traefik mounts too - see [Engine key](../guides/engine-key.md). |
+| `OPENWAF_ENGINE_URL` | `http://openwaf-engine:8080` | The engine as the backend reaches it. After every apply the backend sends a request without the engine key (it must get 511) and one with it (it must not); otherwise the apply is rolled back. `openwaf status` repeats the check (`engine auth: enforced`). |
+| `OPENWAF_KEY_ROTATION_GRACE` | `300` | Seconds the previous key stays accepted after `openwaf key --rotate` (at least 10; the plugin re-reads the file every 2 s). The first apply after that drops it; `openwaf serve` applies on its own. |
 
 ## Engine (`openwaf-engine` container)
 
@@ -58,3 +67,11 @@ must match your setup:
 |---|---|---|
 | `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Network range(s) of Traefik, space separated. The engine takes the visitor's address from `X-Real-Ip` only for requests from these addresses. `deploy/detect-network.sh` writes the right value to `deploy/.env` (e.g. `10.0.1.0/24` on Dokploy). |
 
+Request body limits of the engine (advanced; the defaults are the image's own). Set them in `deploy/.env`, then
+`docker compose --profile backend up -d` re-creates the engine:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODSEC_REQ_BODY_NOFILES_LIMIT` | `131072` (128 KiB) | A body without files (JSON, form, text) larger than this gets `413` - also in monitor mode. See [Known limitations](../limitations.md). |
+| `MODSEC_REQ_BODY_LIMIT` | `13107200` (12.5 MiB) | Any larger body gets `413`. Keep it above the plugin's `maxBodyBytes` (10 MiB), which decides for uploads. |
+| `MODSEC_ARGUMENTS_LIMIT` | `1000` | A body with more fields (JSON keys, form fields) gets `400`. |

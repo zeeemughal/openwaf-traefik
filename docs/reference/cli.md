@@ -7,9 +7,13 @@ help of a command. Introduction: [Command line guide](../guides/cli.md).
 ## Status and configuration
 
 ```
-openwaf status                       # engine reload status, config summary, rules in sync, log counts
+openwaf status                       # engine reload status, config summary, rules in sync, log counts,
+                                     # engine key and engine auth (enforced / NOT ENFORCED / UNKNOWN)
 openwaf validate [FILE|-]            # check openwaf.yml (or another file) and the generated rules
-openwaf apply                        # generate the rules and load them into the engine
+openwaf apply                        # generate the rules and load them into the engine; checks that the
+                                     # engine refuses requests without the key (rolls back if not)
+openwaf key [--rotate]               # the engine key file Traefik reads (engineKeyFile): created when missing,
+                                     # --rotate replaces it (the old key stays valid for a grace period); never printed
 openwaf config                       # the effective config with all defaults
 openwaf sites                        # configured sites + hosts discovered from Traefik and their mode
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
@@ -55,7 +59,7 @@ openwaf rate del <name|n>            # by name; a number is a position from `rat
 
 ```
 openwaf labels show                  # what per-app settings from Traefik / Docker labels may do
-openwaf labels key [--new]           # the engine key for the plugin's engineKey (relaxing per-app settings need it)
+openwaf labels key [--new]           # old name of `openwaf key [--rotate]` (kept for scripts)
 openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 942100,tag:attack-sqli]
 ```
 
@@ -80,8 +84,8 @@ openwaf collect                      # read new audit log entries into the datab
 
 ```
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
-                                     # --force: download again; --accept-large-change NAME: apply a list the
-                                     # safety check refused (check it first)
+                                     # --force: download again; --accept-large-change NAME: apply the list the
+                                     # safety check refused - exactly the refused content (check it first)
 openwaf lists status                 # state, sources and credits of the downloaded lists
 ```
 

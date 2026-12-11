@@ -52,13 +52,18 @@ rules:      in sync with config
 lists:      allow=0 block=0 exclusions=0 access_rules=0 url_allow=0 custom_rules=no
 logs:       12 events, 3 blocked in 24 h
 lists:      automatic updates every 24 h, last never
-labels:     no engine key - per-app settings are ignored (`openwaf labels key`)
+engine key: set
+engine auth: enforced
 ```
 
-(The last line only matters for per-app label settings that **relax** protection; tightening ones apply without
-the key.)
+Look for: `engine: reloaded`, `rules: in sync`, `engine key: set`, `engine auth: enforced`, and **no** `WARNING`
+lines. `engine auth: NOT ENFORCED` or `UNKNOWN`: see [Engine key](../guides/engine-key.md#check-it).
 
-Look for: `engine: reloaded`, `rules: in sync`, and **no** `WARNING` about client addresses.
+Check also that Traefik's plugin sends the right key (no output is good):
+
+```sh
+docker logs <traefik container> 2>&1 | grep 'engine authentication failed'
+```
 
 ## 4. Your sites and their mode
 
