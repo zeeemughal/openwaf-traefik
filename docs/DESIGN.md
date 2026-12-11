@@ -177,9 +177,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   - **Every** plugin -> engine request carries the key; the first three rules of `openwaf-before.conf` mask the header,
     set `tx.openwaf_auth` when `t:sha1,t:hexEncode` of it matches an accepted digest (`@rx ^(?:current|previous)$`),
     and refuse with **511** when the flag is missing (`&TX:OPENWAF_AUTH "@eq 0"` - a negated operator on a missing
-    header would never fire). Nothing before the refusal has side effects beyond TX (crs-setup.conf,
-    `openwaf-config.conf` and the image's 2000xx rules only set TX variables / body processors; tested). The
-    refusal is `nolog,noauditlog,ctl:auditEngine=Off` (also against `SecAuditLogRelevantStatus`); the collector
+    header would never fire). Nothing before the refusal has side effects beyond TX: `openwaf-config.conf` only sets
+    TX variables (unit test); the image's crs-setup.conf (900xxx `setvar:tx.*`) and its 2000xx rules
+    (`ctl:requestBodyProcessor`) were checked by reading the pinned image, not by a test. The refusal has no tag or
+    msg (custom rules cannot reach it with `SecRuleRemoveByTag/ByMsg`) and is `nolog,noauditlog,ctl:auditEngine=Off` (also against `SecAuditLogRelevantStatus`); the collector
     drops any status-511 entry anyway (the response status comes from the engine, unlike anything in the request
     or messages a client could inject). `mod_remoteip` runs before ModSecurity and cannot be made conditional on the
     key in Apache, so the protection is the order of the rules; the engine's own error / access log still shows a

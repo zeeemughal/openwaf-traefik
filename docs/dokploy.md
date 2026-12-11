@@ -78,7 +78,14 @@ Check where Dokploy mounts it (the host path of the directory that is not `traef
 ```sh
 docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'
 sudo cp dynamic/openwaf.yml /etc/dokploy/traefik/dynamic/openwaf.yml   # use the Source path printed above
+# engineKeyFile: the key file as Traefik sees it (the Destination printed above + /openwaf/engine-key)
+sudo sed -i 's|engineKeyFile: .*|engineKeyFile: /etc/dokploy/traefik/dynamic/openwaf/engine-key|' \
+  /etc/dokploy/traefik/dynamic/openwaf.yml
+docker exec dokploy-traefik test -r /etc/dokploy/traefik/dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
+
+Do not go on to step 5 before the last command prints `Traefik can read the key`: with a wrong path every site
+answers 502 (the engine refuses requests without the key).
 
 Its `engineKeyFile` is the key file as Traefik sees it: `/etc/dokploy/traefik/dynamic/openwaf/engine-key` (the same
 path as on the host - if `docker inspect` shows another destination for the dynamic directory, use that one).

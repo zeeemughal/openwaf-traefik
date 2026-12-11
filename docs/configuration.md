@@ -313,6 +313,10 @@ address. So:
 - `mod_remoteip` runs before ModSecurity, so the engine's own **error and access logs** (container stdout / stderr)
   show the forged `X-Real-Ip` of refused requests; the audit log, the events database, rate counters and bans do
   not. Apache cannot make `mod_remoteip` depend on the key; the protection relies on the order of the rules.
+- A refusal ends phases 1-4, but phase 5 (logging) rules still run: a custom rule in `phase:5` that counts or
+  logs would see refused requests too (OpenWAF's own rules have none; custom rules cannot open its collections).
+- The image's health check (`/healthz`) gets 511 too; it only checks that the request completed, so the container
+  stays healthy (no exemption: it would be an uninspected path).
 - Whoever can read the key file (root on the host, the Traefik and backend containers) or the Traefik container's
   memory can authenticate. Any code that can write the key subdirectory (the backend) can also drop a `.yml` file
   there that Traefik loads - the backend is trusted with Traefik's routes in this layout. Where you can add a mount

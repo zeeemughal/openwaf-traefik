@@ -188,6 +188,8 @@ _stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
 _stats_lock = threading.Lock()  # REST handlers run in a thread pool
 LABEL_WARNINGS_SECONDS = 60.0  # `status` (polled by the UI) asks the Traefik API for the label check at most this often
 _label_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
+ROTATION_RETRY_SECONDS = 300  # finish_key_rotation: wait this long after a failed apply
+_rotation_retry_at = 0.0
 
 
 def traefik_entrypoint_url(traefik_api: str) -> str:
@@ -497,16 +499,22 @@ class Service:
         return out
 
     def finish_key_rotation(self) -> bool:
-        """Drop the previous engine key once the rotation's grace period is over (`openwaf serve` calls it). Returns
-        True when the rules were applied."""
+        """Drop the previous engine key once the rotation's grace period is over (`openwaf serve` calls it every
+        collect round; after a failed apply - engine down, invalid openwaf.yml - it waits ROTATION_RETRY_SECONDS
+        before the next try, so it neither holds the apply lock every round nor fills the audit trail). Returns True
+        when the rules were applied."""
+        global _rotation_retry_at
         rotation = enginekey.rotation(self.settings.state_dir)
-        if not rotation or time.time() - rotation["since"] < self.settings.key_rotation_grace:
+        now = time.time()
+        if not rotation or now - rotation["since"] < self.settings.key_rotation_grace or now < _rotation_retry_at:
             return False
         try:
             self.apply()
         except OpError as error:
-            log.error("dropping the previous engine key failed: %s", error)
+            _rotation_retry_at = now + ROTATION_RETRY_SECONDS
+            log.error("dropping the previous engine key failed (next try in %d s): %s", ROTATION_RETRY_SECONDS, error)
             return False
+        _rotation_retry_at = 0.0
         return True
 
     def lists_auto_status(self) -> dict[str, Any]:

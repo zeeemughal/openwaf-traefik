@@ -73,7 +73,6 @@ RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-R
 LABEL_KEY_HEADER = "REQUEST_HEADERS:X-OpenWAF-Key"
 LABEL_FLAG = ("TX:OPENWAF_AUTH", "@eq 1", "t:none")  # set by the engine key rule (every request that gets this far)
 AUTH_ENV = "OPENWAF_ENGINE_AUTH"  # engine/waf-vhosts.conf: X-OpenWAF-Engine-Auth on a refused request (informative)
-AUTH_TAG = "openwaf/engine-auth"  # the collector drops events with this tag (never written: defence in depth)
 LABEL_MODE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Mode"
 LABEL_PARANOIA_HEADER = "REQUEST_HEADERS:X-OpenWAF-Paranoia"
 LABEL_EXCLUDE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Exclude"  # ",942100,tag:attack-sqli,"
@@ -434,7 +433,8 @@ def engine_auth_rules(digests: list[str]) -> list[str]:
     against SecAuditLogRelevantStatus) and no error log line (nolog). No digest = no key yet: every request is
     refused (fail closed). The header is masked in the audit log, and the rules hold only SHA-1 digests: ModSecurity
     2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant. A missing header has no
-    target to match, so the check sets a flag and the refusal tests the flag's absence."""
+    target to match, so the check sets a flag and the refusal tests the flag's absence. The refusal has no tag and no
+    msg: custom rules may not remove rules by OpenWAF's ids, and SecRuleRemoveByTag / ...ByMsg must not reach it."""
     header = LABEL_KEY_HEADER.split(":", 1)[1]
     out = [
         f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,sanitiseRequestHeader:{header}"',
@@ -446,8 +446,7 @@ def engine_auth_rules(digests: list[str]) -> list[str]:
         )
     out.append(
         f'SecRule &TX:OPENWAF_AUTH "@eq 0" "id:{ruleids.ENGINE_AUTH},phase:1,t:none,'
-        f"deny,status:{ENGINE_AUTH_STATUS},nolog,noauditlog,ctl:auditEngine=Off,setenv:{AUTH_ENV}=refused,"
-        f"msg:'Engine authentication failed: no valid engine key',tag:'openwaf',tag:'{AUTH_TAG}'\""
+        f'deny,status:{ENGINE_AUTH_STATUS},nolog,noauditlog,ctl:auditEngine=Off,setenv:{AUTH_ENV}=refused"'
     )
     return out
 

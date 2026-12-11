@@ -191,7 +191,10 @@ def test_rotation_accepts_both_keys_then_drops_the_previous_one(basic_config, wa
     assert "engine_key_rotation" not in svc(basic_config).status()
 
 
-def test_a_rejected_apply_keeps_the_previous_key_accepted(basic_config):
+def test_a_rejected_apply_keeps_the_previous_key_accepted(basic_config, monkeypatch):
+    from openwaf import service
+
+    monkeypatch.setattr(service, "_rotation_retry_at", 0.0)
     watcher = FakeWatcher(basic_config)
     watcher.t.start()
     try:
@@ -202,6 +205,11 @@ def test_a_rejected_apply_keeps_the_previous_key_accepted(basic_config):
         watcher.broken = True
         assert not svc(basic_config).finish_key_rotation()
         assert enginekey.rotation(basic_config.state_dir)["previous_sha1"] == enginekey.digest(old)  # still true
+        watcher.broken = False
+        assert not svc(basic_config).finish_key_rotation()  # backoff: not every collect round
+        monkeypatch.setattr(service, "_rotation_retry_at", 0.0)
+        assert svc(basic_config).finish_key_rotation()
+        assert enginekey.rotation(basic_config.state_dir) == {}
     finally:
         watcher.stop.set()
         watcher.t.join(2)
