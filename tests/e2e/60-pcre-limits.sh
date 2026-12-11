@@ -1,9 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Issue #30: requests some CRS rules could not inspect (their regex hit the PCRE match limit).
-#  - The raised limit (MODSEC_PCRE_MATCH_LIMIT=1000000): an attack after about 100 KB of an ordinary WordPress post
-#    (fixtures/long-post.html) is caught by the rule that the image's 100000 skipped on that post (941200), and
-#    the post alone is inspected without a limit error.
+#  - The raised limit (MODSEC_PCRE_MATCH_LIMIT=1000000): an attack in the same field as about 100 KB of an ordinary
+#    WordPress post (fixtures/long-post.html) is caught by the rule the image's 100000 skipped (941200), and the post
+#    alone is inspected without a limit error. The attack followed by the post is the case that evaded at 100000: the
+#    regex scans from the attack to the end of the field, so the text after it exhausts the limit (verified: these
+#    checks fail with MODSEC_PCRE_MATCH_LIMIT=100000).
 #  - Requests that still hit the limit: blocked in block mode ("Not fully inspected", 4100005), logged in monitor mode
 #    (4100006).
 # The CRS rules already flag parts of the post content (code samples, block comments), so "blocked" alone proves
@@ -22,8 +24,10 @@ audit_entry() { # MARKER - the audit log entry of the request with MARKER in its
   sleep 1
   grep -a "/pcre/$1" run/logs/audit.log | tail -1
 }
-matched() { # ENTRY RULE_ID - the rule matched (a message other than an execution error names it)
-  jq -e --arg id "[id \"$2\"]" '[.audit_data.messages[]? | select(contains($id))] | length > 0' <<< "$1" >/dev/null
+matched() { # ENTRY RULE_ID - the rule matched (a message names it that is not its PCRE limit error)
+  jq -e --arg id "[id \"$2\"]" \
+    '[.audit_data.messages[]? | select(contains($id) and (contains("Execution error") | not))] | length > 0' \
+    <<< "$1" >/dev/null
 }
 not_matched() { ! matched "$@"; }
 limit_errors() { # ENTRY - number of "PCRE limits exceeded" errors in the entry
@@ -41,6 +45,7 @@ check "apply" ow apply
 body=run/pcre-post.json
 jq -Rs '{title: "Long post", content: .}' < "$POST" > "$body"
 jq -Rs --arg a "$ATTACK" '{title: "Long post", content: (. + "\n<p>" + $a + "</p>\n")}' < "$POST" > run/pcre-attack.json
+jq -Rs --arg a "$ATTACK" '{title: "Long post", content: ("<p>" + $a + "</p>\n" + .)}' < "$POST" > run/pcre-attack-first.json
 # much longer than the CRS rules' regexes can inspect within the limit, as one field (synthetic, not an attack)
 jq -n '{content: (("[a].map.call " * 1600) + "`")}' > run/pcre-trip.json
 
@@ -57,6 +62,13 @@ expect "attack after the long post: blocked" 403 $A -H "Content-Type: applicatio
 e=$(audit_entry "$m")
 check "attack after the long post: 941200 matched" matched "$e" 941200
 check "attack after the long post: no PCRE limit error" test "$(limit_errors "$e")" = 0
+
+m="attackfirst-$RANDOM"
+expect "attack followed by the long post: blocked" 403 $A -H "Content-Type: application/json" \
+  --data-binary @run/pcre-attack-first.json "$U/pcre/$m"
+e=$(audit_entry "$m")
+check "attack followed by the long post: 941200 matched" matched "$e" 941200
+check "attack followed by the long post: no PCRE limit error" test "$(limit_errors "$e")" = 0
 
 m="trip-$RANDOM"
 expect "over the PCRE limit, block mode: blocked" 403 $A -H "Content-Type: application/json" \

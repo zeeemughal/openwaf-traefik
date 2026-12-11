@@ -89,9 +89,12 @@ as **not fully inspected**:
 | `MODSEC_PCRE_MATCH_LIMIT` | `1000000` (the image: `100000`) | Match limit per regex and value (`SecPcreMatchLimit`). At the image's `100000`, ordinary WordPress posts from about 50 KB were not fully inspected. `1000000` covers every large WordPress, Elementor, menu and WooCommerce body we measured, up to 350 KB. |
 | `MODSEC_PCRE_MATCH_LIMIT_RECURSION` | `1000000` | PCRE2's depth limit (`SecPcreMatchLimitRecursion`). Only used when a regex runs without JIT. |
 
-If you raise `MODSEC_REQ_BODY_NOFILES_LIMIT`, raise `MODSEC_PCRE_MATCH_LIMIT` with it: `10000000` for 1 MiB (we
-measured up to 6 million steps on 1 MiB of Elementor page data). Otherwise large posts get `403` "Not fully inspected".
+**If you raise `MODSEC_REQ_BODY_NOFILES_LIMIT`:** with the default match limit, text fields from about 350 KB (a
+very large post or Elementor page) are not fully inspected and get `403` in block mode. A higher match limit lets
+them through, but it is expensive. The match limit counts matching steps, not time, and on regex-heavy input the
+time per request grows with it. In our tests, one 1 MiB request took more than 60 seconds of engine CPU at
+`5000000`, compared to about 0.2 seconds at `1000000`. Keep the default unless you must, and raise it only as far as
+your largest legitimate request needs.
 
-The match limit counts matching steps, not time: it is **not a CPU limit**. Some CRS regexes take much longer per
-step than others. A higher limit lets the rules finish their work on longer values, so the worst case per request
-grows with the limit and with the body limit. Keep both as low as your sites allow.
+The match limit is **not a CPU limit** at any value: some CRS regexes cost a lot of time without counting many
+steps. That is tracked separately.

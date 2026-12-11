@@ -30,10 +30,11 @@ You can raise the limits in `deploy/.env` (then `docker compose --profile backen
 ```sh
 MODSEC_REQ_BODY_NOFILES_LIMIT=1048576   # 1 MiB
 MODSEC_ARGUMENTS_LIMIT=5000
-MODSEC_PCRE_MATCH_LIMIT=10000000        # with a 1 MiB body limit, or large posts get 403 "Not fully inspected"
 ```
 
 Larger limits cost memory and time per request (a 1 MiB JSON body took about 265 ms in the engine in our tests).
+Text fields from about 350 KB exceed the engine's regex limit and are then blocked as "Not fully inspected" - see
+`MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](reference/environment.md).
 Proper body handling - inspect the first part and let the rest through, like AWS WAF - is planned.
 
 ## 2. WordPress editing is blocked at the defaults
