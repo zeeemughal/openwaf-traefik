@@ -9,39 +9,37 @@
     the site are mostly not affected; the people who edit it are. Presets for common apps (WordPress first) are
     planned.
 
-## 1. Large request bodies are refused, even in monitor mode
+## 1. Large request bodies are refused
 
-The engine (the official ModSecurity image) has limits for request bodies. They are enforced before any rule
-runs, so **monitor mode does not relax them**. A site switched `off`
-(`openwaf site set <host> --mode off`) is not affected by them - but it is not inspected at all either:
+Request bodies are inspected completely up to a limit; a larger body or one with too many fields is refused. The
+defaults are the engine image's own limits:
 
 | Request | Limit (default) | Answer |
 |---|---|---|
-| A body **without files** (JSON, a form, plain text) larger than 128 KiB | `MODSEC_REQ_BODY_NOFILES_LIMIT=131072` | `413` |
-| A body with **more than 1000 fields** (JSON keys, form fields) | `MODSEC_ARGUMENTS_LIMIT=1000` | `400` |
+| A body **without files** (JSON, a form, plain text) larger than 128 KiB | `limits.body_bytes` (in 0.1.0: `MODSEC_REQ_BODY_NOFILES_LIMIT=131072`) | `413` |
+| A request with **more than 1000 fields** (query arguments, JSON keys, form fields) | `limits.args` (in 0.1.0: `MODSEC_ARGUMENTS_LIMIT=1000`) | `400` |
 | Any body larger than 12.5 MiB | `MODSEC_REQ_BODY_LIMIT=13107200` | `413` |
 | Any body larger than the plugin's `maxBodyBytes` (10 MiB) | plugin option `maxBodyBytes` | `413` (from the plugin, before the engine) |
 
 For file uploads (multipart with files) the 128 KiB limit counts only the parts that are not files: a 5 MB upload
 works.
 
-You can raise the limits in `deploy/.env` (then `docker compose --profile backend up -d` re-creates the engine):
+**In 0.1.0** these limits were the engine's own, also enforced in monitor mode, and could only be raised for all
+sites at once in `deploy/.env`. **Since the next release** they are set in `openwaf.yml`, globally, per site and per
+path (up to 1 MiB / 5000 fields), and monitor mode only logs them: see
+[Body size and field limits](guides/body-limits.md). Raise them only on the paths that need it - larger bodies cost
+engine memory and time. A site switched `off` (`openwaf site set <host> --mode off`) is not affected by them - but it
+is not inspected at all either.
 
-```sh
-MODSEC_REQ_BODY_NOFILES_LIMIT=1048576   # 1 MiB
-MODSEC_ARGUMENTS_LIMIT=5000
-```
-
-Larger limits cost memory and time per request (a 1 MiB JSON body took about 265 ms in the engine in our tests).
 Text fields from about 350 KB exceed the engine's regex limit and are then blocked as "Not fully inspected" - see
 `MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](reference/environment.md).
-Proper body handling - inspect the first part and let the rest through, like AWS WAF - is planned.
 
 ## 2. WordPress editing is blocked at the defaults
 
 Because of limit 1, the block editor, Elementor, large menus and WooCommerce products with many variations fail when
 you save them. Normal page views, comments and logins work. **Do not put 0.1.0 in front of a WordPress site you
-edit.** Presets per app (WordPress, then other common apps) are planned.
+edit.** Path limits per site (next release) help with the size; several CRS rules also block WordPress editing, and
+presets per app (WordPress, then other common apps) are planned.
 
 ## 3. Early development: test in monitor mode first
 
@@ -73,9 +71,8 @@ and 933210 from about 49 KB of ordinary text in one field, so an attack in such 
 - a request on which a rule still had to be skipped is **not fully inspected**. In block mode it is blocked (rule
   `4100005`, log category "Not fully inspected"); in monitor mode it is only logged (`4100006`).
 
-With the default body limit (128 KiB) legitimate requests do not reach the limit. If you raise
-`MODSEC_REQ_BODY_NOFILES_LIMIT` (e.g. to 1 MiB), a single text field of about 350 KB or more can, and is then
-blocked in block mode. A higher match limit lets such fields through but costs much more engine CPU per request on
+With the default body limit (128 KiB) legitimate requests do not reach the limit. If you raise the body limit (e.g.
+to 1 MiB for one path), a single text field of about 350 KB or more can, and is then blocked in block mode. A higher match limit lets such fields through but costs much more engine CPU per request on
 regex-heavy input - see the [environment variables](reference/environment.md).
 
 ## Also good to know

@@ -18,10 +18,11 @@ services:
       - MODSEC_AUDIT_LOG_FORMAT=JSON
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
       - MODSEC_RESP_BODY_ACCESS=Off        # the WAF never sees your app's responses in this design
-      # Advanced: request body limits of the engine (bytes; the defaults are the image's own). A body without files
-      # (JSON, form, text) larger than NOFILES gets 413 from the engine - 128 KiB, a known limitation until the body
-      # handling is designed; any body larger than LIMIT gets 413 (kept above the plugin's maxBodyBytes, 10 MiB, which
-      # decides for uploads); a body with more than ARGUMENTS fields (JSON keys, form fields) gets 400.
+      # Advanced: request body limits of the engine (bytes; the defaults are the image's own). Any body larger than
+      # LIMIT gets 413 (kept above the plugin's maxBodyBytes, 10 MiB, which decides for uploads). With the backend, the
+      # non-file body size and the field count are set in openwaf.yml (`limits:`, per site and path): `openwaf apply`
+      # writes the engine's ceilings into the rules and they override NOFILES / ARGUMENTS below, which only apply to
+      # an engine without the backend (a body without files larger than NOFILES: 413; ARGUMENTS fields or more: 400).
       - MODSEC_REQ_BODY_NOFILES_LIMIT=${MODSEC_REQ_BODY_NOFILES_LIMIT:-131072}
       - MODSEC_REQ_BODY_LIMIT=${MODSEC_REQ_BODY_LIMIT:-13107200}
       - MODSEC_ARGUMENTS_LIMIT=${MODSEC_ARGUMENTS_LIMIT:-1000}

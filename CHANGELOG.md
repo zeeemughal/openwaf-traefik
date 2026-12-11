@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Request body limits per site and per path** (`openwaf.yml` `limits:`, `sites.<host>.limits`, its `paths:`):
+  the non-file body size (`body_bytes`) and the field count (`args`, query + body arguments). Bodies are still
+  inspected completely up to the limit; larger ones get `413` (log category **Body limit**), more fields `400`
+  (**Too many fields**), with the measured value and the limit in the log. Defaults unchanged: 128 KiB / 1000
+  fields. Most this version allows: 1 MiB / 5000 fields. Guide: Body size and field limits.
+  - A path limit above the site's applies only to the exact raw path (no `%`, `\`, `;`, `//`, dot segments,
+    case-sensitive; prefixes end at a segment boundary, regexes are anchored); a lower one to every spelling. Path
+    limits never apply to another site. The engine's body processor decides what is multipart, not a
+    `Content-Type` match (non-file size = `Content-Length`, minus the file parts of a parsed multipart body).
+  - `openwaf limits show|set|path-add|path-del`, REST `GET/PUT /api/limits`, `PUT /api/sites/{host}/limits`,
+    `POST/DELETE /api/sites/{host}/limits/paths` (with `?dry_run=true` / `?expect=`), MCP tools `limits`,
+    `limits_set`, `limit_path_add`, `limit_path_remove`; `openwaf status` shows the effective limits and ceilings.
+
+### Changed
+- **The engine ceilings are set by `openwaf apply`**: `SecRequestBodyNoFilesLimit` / `SecArgumentsLimit` in the
+  generated `openwaf-config.conf` = the highest configured limit, never below 128 KiB / 1000. **Upgrade note:** with
+  the backend they override `MODSEC_REQ_BODY_NOFILES_LIMIT` / `MODSEC_ARGUMENTS_LIMIT` from `deploy/.env` - if you
+  raised those, set `limits:` in `openwaf.yml` instead (ideally only for the paths that need it). An engine without
+  the backend still uses the variables.
+- The image's rule `200007` (1000 or more fields -> `400`) is replaced by OpenWAF's field limit: a request with
+  exactly 1000 fields is now accepted, 1001 refused.
+- **Monitor mode no longer blocks for body size or field count**: such requests are logged "(monitor mode: would be
+  blocked)" and passed. A body above the engine ceiling is not read in monitor mode (logged as "Not fully
+  inspected"); the image's rule `200002` (body parse error -> `400`) is removed for monitor-mode requests and its
+  errors are logged instead. Block mode keeps `200002`. A multipart body whose non-file part exceeds the ceiling
+  still gets the engine's `413` in monitor mode.
+- A body without `Content-Length` (chunked, only possible when calling the engine directly) is refused with `400`.
+- `engine/waf-vhosts.conf`: the key gate passes the request line as it received it to the inner rules
+  (`X-OpenWAF-Request-Line`, set by the gate, never taken from the client) - Apache's `ProxyPass` matches `//` like
+  `/`. Mount the new file; without it no path limit is raised (the site's limit applies).
+
 ### Security
 - **Requests the CRS could not fully inspect are blocked** (issue #30). A CRS rule whose regex hits the PCRE match
   limit is skipped for that value. At the image's default (`100000`) this happened from about 50 KB of ordinary text

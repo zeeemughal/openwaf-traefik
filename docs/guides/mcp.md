@@ -3,7 +3,8 @@
 The backend has an [MCP](https://modelcontextprotocol.io) server. AI assistants such as Claude Desktop, Claude Code
 or Cursor can read the logs, explain blocked requests and - after you confirm - change the WAF.
 
-- The tools mirror the [CLI](../reference/cli.md): status, sites, logs, explain, exclusions, IP lists, rate limits...
+- The tools mirror the [CLI](../reference/cli.md): status, sites, logs, explain, exclusions, IP lists, rate limits,
+  body limits...
 - Read-only tools are marked `readOnlyHint`. Changing tools are marked `destructiveHint`, so clients that honour
   these hints (most do) ask before calling them. Check your client's settings - some can auto-approve tools.
 - Every change is written to the audit trail (`openwaf audit`).

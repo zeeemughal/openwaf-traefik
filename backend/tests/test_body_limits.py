@@ -143,7 +143,9 @@ def test_a_raise_matches_strictly_a_lowering_loosely():
     up = rules(before, ruleids.BLOCKS["limit_paths"].id(1))
     assert "setvar:tx.openwaf_body_limit=262144" in up
     assert r'"@rx ^\\/upload(?:/|$)" "t:none,t:urlDecodeUni,t:normalizePath,chain"' in up  # case-sensitive
-    assert f'"!@rx {generator.esc(generator.PATH_CONFUSION_RX)}" "t:none,' in up  # the raw path
+    assert f'SecRule REQUEST_URI_RAW "!@rx {generator.esc(generator.PATH_CONFUSION_RX)}" "t:none,' in up
+    line_rx = generator.esc(generator.REQUEST_LINE_CONFUSION_RX)
+    assert f'SecRule REQUEST_HEADERS:X-OpenWAF-Request-Line "!@rx {line_rx}" "t:none,setvar:' in up
     small = rules(before, ruleids.BLOCKS["limit_paths"].id(2))
     assert '"@beginsWith /small" "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,' in small
     assert "PATH_CONFUSION" not in small and "!@rx" not in small
@@ -181,17 +183,23 @@ def test_regex_and_exact_paths_are_anchored_when_raising():
 
 
 def raised_for(rule: config.PathLimit, raw: str) -> bool:
-    """What the strict conditions decide for a raw path, with Python's re and an approximation of the engine's
-    t:urlDecodeUni,t:normalizePath (the e2e suite checks the engine itself)."""
-    (_, path_op, _), (_, guard_op, _) = generator.strict_path_conds(rule)
+    """What the strict conditions decide for a raw request target (REQUEST_URI_RAW), with Python's re and an
+    approximation of the engine's REQUEST_FILENAME + t:urlDecodeUni,t:normalizePath (the e2e suite checks the engine
+    itself)."""
+    (_, path_op, _), (_, guard_op, _), (_, line_op, _) = generator.strict_path_conds(rule)
 
     def unesc(op: str) -> str:
         return op.split(" ", 1)[1].replace("\\\\", "\x00").replace("\\", "").replace("\x00", "\\")
 
-    decoded = urllib.parse.unquote(raw)
+    decoded = urllib.parse.unquote(urllib.parse.urlsplit(raw).path if "://" in raw else raw.split("?")[0])
     normalised = posixpath.normpath(decoded) + ("/" if decoded.endswith("/") and decoded != "/" else "")
     normalised = "/" + normalised.lstrip("/") if normalised.startswith("//") else normalised
-    return bool(re.search(unesc(path_op), normalised)) and not re.search(unesc(guard_op), raw)
+    line = f"POST {raw} HTTP/1.1"
+    return (
+        bool(re.search(unesc(path_op), normalised))
+        and not re.search(unesc(guard_op), raw)
+        and not re.search(unesc(line_op), line)
+    )
 
 
 @pytest.mark.parametrize(
@@ -220,11 +228,29 @@ def raised_for(rule: config.PathLimit, raw: str) -> bool:
         ("/upload\\x", False),  # backslash
         ("/upload/%2e%2e/admin", False),
         ("/upload/x%00", False),
+        ("/upload?q=%2e%2e/x", True),  # the query does not count
+        ("/upload?next=//x;y", True),
+        ("http://a.example.com/upload", False),  # absolute-form request line
     ],
 )
 def test_path_confusion_never_gets_the_raised_limit(raw, raised):
     rule = config.PathLimit(path="/upload", body_bytes=262144)
     assert raised_for(rule, raw) is raised
+
+
+def test_the_gate_passes_the_request_line_on():
+    """ProxyPass matches `//` like `/`: the inner layer needs the request line as the gate received it (set, never
+    taken from the client) to refuse a raised limit for `//path`."""
+    from pathlib import Path
+
+    vhosts = (Path(__file__).resolve().parents[2] / "engine" / "waf-vhosts.conf").read_text()
+    outer = [body for address, body in re.findall(r"<VirtualHost ([^>]+)>(.*?)</VirtualHost>", vhosts, re.S)
+             if address != "127.0.0.1:8081"]  # fmt: skip
+    assert len(outer) == 2
+    for body in outer:
+        line = 'RequestHeader set X-OpenWAF-Request-Line "expr=%{THE_REQUEST}"'
+        assert line in body and body.index(line) < body.index("ProxyPass / ")
+    assert generator.REQUEST_LINE_HEADER == "REQUEST_HEADERS:X-OpenWAF-Request-Line"
 
 
 def test_wildcard_site_limits_skip_separately_configured_hosts():

@@ -461,10 +461,14 @@ NOT_MULTIPART = ("REQBODY_PROCESSOR", "!@streq MULTIPART", "t:none")
 BODY_TAGS = "tag:'openwaf',tag:'openwaf/body-limit'"
 ARGS_TAGS = "tag:'openwaf',tag:'openwaf/too-many-fields'"
 WOULD_BLOCK = " (monitor mode: would be blocked)"
-# a raw path (the inner layer sees it as the client sent it: the gate proxies with nocanon) that a decoder or path
-# normaliser could read as another path: encoded characters, backslashes, `;` path parameters, empty segments,
-# dot segments. A raised limit never applies to such a path.
-PATH_CONFUSION_RX = r"%|\\|;|//|/\.\.?(?:/|$)"
+# a request target whose path a decoder or path normaliser could read as another path: encoded characters,
+# backslashes, `;` path parameters, empty segments, dot segments - and any absolute-form target (`http://...`). A
+# raised limit never applies to such a request. Checked on REQUEST_URI_RAW (the gate proxies with nocanon) and on the
+# request line exactly as the gate received it (REQUEST_LINE_HEADER, set by engine/waf-vhosts.conf: ProxyPass
+# matches `//` like `/`, so the inner layer sees `/big` for `//big`). Without that header no limit is raised.
+PATH_CONFUSION_RX = r"^[^?]*(?:%|\\|;|//|/\.\.?(?:[/?]|$))"
+REQUEST_LINE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Request-Line"
+REQUEST_LINE_CONFUSION_RX = r"^\S+ +[^?\s]*(?:%|\\|;|//|/\.\.?(?:[/?\s]|$))"
 # the engine's messages when a body has more fields than SecArgumentsLimit (form / multipart, JSON)
 ARGS_ERROR_RX = r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys"
 
@@ -505,7 +509,8 @@ def strict_path_conds(rule: PathLimit) -> list[Condition]:
     """A path that RAISES a limit: the decoded, normalised path must match exactly (case-sensitive; prefixes end at
     a segment boundary, regexes are anchored at both ends) AND the raw path must not contain anything a decoder or
     normaliser could turn into another path - so `/upload/../admin`, `/%75pload`, `//upload`, `/upload;x` or
-    `/UPLOAD` never get the larger limit."""
+    `/UPLOAD` never get the larger limit. The last two conditions are negated: a missing variable (no request line
+    header from the gate) matches nothing, so the limit is then not raised."""
     path = rule.path
     if rule.match == "exact":
         rx = "^" + rx_escape(path) + "$"
@@ -515,7 +520,8 @@ def strict_path_conds(rule: PathLimit) -> list[Condition]:
         rx = "^" + rx_escape(path) + ("" if path.endswith("/") else "(?:/|$)")
     return [
         ("REQUEST_FILENAME", "@rx " + esc(rx), PATH_T),
-        ("REQUEST_FILENAME", "!@rx " + esc(PATH_CONFUSION_RX), "t:none"),
+        ("REQUEST_URI_RAW", "!@rx " + esc(PATH_CONFUSION_RX), "t:none"),
+        (REQUEST_LINE_HEADER, "!@rx " + esc(REQUEST_LINE_CONFUSION_RX), "t:none"),
     ]
 
 

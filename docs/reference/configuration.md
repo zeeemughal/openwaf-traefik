@@ -34,6 +34,7 @@ Hosts are lower-cased; a port and a trailing dot are ignored (Traefik routes `ex
 | `paranoia` | `0` | 1-4, `0` = inherit. |
 | `inbound_threshold` | `0` | `0` = inherit. |
 | `aliases` | `[]` | More hosts of the same site. |
+| `limits` | `{}` | The site's own request body limits and its path limits, see [`limits`](#limits-request-body-limits). |
 
 ## `access_rules` (list, at most 199)
 
@@ -172,6 +173,61 @@ the UI overview warn when discovered apps have settings that are ignored because
 A site switched `off` in this file stays off (that rule runs before the label rules). Label `mode: off` switches the
 CRS off for that app; OpenWAF's own rules (IP lists, access rules, countries, anonymous networks, rate limits) still
 apply - like monitor mode.
+
+## `limits` (request body limits)
+
+How much of a request body the engine accepts. Bodies are inspected fully up to these limits; a larger one is
+refused (fail closed), in monitor mode only logged. Guide: [Body size and field limits](../guides/body-limits.md).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `body_bytes` | `131072` (128 KiB) | Non-file body data in bytes: a JSON, form, XML or text body, or the parts of a multipart body that are not files. 1024-1048576. Larger: `413`, log category "Body limit". |
+| `args` | `1000` | Fields: query-string arguments plus body arguments (form fields, JSON keys). 1-5000. More: `400`, log category "Too many fields". |
+
+The same two options per site (`sites.<host>.limits`, `0` = the global limit; an exact host that is not set inherits
+a matching wildcard site's limit first), plus path limits:
+
+```yaml
+limits: {body_bytes: 65536, args: 500}          # global: lower than the defaults
+sites:
+  app.example.com:
+    limits:
+      args: 200                                  # this site: fewer fields
+      paths:
+        - {path: /wp-admin/post.php, match: exact, body_bytes: 131072, args: 1000, comment: editor saves}
+        - {path: /contact, body_bytes: 8192}
+```
+
+Per path (`sites.<host>.limits.paths`, at most 199 in all sites):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `path` | – | The path. |
+| `match` | `prefix` | `prefix` (the path itself or below it: `/api` matches `/api` and `/api/x`, not `/apix`), `exact` or `regex` (anchored at both ends). |
+| `body_bytes` | `0` | `0` = the site's limit. |
+| `args` | `0` | `0` = the site's limit. At least one of the two is set. |
+| `comment` | `""` | Why (one line). |
+
+A path limit **above** the site's applies only when the request's raw path is exactly the configured path: no
+encoded characters (`%`), backslashes, `;` path parameters, empty segments (`//`) or dot segments (`/./`, `/../`),
+case-sensitive. `/UPLOAD`, `/%75pload`, `//upload` or `/x/../upload` get the site's limit. A path limit **below** the
+site's applies to every spelling of the path (decoded, normalised, case-insensitive). When several path limits
+match, a lower one wins over a raised one, the smallest lower one over the others, the largest raised one over
+smaller ones. Path limits never apply to another site (a wildcard site's never to an exact host configured on its
+own).
+
+**Engine ceilings.** The engine's own limits (`SecRequestBodyNoFilesLimit`, `SecArgumentsLimit`) are set by
+`openwaf apply` in `openwaf-config.conf` to the highest limit configured anywhere, never below 128 KiB / 1000 fields
+(the image's defaults; they override `MODSEC_REQ_BODY_NOFILES_LIMIT` / `MODSEC_ARGUMENTS_LIMIT`, see
+[environment variables](environment.md)). A request above a ceiling is refused by the engine itself before any rule
+runs (`413`, or `400` from the image's rule 200002 with "SecArgumentsLimit exceeded"). `openwaf status` and
+`openwaf limits show` print the effective limits and the ceilings. Raising limits costs engine memory and CPU -
+read [the guide](../guides/body-limits.md#cost) before you do.
+
+**Monitor mode** never blocks for size or fields: a request over a limit is logged ("would be blocked") and passed.
+A body over the engine ceiling is then not read at all (logged as "Not fully inspected"), except a multipart body
+(its non-file part is only known after parsing): one whose non-file part exceeds the ceiling still gets the engine's
+`413`. A site switched `off` is not checked.
 
 ## `logs`
 

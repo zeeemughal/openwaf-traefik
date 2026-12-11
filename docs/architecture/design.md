@@ -33,7 +33,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `engine/` | Configuration for the official CRS image: `watcher.sh` (test + graceful reload, `reload.json`), `waf-vhosts.conf`, `allow-nginx.conf`, the initial rule files. |
 | `backend/` | Python package `openwaf` + Dockerfile (below). |
 | `deploy/` | Example compose next to an existing Traefik, Traefik static/dynamic snippets, example `openwaf.yml`. |
-| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`). |
+| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`, `50-engine-auth.sh`, `60-pcre-limits.sh`, `70-body-limits.sh`). |
 | `ui/` | Optional web UI: Svelte 5 + TypeScript + Vite, ECharts; nginx image (static files + `/api/` proxy). [Web UI](../guides/web-ui.md). |
 | `tools/` | `yaegi-check/` (the plugin in Traefik's interpreter), `sync-plugin-repo.sh` (tree of the catalog repo `traefik-openwaf`). |
 
@@ -131,8 +131,10 @@ Made while building the backend (simplest secure option where the spec left a ch
   response inspection from OpenWAF aaPanel are not ported (rate limiting is, see below). Country files are merged per country
   (adjacent / overlapping ranges collapsed), like the Tor / VPN / datacenter lists.
 - **Monitor mode** raises the CRS inbound threshold only; OpenWAF's own rules (IP lists, access rules, countries,
-  anonymous networks in `block`, direct-IP) and the image's own request-body/multipart deny rules (200002–200007)
-  still enforce – they protect the parser, not the application.
+  anonymous networks in `block`, direct-IP) and the image's multipart deny rules (200003, 200004) still enforce - they
+  protect the parser, not the application. Body size and field limits only log in monitor mode (see "Request body
+  limits"): the image's 200002 (body parse error) is removed per monitor-mode request and its errors are logged,
+  200005 likewise (PCRE limits), 200007 is replaced by OpenWAF's field limit.
 - **`block_direct_ip: true` by default** (as in OpenWAF aaPanel): requests without a Host header or with an IP
   address as Host are denied, also in monitor mode (scanners); loopback and `/.well-known/` are exempt.
 - **Missing list data is an error**: country / anonymous-network rules are refused with "run `openwaf lists update`"
@@ -290,6 +292,44 @@ Made while building the backend (simplest secure option where the spec left a ch
   banned IP causes no writes. Requests the plugin skips (`skipStaticFiles`) are never counted.
   `Retry-After` comes from `setenv:OPENWAF_RETRY` + `Header always set` in `engine/waf-vhosts.conf`; the
   plugin passes it on. The plugin inspects once per chain, so a request is counted once.
+- **Request body limits** (owner decisions: inspect fully up to the limit, fail closed; per site and per path;
+  monitor mode only logs; a site `off` is not checked). Verified on the pinned engine (spike, then the e2e section
+  `70-body-limits.sh`):
+  - **One owner for the ceilings.** `SecRequestBodyNoFilesLimit` / `SecArgumentsLimit` in `openwaf-config.conf`
+    (included after the image's `modsecurity.conf`, same server context) override the image's env values; the
+    generator sets them to the highest configured limit, never below 128 KiB / 1000, capped at 1 MiB / 5000 by
+    validation. Nothing raised = the 0.1.0 values exactly. `ctl:requestBodyNoFilesLimit` / `ctl:argumentsLimit` do
+    not exist in 2.9.15 (`ctl:requestBodyLimit` does, but counts files and answers with the native 413), so per-site
+    limits are rules below the ceilings. `SecRuleRemoveById 200007` there too: it hard-codes `&ARGS @ge
+    ${MODSEC_ARGUMENTS_LIMIT}`.
+  - **The engine decides what is multipart.** `REQBODY_PROCESSOR` is set in phase 1 (ModSecurity for form /
+    multipart, the image's 200000/200001/200006 for XML / JSON, case-insensitive, with parameters). Non-file size =
+    `Content-Length` (exact in phase 1 for every body through the plugin, which sends one), minus
+    `FILES_COMBINED_SIZE` when the processor is `MULTIPART` (phase 2; over-counts the framing, ~150 B per part).
+    `REQUEST_BODY_LENGTH` is no size (it stops at the in-memory limit for JSON / multipart), `ARGS_COMBINED_SIZE`
+    neither. A type the engine does not parse (`multipart/related`, none, unknown) counts whole.
+  - **Rules** (ids 4109xxx): phase 1 global -> site -> path limits into `tx.openwaf_body_limit` /
+    `tx.openwaf_args_limit`; `Transfer-Encoding` -> 400; `Content-Length` over the limit and not multipart -> 413
+    (early, before the body is read). Phase 2 in `openwaf-before.conf` (after the image's 200002, before every CRS
+    rule): size over the limit -> 413, `&ARGS` over the limit -> 400 (query + body; `SecArgumentsLimit` counts both
+    too), no `Content-Length` with a body -> 400. Each check has a monitor twin that logs "would be blocked"; the
+    measured value is the last chain link, so `MATCHED_VAR` in `logdata` is the value.
+  - **Above the ceilings** the engine answers itself before phase 2 (also with `ctl:ruleEngine=DetectionOnly`):
+    413, or REQBODY_ERROR -> 200002 (400, "SecArgumentsLimit exceeded"); the collector categorises both (no rule
+    message / a summary id). Monitor mode: phase-1 `ctl:requestBodyAccess=Off` when `Content-Length` is over the
+    ceiling and the body is not multipart (logged "Not fully inspected"; query and headers are still inspected), and
+    `ctl:ruleRemoveById=200002` (its errors logged). Multipart is still read in monitor mode: skipping every upload
+    over 128 KiB would leave ordinary uploads uninspected; a multipart body whose non-file part exceeds the ceiling
+    therefore still gets the native 413 in monitor mode (documented).
+  - **Path scoping.** Path limits live under a site, so every path rule is chained on the Host (a wildcard site's
+    also on "not a separately configured exact host"). A raise matches strictly: the decoded, normalised
+    `REQUEST_FILENAME` (case-sensitive, prefix at a segment boundary, regex anchored at both ends) AND a raw target
+    without `%`, `\`, `;`, `//`, dot segments - checked on `REQUEST_URI_RAW` (the gate proxies with `nocanon`) and on
+    the request line the gate received (`X-OpenWAF-Request-Line`, set with `expr=%{THE_REQUEST}`; verified:
+    `ProxyPass /` matches `//big` like `/big` and forwards `/big`). Both are negated conditions, so a missing header
+    raises nothing. A lowering matches loosely (case-folded, normalised, no raw check). Raises are emitted before
+    lowerings, so a lowering wins.
+  - **Not done here:** per-upload-path "pass uninspected" (later PR), app presets, the UI.
 - **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
   `OPENWAF_LISTS_UPDATE_JITTER` (default 1 h; the first round on a new install within 5 minutes; after a restart
   the rhythm continues from the last round). Only the lists the config uses; a failed list keeps its data; an

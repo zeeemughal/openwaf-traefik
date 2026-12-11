@@ -107,6 +107,7 @@ nav:
       - Block or allow IPs: guides/ip-lists.md
       - Countries, VPN and datacenter lists: guides/countries-networks.md
       - Rate limits: guides/rate-limits.md
+      - Body size and field limits: guides/body-limits.md
       - Per-app settings (Docker labels): guides/per-app-labels.md
       - Custom rules: guides/custom-rules.md
       - Engine key: guides/engine-key.md

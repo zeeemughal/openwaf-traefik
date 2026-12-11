@@ -90,6 +90,18 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
+## Upgrading from 0.1.0 to the next release
+
+- **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself
+  ([`limits`](../reference/configuration.md#limits-request-body-limits)); with the backend,
+  `MODSEC_REQ_BODY_NOFILES_LIMIT` and `MODSEC_ARGUMENTS_LIMIT` in `deploy/.env` no longer apply. If you raised them,
+  set `limits:` in `openwaf.yml` - ideally only for the sites and paths that need it
+  ([Body size and field limits](../guides/body-limits.md)).
+- **Monitor mode no longer refuses large bodies**; it logs them. Check the logs (category "Body limit" / "Too many
+  fields") before switching a site to block.
+- `engine/waf-vhosts.conf` changed (the gate passes the request line on): the engine container must mount the new
+  file, which `deploy/docker-compose.yml` does from the checkout - re-create it with `up -d`.
+
 ## Upgrading an install from before 0.1.0
 
 0.1.0 adds [engine authentication](../guides/engine-key.md): the engine refuses every request without the engine
