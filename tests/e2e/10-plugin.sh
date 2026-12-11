@@ -76,10 +76,10 @@ check "WAF saw client IP $seen (Traefik is $traefik_ip)" \
 echo "== WAF unavailable"
 dc stop waf >/dev/null 2>&1
 expect "WAF down, failOpen=false -> 502" 502 $H "$U/"
-sed -i.bak 's/failOpen: false/failOpen: true/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
+sed -i.bak '/^    waf:$/,/^    waf-nokey:$/s/failOpen: false/failOpen: true/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak  # waf@file only
 sleep 4
 expect "WAF down, failOpen=true -> online (hot reload)" 200 $H "$U/"
-sed -i.bak 's/failOpen: true/failOpen: false/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
+sed -i.bak '/^    waf:$/,/^    waf-nokey:$/s/failOpen: true/failOpen: false/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
 dc start waf >/dev/null 2>&1
 for _ in $(seq 1 30); do
   [ "$(http_code -H "Host: $H" "$U/?id=1%27%20OR%201=1--")" = 403 ] && break

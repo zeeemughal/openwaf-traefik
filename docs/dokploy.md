@@ -34,6 +34,26 @@ For site discovery and the canary, add the Traefik API to the same file:
 echo 'OPENWAF_TRAEFIK_API=http://dokploy-traefik:8080' >> .env
 ```
 
+**Engine key.** Every app on `dokploy-network` can reach the engine, so the engine accepts only requests that carry
+the engine key, which the plugin reads from a file. Dokploy mounts Traefik's dynamic configuration directory into
+`dokploy-traefik` at the same path (`/etc/dokploy/traefik/dynamic`; check with the `docker inspect` command in step
+3). Put the key in a subdirectory of it - the backend mounts only that subdirectory, never the directory with every
+app's routes:
+
+```sh
+sudo mkdir -p /etc/dokploy/traefik/dynamic/openwaf
+sudo chown 999:999 /etc/dokploy/traefik/dynamic/openwaf   # the backend (uid 999) writes the key file
+sudo chmod 755 /etc/dokploy/traefik/dynamic/openwaf       # Traefik lists it (its file provider reads subdirectories)
+echo 'OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf' >> .env
+```
+
+Who may edit Traefik files in Dokploy matters now: a file-provider middleware with `engineKeyFile` and its own
+`wafUrl` would receive the key, and every app's routes are files in this directory - give that permission only to
+people you would trust with the key.
+
+Traefik's file provider loads only `.yml` / `.yaml` / `.toml` files, so the key file (`engine-key`) is not read as
+configuration and never shows in Traefik's API (or the Dokploy dashboard's Traefik view).
+
 ## 2. Start the engine and the backend
 
 ```sh
@@ -42,7 +62,11 @@ cp ../engine/rules/*.conf data/rules/          # the engine needs these three fi
 sudo chown -R 999:999 data                     # uid/gid of the engine's Apache user and of the backend
 docker compose --profile backend up -d --build
 docker compose ps                              # openwaf-engine, openwaf-allow, openwaf-backend: running
+docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
+ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600
 ```
+
+Until this first `openwaf apply`, the engine refuses every request (it has no key yet) - nothing uses it yet.
 
 The containers join `dokploy-network` (from `TRAEFIK_NETWORK`), so Traefik reaches the engine as
 `openwaf-engine:8080`. Nothing is published on the host.
@@ -58,9 +82,22 @@ Check where Dokploy mounts it (the host path of the directory that is not `traef
 ```sh
 docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'
 sudo cp dynamic/openwaf.yml /etc/dokploy/traefik/dynamic/openwaf.yml   # use the Source path printed above
+# engineKeyFile: the key file as Traefik sees it (the Destination printed above + /openwaf/engine-key)
+sudo sed -i 's|engineKeyFile: .*|engineKeyFile: /etc/dokploy/traefik/dynamic/openwaf/engine-key|' \
+  /etc/dokploy/traefik/dynamic/openwaf.yml
+docker exec dokploy-traefik test -r /etc/dokploy/traefik/dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
 
-`failOpen: false` (the default) answers 502 while the engine is down; `true` keeps the sites online, unprotected.
+Do not go on to step 5 before the last command prints `Traefik can read the key`: with a wrong path every site
+answers 502 (the engine refuses requests without the key).
+
+Its `engineKeyFile` is the key file as Traefik sees it: `/etc/dokploy/traefik/dynamic/openwaf/engine-key` (the same
+path as on the host - if `docker inspect` shows another destination for the dynamic directory, use that one).
+Never put the key itself into the dynamic configuration: Traefik's API shows it to every app on the network
+(`openwaf status` warns if it finds the key there).
+
+`failOpen: false` (the default) answers 502 while the engine is down or refuses the key; `true` keeps the sites
+online, unprotected.
 
 ## 4. Copy the plugin into the Traefik container
 
@@ -106,10 +143,10 @@ docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no pl
 ## 6. Verify
 
 ```sh
-docker exec openwaf-backend openwaf apply      # generate the rules from openwaf.yml and load them
 docker exec openwaf-backend openwaf sites      # your apps, discovered from Traefik, with the mode of each
 docker exec openwaf-backend openwaf test       # canary: a fake attack through Traefik must be blocked (403)
-docker exec openwaf-backend openwaf status     # engine reloaded, no WARNING about client addresses
+docker exec openwaf-backend openwaf status     # engine reloaded, engine key: set, no WARNING
+docker logs dokploy-traefik 2>&1 | grep 'engine authentication failed'   # nothing: the plugin's key is accepted
 docker exec openwaf-backend openwaf mcp-check  # optional: the MCP server for AI assistants works
 ```
 
@@ -129,8 +166,19 @@ middlewares: an app's label settings (`traefik.http.middlewares.<name>.plugin.op
 (the request is inspected once, by the entrypoint middleware; the plugin logs it and `openwaf sites` shows it as
 ignored). Tune single apps in `openwaf.yml` instead: `openwaf site set <host> --mode monitor`, exclusions, rate
 limits. Label settings work when an app's router has a settings-only instance in front of an inspecting one and its
-entrypoint has no OpenWAF middleware, and the inspecting middleware has the backend's engine key (`engineKey`, printed
-by `docker exec openwaf-backend openwaf labels key`; see [configuration](configuration.md#labels-per-app-settings-from-traefik--docker-labels)).
+entrypoint has no OpenWAF middleware; the inspecting middleware must be `openwaf@file` (or another file-provider
+middleware with `engineKeyFile`): the plugin refuses `engineKeyFile` on middlewares from Docker labels, so an app
+cannot send the key to a server of its own (see [configuration](configuration.md#engine-key)).
+
+## Rotating the engine key
+
+```sh
+docker exec openwaf-backend openwaf key --rotate
+```
+
+The engine accepts the new and the previous key, the new key file replaces the old one (Traefik's plugin re-reads it
+within 2 s, no restart), and the previous key is dropped after 5 minutes (`OPENWAF_KEY_ROTATION_GRACE`) by the
+backend. No request fails. Rotate when the key may have leaked (e.g. it was pasted into the dynamic configuration).
 
 ## False positives: exclusions (example: a database UI)
 
@@ -177,9 +225,9 @@ sites are back online, **unprotected**.
 
 ## Preferred: catalog plugin
 
-Once `github.com/zeeemughal/traefik-openwaf` (v0.1.0) is listed in the Traefik plugin catalog, use it instead of the
-local plugin (per-app label settings need a release with `engineKey`, after v0.1.0 - with v0.1.0 they are
-ignored): Traefik downloads it at start, so a re-created container keeps working (Traefik needs outbound access
+Once `github.com/zeeemughal/traefik-openwaf` v0.2.0 (the first release with `engineKeyFile`) is listed in the Traefik
+plugin catalog, use it instead of the local plugin - v0.1.0 sends no engine key, so the engine refuses all its
+requests and every site answers 511: Traefik downloads it at start, so a re-created container keeps working (Traefik needs outbound access
 to the catalog when it starts). In `traefik.yml`, replace the `localPlugins` block with:
 
 ```yaml
@@ -187,7 +235,7 @@ experimental:
   plugins:
     openwaf:
       moduleName: github.com/zeeemughal/traefik-openwaf
-      version: v0.1.0
+      version: v0.2.0
 ```
 
 The entrypoints and the dynamic configuration stay the same (the middleware is still `plugin: openwaf:`). Restart

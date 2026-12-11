@@ -562,54 +562,254 @@ func TestFailOpenMarksTheRequestAsHandled(t *testing.T) {
 	}
 }
 
-// review of #10, finding 1: the engine key travels with every engine request (only there) and is validated
-func TestEngineKey(t *testing.T) {
+// writeKey writes an engine key file (atomically, like the backend) and moves its modification time forward, so a
+// rewrite within the file system's timestamp resolution is still seen as a change.
+func writeKey(t *testing.T, path, content string, stamp time.Time) {
+	t.Helper()
+	tmp := path + ".tmp-key"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// authWAF answers 511 unless the request carries one of the accepted keys (like the generated engine rules)
+type authWAF struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	keys map[string]bool
+	seen []string
+}
+
+func newAuthWAF(keys ...string) *authWAF {
+	w := &authWAF{keys: map[string]bool{}}
+	for _, k := range keys {
+		w.keys[k] = true
+	}
+	w.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("X-Openwaf-Key")
+		w.mu.Lock()
+		w.seen = append(w.seen, key)
+		ok := w.keys[key]
+		w.mu.Unlock()
+		if !ok {
+			rw.Header().Set("X-OpenWAF-Engine-Auth", "refused")
+			rw.WriteHeader(http.StatusNetworkAuthenticationRequired)
+			return
+		}
+		if strings.Contains(r.URL.RawQuery, "attack") {
+			rw.WriteHeader(403)
+			return
+		}
+		rw.WriteHeader(200)
+	}))
+	return w
+}
+
+func (w *authWAF) accept(keys ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.keys = map[string]bool{}
+	for _, k := range keys {
+		w.keys[k] = true
+	}
+}
+
+func (w *authWAF) last() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.seen) == 0 {
+		return "<none>"
+	}
+	return w.seen[len(w.seen)-1]
+}
+
+const testKey = "k0123456789abcdefghijklmnopqrstuvwxyz_-AB"
+const testKey2 = "n0123456789abcdefghijklmnopqrstuvwxyz_-CD"
+
+// the engine key travels with every engine request (only there), read from engineKeyFile
+func TestEngineKeyFromFile(t *testing.T) {
 	f := newFakeWAF(0)
 	defer f.srv.Close()
-	key := "k0123456789abcdefghijklmnopqrstuvwxyz_-AB"
+	path := t.TempDir() + "/engine-key"
+	writeKey(t, path, testKey+"\n", time.Now())
 	cfg := CreateConfig()
 	cfg.WafURL = f.srv.URL
-	cfg.EngineKey = key
+	cfg.EngineKeyFile = path
 	var appHdr http.Header
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { appHdr = r.Header.Clone() })
 	r := httptest.NewRequest("GET", "http://site.test/", nil)
 	r.Header.Set("X-OpenWAF-Key", "forged-by-the-client-0123456789abcdef")
 	do(mw(t, cfg, next), r)
-	if got := f.hdr().Values("X-Openwaf-Key"); len(got) != 1 || got[0] != key {
+	if got := f.hdr().Values("X-Openwaf-Key"); len(got) != 1 || got[0] != testKey {
 		t.Fatalf("engine got key %v", got)
 	}
 	if appHdr.Get("X-Openwaf-Key") != "" {
 		t.Fatal("the key (or a client's forged one) reached the app")
 	}
-	for _, bad := range []string{"short", strings.Repeat("a", 129), "has space 0123456789abcdefghijklmnop", "a;b0123456789abcdefghijklmnopqrstu"} {
-		bad := bad
-		c := CreateConfig()
-		c.WafURL = "http://waf"
-		c.EngineKey = bad
-		if _, err := New(context.Background(), &app{}, c, "x"); err == nil {
-			t.Fatalf("engineKey %q must be rejected", bad)
-		} else if strings.Contains(err.Error(), bad) {
-			t.Fatal("the error message must not repeat the key")
+}
+
+// an inline key is refused (it is readable in Traefik's API); engineKeyFile only on file-provider middlewares
+func TestEngineKeyOptionsRefused(t *testing.T) {
+	c := CreateConfig()
+	c.WafURL = "http://waf"
+	c.EngineKey = testKey
+	if _, err := New(context.Background(), &app{}, c, "waf@file"); err == nil || !strings.Contains(err.Error(),
+		"engineKeyFile") {
+		t.Fatalf("inline engineKey must be refused with a hint, got %v", err)
+	} else if strings.Contains(err.Error(), testKey) {
+		t.Fatal("the error message must not repeat the key")
+	}
+	c = CreateConfig()
+	c.WafURL = "http://attacker.example"
+	c.EngineKeyFile = "/dynamic/openwaf/engine-key"
+	for _, name := range []string{"x@docker", "x@file@docker", "x@swarm", "x@kubernetescrd"} {
+		if _, err := New(context.Background(), &app{}, c, name); err == nil {
+			t.Fatalf("engineKeyFile on %s must be refused", name)
+		}
+	}
+	for _, name := range []string{"waf@file", "test"} {
+		if _, err := New(context.Background(), &app{}, c, name); err != nil {
+			t.Fatalf("engineKeyFile on %s: %v", name, err)
+		}
+	}
+	c.SettingsOnly = true // a settings instance never talks to the engine: the option is ignored there
+	if _, err := New(context.Background(), &app{}, c, "x@docker"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// a rotated key file is picked up without a restart: at most one stat per check interval, and right away after
+// the engine refused the old key
+func TestEngineKeyRotation(t *testing.T) {
+	w := newAuthWAF(testKey)
+	defer w.srv.Close()
+	path := t.TempDir() + "/engine-key"
+	stamp := time.Now().Add(-time.Hour)
+	writeKey(t, path, testKey, stamp)
+	cfg := CreateConfig()
+	cfg.WafURL = w.srv.URL
+	cfg.EngineKeyFile = path
+	h := mw(t, cfg, &app{})
+	h.(*OpenWAF).logger = log.New(io.Discard, "", 0)
+	h.(*OpenWAF).key.logger = log.New(io.Discard, "", 0)
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	// rotation: the engine accepts both keys, then the file changes
+	w.accept(testKey, testKey2)
+	writeKey(t, path, testKey2, stamp.Add(time.Second))
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || w.last() != testKey {
+		t.Fatalf("within the check interval the key read before is used: code=%d key=%s", rec.Code, w.last())
+	}
+	atomic.StoreInt64(&h.(*OpenWAF).key.next, 0) // the check interval is over
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || w.last() != testKey2 {
+		t.Fatalf("new key after the interval: code=%d key=%s", rec.Code, w.last())
+	}
+	// a broken or missing file keeps the last valid key
+	writeKey(t, path, "short", stamp.Add(2*time.Second))
+	atomic.StoreInt64(&h.(*OpenWAF).key.next, 0)
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || w.last() != testKey2 {
+		t.Fatalf("invalid file: code=%d key=%s", rec.Code, w.last())
+	}
+	_ = os.Remove(path)
+	atomic.StoreInt64(&h.(*OpenWAF).key.next, 0)
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 200 || w.last() != testKey2 {
+		t.Fatalf("missing file: code=%d key=%s", rec.Code, w.last())
+	}
+	// refused (e.g. the engine already dropped the key the plugin has): the file is looked at again soon
+	writeKey(t, path, testKey, stamp.Add(3*time.Second))
+	w.accept(testKey)
+	atomic.StoreInt64(&h.(*OpenWAF).key.next, time.Now().Add(time.Hour).UnixNano())
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 502 {
+		t.Fatalf("refused: code=%d", rec.Code)
+	}
+	if due := atomic.LoadInt64(&h.(*OpenWAF).key.next); time.Until(time.Unix(0, due)) > time.Second {
+		t.Fatal("after a refusal the key file must be checked again soon")
+	}
+}
+
+// a refused engine key is never a block: errorStatus, or the request passes with failOpen; logged as an
+// authentication failure, throttled
+func TestEngineAuthFailureIsEngineUnavailable(t *testing.T) {
+	w := newAuthWAF(testKey)
+	defer w.srv.Close()
+	dir := t.TempDir()
+	writeKey(t, dir+"/wrong", testKey2, time.Now())
+	for _, keyFile := range []string{"", dir + "/missing", dir + "/wrong"} {
+		for _, failOpen := range []bool{false, true} {
+			cfg := CreateConfig()
+			cfg.WafURL = w.srv.URL
+			cfg.EngineKeyFile = keyFile
+			cfg.ErrorStatus = 503
+			cfg.FailOpen = failOpen
+			a := &app{}
+			h := mw(t, cfg, a)
+			var out bytes.Buffer
+			h.(*OpenWAF).logger = log.New(&out, "", 0)
+			if h.(*OpenWAF).key != nil {
+				h.(*OpenWAF).key.logger = log.New(io.Discard, "", 0)
+			}
+			for i := 0; i < 3; i++ {
+				rec := do(h, httptest.NewRequest("GET", "http://site.test/?q=attack", nil))
+				want := 503
+				if failOpen {
+					want = 200
+				}
+				if rec.Code != want || a.called != failOpen {
+					t.Fatalf("key file %q failOpen=%v: code=%d app called=%v", keyFile, failOpen, rec.Code, a.called)
+				}
+			}
+			if n := strings.Count(out.String(), "engine authentication failed"); n != 1 {
+				t.Fatalf("key file %q: %d log lines (want 1, throttled): %q", keyFile, n, out.String())
+			}
 		}
 	}
 }
 
-func TestSettingsWithoutEngineKeyAreReportedOnce(t *testing.T) {
-	f := newFakeWAF(0)
-	defer f.srv.Close()
+// a 511 without the gate's header (a rule relaying another server's answer) is a block, never "engine unavailable":
+// failOpen must not let it through
+func TestA511WithoutTheGateHeaderIsABlock(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNetworkAuthenticationRequired)
+	}))
+	defer relay.Close()
 	cfg := CreateConfig()
-	cfg.WafURL = f.srv.URL
-	cfg.Mode = "monitor"
-	h := mw(t, cfg, &app{})
+	cfg.WafURL = relay.URL
+	cfg.FailOpen = true
+	a := &app{}
+	h := mw(t, cfg, a)
 	var out bytes.Buffer
 	h.(*OpenWAF).logger = log.New(&out, "", 0)
-	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
-	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
-	if strings.Count(out.String(), "no engineKey") != 1 {
+	if rec := do(h, httptest.NewRequest("GET", "http://site.test/", nil)); rec.Code != 511 || a.called {
+		t.Fatalf("code=%d app called=%v", rec.Code, a.called)
+	}
+	if strings.Contains(out.String(), "engine authentication failed") {
+		t.Fatal("not an authentication failure")
+	}
+}
+
+func TestMissingEngineKeyFileIsLoggedAtStart(t *testing.T) {
+	var out bytes.Buffer
+	cfg := CreateConfig()
+	cfg.WafURL = "http://waf"
+	cfg.EngineKeyFile = t.TempDir() + "/engine-key"
+	k := &keySource{path: cfg.EngineKeyFile, name: "x", logger: log.New(&out, "", 0)}
+	if k.get(time.Now()) != "" || !strings.Contains(out.String(), "refuses requests until the key is there") {
 		t.Fatalf("log: %q", out.String())
 	}
-	if f.hdr().Get("X-Openwaf-Key") != "" {
-		t.Fatal("no key configured: none sent")
+	k.get(time.Now().Add(time.Minute))
+	if strings.Count(out.String(), "cannot read") != 1 {
+		t.Fatalf("the same problem must be logged once: %q", out.String())
+	}
+	writeKey(t, cfg.EngineKeyFile, testKey, time.Now())
+	if k.get(time.Now().Add(2*time.Minute)) != testKey || !strings.Contains(out.String(), "key loaded") {
+		t.Fatalf("log: %q", out.String())
 	}
 }
 
@@ -736,22 +936,5 @@ func TestStaticFileFixture(t *testing.T) {
 	// double encoding: a '%' left after decoding (a backend that decodes twice)
 	if isStatic(httptest.NewRequest("GET", "http://site.test/api/x%252f..%252fadmin.css", nil), static) {
 		t.Error("a double-encoded path must not be static")
-	}
-}
-
-// only settings that relax protection need the key: a tightening-only instance logs nothing
-func TestTighteningSettingsWithoutEngineKeyAreNotReported(t *testing.T) {
-	f := newFakeWAF(0)
-	defer f.srv.Close()
-	cfg := CreateConfig()
-	cfg.WafURL = f.srv.URL
-	cfg.Mode = "block"
-	cfg.Paranoia = 3
-	h := mw(t, cfg, &app{})
-	var out bytes.Buffer
-	h.(*OpenWAF).logger = log.New(&out, "", 0)
-	do(h, httptest.NewRequest("GET", "http://site.test/", nil))
-	if out.Len() != 0 {
-		t.Fatalf("log: %q", out.String())
 	}
 }

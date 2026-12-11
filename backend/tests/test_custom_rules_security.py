@@ -40,10 +40,27 @@ def test_apache_continuation_semantics():
 @pytest.mark.parametrize(
     "text",
     [
-        'SecRule ARGS "@rx x" \\\n    "id:10001,phase:2,deny"\n',
-        'SecRule ARGS|ARGS_NAMES "@rx x" "id:10001,\\\n    phase:2,\\\n    t:none,\\\n    deny"\n',
+        'SecRule ARGS "@rx x" "id:10001,phase:2,deny"\n',
+        'SecRule ARGS|ARGS_NAMES "@rx x" "id:10001,phase:2,t:none,deny"\n',
         "# a comment\n\nSecMarker MY_END\n",
     ],
 )
 def test_normal_rules_still_allowed(text):
     assert check_custom_rules(text) == text
+
+
+# review of #22 (round 2, M2): Apache joins continuation lines without a space (`41080\` + `07` = 4108007); custom
+# rules are checked line by line exactly as written to the rules file, so continuation lines are refused outright
+@pytest.mark.parametrize(
+    "text",
+    [
+        'SecRule ARGS "@rx x" \\\n    "id:10001,phase:2,deny"\n',
+        'SecRule ARGS|ARGS_NAMES "@rx x" "id:10001,\\\n    phase:2,\\\n    t:none,\\\n    deny"\n',
+        "# a comment \\\nSecRuleRemoveById 4108007\n",
+        "SecRuleRemoveById 41080\\\n07\n",
+        "SecMarker X \\  \n",
+    ],
+)
+def test_continuation_lines_are_refused(text):
+    with pytest.raises(ValueError, match="continuation line"):
+        check_custom_rules(text)

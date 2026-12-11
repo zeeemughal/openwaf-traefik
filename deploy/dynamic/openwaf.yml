@@ -10,6 +10,7 @@ http:
           failOpen: false            # true = keep sites online (unprotected) when the WAF is down
           errorStatus: 502
           skipStaticFiles: false     # true = plain GET/HEAD for css/js/images/fonts skip the WAF
-          # per-app settings (Docker labels) that relax protection need the backend's engine key (mode block and a
-          # higher paranoia apply without it): `openwaf labels key` prints it
-          # engineKey: <key>
+          # the engine key file as Traefik sees it (the backend writes it: OPENWAF_KEY_DIR on the host). The engine
+          # refuses requests without the key: then errorStatus applies (or failOpen). Never put the key itself here -
+          # Traefik's API shows the dynamic configuration to whoever reaches it.
+          engineKeyFile: /etc/traefik/dynamic/openwaf/engine-key   # Dokploy: /etc/dokploy/traefik/dynamic/openwaf/engine-key

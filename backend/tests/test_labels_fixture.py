@@ -21,7 +21,7 @@ def test_chain_case(case):
     for i, options in enumerate(case["chain"]):
         options = dict(options)
         if not options.get("settingsOnly"):
-            options.update(wafUrl="http://engine", engineKey=KEY)
+            options.update(wafUrl="http://engine", engineKeyFile="/dynamic/openwaf/engine-key")
         middlewares[f"m{i}"] = options
     policy = Labels(stricter_only=False) if case["relax"] else Labels(stricter_only=True)
     result = labels.analyse(list(middlewares), middlewares, policy, enginekey.digest(KEY))

@@ -43,7 +43,7 @@ def test_defaults_allow_stricter_settings_only():
     assert '"@streq 3"' in raise_rule[0] and 'TX:BLOCKING_PARANOIA_LEVEL "@lt 3"' in raise_rule[1]
     assert "setvar:tx.blocking_paranoia_level=3" in raise_rule[1]  # side effects on the last link
     assert "X-OpenWAF-Exclude" not in text and "OPENWAF_LABELS_RELAX" not in text
-    assert "tx.openwaf_labels" not in text  # stricter only: no key check needed at all
+    assert 'TX:OPENWAF_AUTH "@eq 1"' not in text  # stricter only: no label rule relaxes anything
 
 
 RELAXING = {"stricter_only": False, "exclude_rules": "942100, tag:attack-sqli,920350-920359"}
@@ -60,22 +60,23 @@ def test_every_relaxing_label_rule_needs_the_engine_key():
     text = before(RELAXING)
     key_rule = rule(text, ruleids.LABEL_KEY)
     assert key_rule == (
-        f'SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq {DIGEST}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,'
-        't:hexEncode,pass,nolog,setvar:tx.openwaf_labels=1"'
+        f'SecRule REQUEST_HEADERS:X-OpenWAF-Key "@rx ^(?:{DIGEST})$" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,'
+        't:hexEncode,pass,nolog,setvar:tx.openwaf_auth=1"'
     )
     assert KEY not in text  # only its SHA-1 is in the rules
-    for rule_id in relaxing_ids():
-        assert rule(text, rule_id).startswith('SecRule TX:OPENWAF_LABELS "@eq 1"'), rule_id
+    for rule_id in relaxing_ids():  # every request needs the key anyway; the label rules check it again
+        assert rule(text, rule_id).startswith('SecRule TX:OPENWAF_AUTH "@eq 1"'), rule_id
 
 
-# review of #13, M1: settings that only tighten protection must not depend on the key (upgrade, key rotation)
+# review of #13, M1: settings that only tighten protection are not chained on the key flag (they apply under
+# stricter_only too); without a key the engine refuses every request before any label rule
 @pytest.mark.parametrize("labels", [{}, RELAXING])
 @pytest.mark.parametrize("key", [KEY, ""])
-def test_tightening_label_rules_need_no_key(labels, key):
+def test_tightening_label_rules_are_not_chained_on_the_key(labels, key):
     text = before(labels, key=key)
     tightening = [ruleids.LABEL_MODE["block"], *ruleids.LABEL_RAISE.values(), *ruleids.LABEL_DETECTION.values()]
     for rule_id in tightening:
-        assert "OPENWAF_LABELS" not in rule(text, rule_id), rule_id
+        assert "OPENWAF_AUTH" not in rule(text, rule_id), rule_id
 
 
 def test_key_check_and_masking_come_before_anything_that_allows():
@@ -89,17 +90,19 @@ def test_key_check_and_masking_come_before_anything_that_allows():
 
 @pytest.mark.parametrize("labels", [{}, {"stricter_only": False, "exclude_rules": [942100]}])
 def test_without_an_engine_key_only_tightening_settings_apply(labels):
-    """Fail safe: no key file = no relaxing label rule (and no relax announcement); the key header is still masked."""
+    """Fail closed: no key file = the gate refuses every request (test_engine_auth), no key rule, no relaxing label rule
+    and no relax announcement; the key header is still masked."""
     text = before(labels, key="")
+    assert f"id:{ruleids.LABEL_KEY}," not in text
     assert "X-OpenWAF-Exclude" not in text and "@streq monitor" not in text and "@streq off" not in text
-    assert "OPENWAF_LABELS" not in text and "OPENWAF_LABELS_RELAX" not in text
+    assert 'TX:OPENWAF_AUTH "@eq 1"' not in text and "OPENWAF_LABELS_RELAX" not in text
     assert "sanitiseRequestHeader:X-OpenWAF-Key" in text
     assert 'X-OpenWAF-Mode "@streq block"' in text and f"id:{ruleids.LABEL_RAISE[2]}," in text
 
 
 def test_labels_not_allowed_generate_nothing():
     text = before({"allowed": False, "stricter_only": False, "exclude_rules": [942100]})
-    assert "X-OpenWAF-Mode" not in text and "OPENWAF_LABELS_RELAX" not in text and "tx.openwaf_labels" not in text
+    assert "X-OpenWAF-Mode" not in text and "OPENWAF_LABELS_RELAX" not in text and 'OPENWAF_AUTH "@eq 1"' not in text
 
 
 def test_relaxing_settings_when_allowed():
@@ -158,16 +161,16 @@ def test_engine_key_file(tmp_path, caplog):
     assert (tmp_path / "data" / "engine-key").stat().st_mode & 0o777 == 0o600
     assert enginekey.create(path) != key  # a new one each time (rotation)
     (tmp_path / "data" / "engine-key").write_text("short\n")
-    assert enginekey.read(path) == "" and "per-app settings that relax protection are ignored" in caplog.text
+    assert enginekey.read(path) == "" and "the engine refuses requests with it" in caplog.text
     assert "short" not in caplog.text  # the (invalid) key is never logged
     assert enginekey.digest("") == "" and len(enginekey.digest(key)) == 40
 
 
-def test_the_engines_initial_rules_mask_the_engine_key_too():
-    """The plugin sends the key from the start; the engine's initial rules (before the backend's first apply, or
-    without a backend) mask it with the same rule the generator writes."""
+def test_the_engines_initial_rules_mask_the_key_like_the_generated_ones():
+    """The engine's initial rules (before the backend's first apply, or without a backend) mask the key header with
+    the same rule the generator writes; authentication itself is the gate in engine/waf-vhosts.conf."""
     from pathlib import Path
 
     initial = (Path(__file__).resolve().parents[2] / "engine" / "rules" / "openwaf-before.conf").read_text()
-    generated = rule(before(), ruleids.LABEL_KEY_SANITISE)
-    assert generated in initial.splitlines()
+    rules = [line for line in initial.splitlines() if line.startswith(("SecRule", "SecAction"))]
+    assert rules == [generator.engine_auth_rules([DIGEST])[0]]

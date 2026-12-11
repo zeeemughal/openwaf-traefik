@@ -111,3 +111,18 @@ def test_engine_body_limits_can_be_set_and_default_to_the_images():
     for name, image_default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_REQ_BODY_LIMIT", "13107200"),
                                 ("MODSEC_ARGUMENTS_LIMIT", "1000")):  # fmt: skip
         assert f"{name}=${{{name}:-{image_default}}}" in engine, name
+
+
+def test_the_engine_key_directory_is_mounted_on_its_own():
+    """The backend writes the key into a subdirectory of Traefik's dynamic configuration directory: mounted as a
+    directory (a single-file bind mount goes stale when the key file is replaced), required (no silent default that
+    Traefik cannot see), and the middleware reads it by path - never the key itself."""
+    backend = compose("deploy/docker-compose.yml")["services"]["openwaf-backend"]
+    mounts = [v for v in backend["volumes"] if v.endswith(":/engine-key")]
+    assert mounts == ["${OPENWAF_KEY_DIR:?set OPENWAF_KEY_DIR in .env - see docs (engine key)}:/engine-key"]
+    assert "OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}" in backend["environment"]
+    dynamic = yaml.safe_load((ROOT / "deploy" / "dynamic" / "openwaf.yml").read_text())
+    options = dynamic["http"]["middlewares"]["openwaf"]["plugin"]["openwaf"]
+    assert options["engineKeyFile"].endswith("/openwaf/engine-key") and "engineKey" not in options
+    e2e = compose("tests/e2e/docker-compose.yml")["services"]["backend"]
+    assert "./run/dynamic/openwaf:/engine-key" in e2e["volumes"]

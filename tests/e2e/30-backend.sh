@@ -84,7 +84,8 @@ check "back to the e2e config" ow apply
 check "canary: openwaf test (attack through Traefik blocked)" ow test
 
 echo "== security regressions (review findings)"
-check "A1: directive smuggled after a comment continuation is rejected" rejected_with "not allowed" \
+# (since review of #22 round 2 every line ending in a backslash is refused, comment or not)
+check "A1: directive smuggled after a comment continuation is rejected" rejected_with "continuation line" \
   custom_rules_from_stdin <<< "$(printf '# harmless comment \\   \nSecAuditLog "|/bin/touch /tmp/pwned"')"
 check "A1: no command executed in the engine" dc exec -T waf test ! -e /tmp/pwned
 backend_config security.yml

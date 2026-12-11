@@ -66,3 +66,6 @@ IpOp = Literal[IP_OPS]  # type: ignore[valid-type]
 ListName = Literal[LIST_NAMES]  # type: ignore[valid-type]
 RateAction = Literal[RATE_ACTIONS]  # type: ignore[valid-type]
 RatePreset = Literal[RATE_PRESET_NAMES]  # type: ignore[valid-type]
+# the engine's answer to a request without a valid engine key (generator.engine_auth_rules): reserved - no rule in
+# openwaf.yml may deny with it, because the plugin treats it as "engine unavailable" (errorStatus / failOpen)
+ENGINE_AUTH_STATUS = 511

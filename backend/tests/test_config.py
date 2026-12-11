@@ -76,9 +76,9 @@ def test_error_paths_name_the_field():
     assert str(e.value).startswith("sites.app.example.com.mode:")
 
 
-def test_custom_rules_continuation_lines_allowed():
-    c = config.loads('custom_rules: |\n  SecRule ARGS "@rx x" \\\n      "id:10001,phase:2,deny"\n')
-    assert "id:10001" in c.custom_rules
+def test_custom_rules_continuation_lines_refused():
+    with pytest.raises(config.ConfigError, match="continuation line"):
+        config.loads('custom_rules: |\n  SecRule ARGS "@rx x" \\\n      "id:10001,phase:2,deny"\n')
 
 
 def test_missing_file_means_defaults(tmp_path):

@@ -10,6 +10,37 @@ All notable changes to this project are documented here. The format is based on
 First release.
 
 ### Release
+- **Engine authentication (breaking for every install and the plugin):** any container on Traefik's network (on
+  Dokploy: every app) could call the engine directly with a forged `X-Real-Ip`, get any visitor rate-limited or
+  banned and store forged events under any address; and the plugin's inline `engineKey` was readable through
+  Traefik's API. Now **every** plugin -> engine request carries the engine key, and the engine's **key gate** - an
+  Apache layer on the public ports with ModSecurity off, in front of an inner listener on 127.0.0.1 that runs every
+  rule - refuses everything else with **511** + `X-OpenWAF-Engine-Auth: refused` before ModSecurity sees it: no rate
+  counter, ban or log entry, and no ModSecurity directive (custom rules included) can remove or imitate the check (`engine/waf-vhosts.conf` changed -
+  mount the new file; the digests are in the generated `openwaf-gate.conf`). The plugin treats only that answer as
+  "engine unavailable"; a 511 from inside the engine is a block. The plugin reads the key from a file (**`engineKeyFile`**, re-read when it changes, no Traefik
+  restart) in a subdirectory of Traefik's dynamic configuration directory; the backend writes it there
+  (**`OPENWAF_KEY_DIR`** in `deploy/.env`, mounted at `/engine-key`, required by `deploy/docker-compose.yml`) on its
+  first `openwaf apply`. **The inline `engineKey` option was removed** (the plugin refuses it); `engineKeyFile` is
+  accepted only on file-provider (`@file`) middlewares, so an app's labels cannot send the key to their own server.
+  A missing or wrong key is "engine unavailable" (`errorStatus` / `failOpen`, logged as an authentication failure),
+  never a block of every visitor. New: `openwaf key [--rotate]` (rotation without a failed request: the previous key
+  stays accepted for `OPENWAF_KEY_ROTATION_GRACE`, default 300 s; `openwaf labels key [--new]` is an alias; the key is
+  never printed), `deploy/engine-key.sh` (engine without the backend), `openwaf status` warns when the key is visible
+  in Traefik's API, when a middleware has an inline `engineKey` or no `engineKeyFile`, and about an overdue rotation.
+  Status 511 is reserved (no deny status, no `status:511` / `setenv:OPENWAF_*` in custom rules). Until the
+  backend's first apply (or `deploy/engine-key.sh`) writes `openwaf-gate.conf`, the gate refuses every request. Needs this
+  repository's plugin or the catalog plugin **v0.2.0** (v0.1.0 sends no key). e2e: forged requests from another
+  container (no 429, no event), the key not in `/api/rawdata` / `/api/http/middlewares`, wrong / missing key, key
+  rotation under load with 0 failed requests. **Every apply proves engine authentication** against the running
+  engine (`OPENWAF_ENGINE_URL`): a request without the key must get 511, one with it must not - otherwise the apply is
+  rolled back and `openwaf status` reports `engine authentication not enforced` (a safety net behind the gate). Custom rules: continuation lines are
+  refused (the lines checked are the lines loaded), ids are parsed like Apache does (quoted ids, lists, ranges,
+  `ctl:ruleRemove*`), a `status` must be 3 plain digits and not 511, tag / msg selectors must be literal text not
+  found in the generated rules (protecting OpenWAF's other rules; authentication no longer depends on it) - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
+  engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
+  Docs: [configuration](docs/configuration.md#engine-key),
+  [Dokploy](docs/dokploy.md).
 - Images on GHCR, built for linux/amd64 and linux/arm64 by the `v*` tag: `ghcr.io/zeeemughal/openwaf-backend:0.1.0`
   and `ghcr.io/zeeemughal/openwaf-ui:0.1.0`. `deploy/docker-compose.yml` uses them; `deploy/docker-compose.build.yml`
   builds both from the source tree instead. The engine and `openwaf-allow` stay the official images, pinned by
@@ -49,7 +80,8 @@ First release.
   settings are ignored for a missing or wrong key): the engine applied `X-OpenWAF-*` headers
   from anybody who reached it - with the catalog plugin v0.1.0 (it does not strip them) or another proxy in front,
   a client could send `X-OpenWAF-Mode: off`. The generated label rules now act only on requests with the backend's
-  engine key (`openwaf labels key`, plugin option `engineKey`); without a key file no label rule is generated. The
+  engine key (`openwaf labels key`, then plugin option `engineKey` - replaced by `engineKeyFile`, see engine
+  authentication above); without a key file no label rule is generated. The
   engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
   plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
   `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key

@@ -16,12 +16,22 @@ from collections.abc import Iterator, Sized
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .choices import (
     ACCESS_ACTIONS,
     CATEGORY_MODES,
     COUNTRY_MODES,
+    ENGINE_AUTH_STATUS,
     GEO_DATABASES,
     GLOBAL_MODES,
     MATCH_TYPES,
@@ -67,14 +77,48 @@ CUSTOM_DIRECTIVES = {
 }
 CUSTOM_FORBIDDEN_RE = re.compile(
     r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b"
+    # 511 is the engine's "no valid engine key" answer: the plugin handles it like an unreachable engine (errorStatus,
+    # or the request passes with failOpen), so a rule denying with it would let attacks through with failOpen
+    r"|\bstatus\s*:\s*\+?0*511|\bsetenv\s*:\s*!?\s*OPENWAF_"
     # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys; written by
     # one, they would change OpenWAF's counters (checked with quotes removed: initcol:'resource=x' is the same)
     r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid|rsc)\s*:"
     r"|\b(?:setvar|expirevar|deprecatevar)\s*:\s*!?\s*(?:resource|session|user)\.",
     re.I,
 )
-# directives that would remove or change OpenWAF's own rules (configured in openwaf.yml, ids 4100000-4199999)
-CUSTOM_BY_ID_RE = re.compile(r"^\s*SecRule(?:Remove|UpdateAction|UpdateTarget)ById\s+(.*)$", re.I | re.M)
+# OpenWAF's own rules (configured in openwaf.yml): custom rules may not remove or change them by id
+OPENWAF_IDS = (4100000, 4199999)
+# directives / ctl actions that take rule ids: every id or range in their id argument(s) is checked
+BY_ID_DIRECTIVES = {"secruleremovebyid": "all", "secruleupdateactionbyid": "first", "secruleupdatetargetbyid": "first"}
+BY_ID_CTL = ("ruleremovebyid", "ruleremovetargetbyid")
+# ... and those that take a tag / msg regex: checked against the tags and msgs of the generated rules
+# (generator.custom_rule_conflicts) - the patterns cannot be judged without them
+BY_PATTERN_DIRECTIVES = {
+    "secruleremovebytag": "tag",
+    "secruleremovebymsg": "msg",
+    "secruleupdatetargetbytag": "tag",
+    "secruleupdatetargetbymsg": "msg",
+}
+BY_PATTERN_CTL = {
+    "ruleremovebytag": "tag",
+    "ruleremovebymsg": "msg",
+    "ruleremovetargetbytag": "tag",
+    "ruleremovetargetbymsg": "msg",
+}
+ID_TOKEN_RE = re.compile(r"\A([0-9]+)(?:-([0-9]+)|:[0-9]+)?\Z")
+
+
+def _not_reserved_status(value: int) -> int:
+    if value == ENGINE_AUTH_STATUS:
+        raise ValueError(
+            f"{ENGINE_AUTH_STATUS} is reserved for the engine's authentication answer (the plugin treats it as "
+            "'engine unavailable' - with failOpen it would let the request through)"
+        )
+    return value
+
+
+# the status of a rule that denies: 400-599 without the engine authentication status
+DenyStatus = Annotated[int, Field(ge=400, le=599), AfterValidator(_not_reserved_status)]
 
 
 def _yaml_bool_to_word(value: Any) -> Any:
@@ -189,16 +233,18 @@ def check_custom_rules(body: str) -> str:
     """
     if len(body) > CUSTOM_MAX:
         raise ValueError("custom rules are too large (max 256 KB)")
+    for no, line in enumerate(body.split("\n"), 1):
+        # Apache joins a line ending in a backslash with the next one, without a space (`41080\` + `07` = 4108007):
+        # refused, so every physical line is one directive and the text checked here is the text the engine loads
+        # (written to the rules file unchanged) - no second parser to keep in step with Apache (review of #22, M2)
+        if line.rstrip().endswith("\\"):
+            raise ValueError(
+                f"custom rules line {no}: ends with a backslash (a continuation line) - put each directive on one "
+                "line: OpenWAF checks exactly the lines the engine loads"
+            )
     forbidden = CUSTOM_FORBIDDEN_RE.search(body.replace("'", "").replace('"', ""))
     if forbidden:
         raise ValueError(f"custom rules: {forbidden.group(0).strip()!r} is not allowed")
-    for found in CUSTOM_BY_ID_RE.finditer(body.replace("\\\n", " ")):
-        for low, high in re.findall(r"\b([0-9]+)(?:-([0-9]+))?\b", found.group(1).split('"')[0]):
-            if int(low) <= 4199999 and int(high or low) >= 4100000:
-                raise ValueError(
-                    f"custom rules: {found.group(0).split()[0]} {low}{'-' + high if high else ''} would change "
-                    "OpenWAF's own rules (4100000-4199999) - configure them in openwaf.yml"
-                )
     if PIPE_RE.search(body):
         raise ValueError('custom rules: piped targets ("|command") are not allowed')
     for no, line in enumerate(body.split("\n"), 1):
@@ -223,6 +269,8 @@ def check_custom_rules(body: str) -> str:
                 f"custom rules line {no}: directive {word!r} is not allowed "
                 f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
             )
+        _check_by_id(no, text)
+        _check_actions(no, text)
         for found in re.finditer(r"\bid\s*:\s*'?([0-9]+)", text):
             rule_id = int(found.group(1))
             for low, high in RESERVED_ID_RANGES:
@@ -233,6 +281,157 @@ def check_custom_rules(body: str) -> str:
                         "use 1-99999 or 1000000-3999999"
                     )
     return body
+
+
+def conf_args(line: str) -> list[str]:
+    """Split a directive line into its arguments the way Apache does (ap_getword_conf): separated by whitespace; an
+    argument that starts with a double or single quote runs to the matching unescaped quote, and a backslash escapes
+    that quote (or a backslash) inside it."""
+    out: list[str] = []
+    i, n = 0, len(line)
+    while True:
+        while i < n and line[i].isspace():
+            i += 1
+        if i >= n:
+            return out
+        quote = line[i] if line[i] in "\"'" else ""
+        word: list[str] = []
+        if quote:
+            i += 1
+            while i < n and line[i] != quote:
+                if line[i] == "\\" and i + 1 < n and line[i + 1] in (quote, "\\"):
+                    i += 1
+                word.append(line[i])
+                i += 1
+            i += 1  # the closing quote
+        else:
+            while i < n and not line[i].isspace():
+                word.append(line[i])
+                i += 1
+        out.append("".join(word))
+
+
+ACTION_ARG = {"secrule": 3, "secaction": 1, "secruleupdateactionbyid": 2}  # argument index of the action list
+
+
+def rule_actions(args: list[str]) -> list[tuple[str, str]]:
+    """(name lower-cased, value) of the actions of a SecRule (third argument), SecAction (first) or
+    SecRuleUpdateActionById (second). Split like ModSecurity's action parser: on commas outside single quotes; inside
+    them a backslash escapes the next character; a value in single quotes is unquoted."""
+    index = ACTION_ARG.get(args[0].lower(), 0) if args else 0
+    text = args[index] if index and len(args) > index else ""
+    out, part, quoted, escaped = [], "", False, False
+    for char in text + ",":
+        if escaped:
+            escaped = False
+            part += char
+            continue
+        if quoted and char == "\\":
+            escaped = True
+            part += char
+            continue
+        if char == "'":
+            quoted = not quoted
+        if char == "," and not quoted:
+            name, _, value = part.strip().partition(":")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == "'":
+                value = value[1:-1]
+            out.append((name.strip().lower(), value))
+            part = ""
+            continue
+        part += char
+    return out
+
+
+def _id_ranges(no: int, what: str, arg: str) -> list[tuple[int, int]]:
+    out = []
+    for token in re.split(r"[\s,]+", arg.strip()):
+        if not token:
+            continue
+        found = ID_TOKEN_RE.match(token)
+        if not found:
+            raise ValueError(f"custom rules line {no}: {what}: {token!r} is not a rule id or id range")
+        low = int(found.group(1))
+        out.append((low, int(found.group(2) or low)))
+    if not out:
+        raise ValueError(f"custom rules line {no}: {what} without a rule id")
+    return out
+
+
+def _check_ranges(no: int, what: str, ranges: list[tuple[int, int]]) -> None:
+    for low, high in ranges:
+        if low <= OPENWAF_IDS[1] and max(low, high) >= OPENWAF_IDS[0]:
+            raise ValueError(
+                f"custom rules line {no}: {what} {low}{f'-{high}' if high != low else ''} would change OpenWAF's own "
+                f"rules ({OPENWAF_IDS[0]}-{OPENWAF_IDS[1]}) - configure them in openwaf.yml"
+            )
+
+
+STATUS_RE = re.compile(r"\A[1-5][0-9]{2}\Z")
+LITERAL_RE = re.compile(r"\A[^\[\]\\(){}|.*+?^$]+\Z")  # no regex metacharacter: PCRE and Python agree on it
+
+
+def _check_actions(no: int, line: str) -> None:
+    """status: plain digits 100-599, never the engine authentication's 511 - ModSecurity reads the leading digits
+    (`511abc` is 511), so anything but digits is refused (review of #22, M2). Tag / msg selectors (directives and
+    ctl:) must be literal text, matched exactly against the generated rules (generator.custom_rule_conflicts):
+    Python's re and the engine's PCRE disagree on some syntax (`[[:alpha:]]`), so no regex is accepted (L6)."""
+    args = conf_args(line)
+    for name, value in rule_actions(args):
+        if name == "status" and (not STATUS_RE.match(value) or int(value) == ENGINE_AUTH_STATUS):
+            raise ValueError(
+                f"custom rules line {no}: status:{value} - a status must be 3 plain digits (100-599), and "
+                f"{ENGINE_AUTH_STATUS} is reserved for engine authentication"
+            )
+    for pno, what, _kind, pattern in custom_rule_patterns(line):
+        if not LITERAL_RE.match(pattern):
+            raise ValueError(
+                f"custom rules line {no + pno - 1}: {what} {pattern!r} - only literal text (no regex characters "
+                "[ ] \\ ( ) { } | . * + ? ^ $) is accepted here: it is matched exactly against OpenWAF's own rules, "
+                "which a regex could also hit"
+            )
+
+
+def _check_by_id(no: int, line: str) -> None:
+    """Directives and ctl actions that address rules by id may not touch OpenWAF's id block - every id / range of
+    every id argument, quoted or bare, after the continuation lines were joined (review of #22, M1)."""
+    args = conf_args(line)
+    if not args:
+        return
+    mode = BY_ID_DIRECTIVES.get(args[0].lower())
+    if mode:
+        for arg in args[1:] if mode == "all" else args[1:2]:
+            _check_ranges(no, args[0], _id_ranges(no, args[0], arg))
+    for name, value in rule_actions(args):
+        if name != "ctl":
+            continue
+        option, _, target = value.partition("=")
+        if option.strip().lower() in BY_ID_CTL:
+            ids = target.split(";", 1)[0]
+            _check_ranges(no, "ctl:" + option.strip(), _id_ranges(no, "ctl:" + option.strip(), ids))
+
+
+def custom_rule_patterns(body: str) -> list[tuple[int, str, str, str]]:
+    """(line, what, "tag" | "msg", regex) of every directive / ctl action in custom rules that addresses rules by tag
+    or msg - generator.custom_rule_conflicts checks them against OpenWAF's generated rules."""
+    out = []
+    for no, line in logical_lines(body):
+        args = conf_args(line.strip())
+        if not args or args[0].startswith("#"):
+            continue
+        kind = BY_PATTERN_DIRECTIVES.get(args[0].lower())
+        if kind:
+            out.append((no, args[0], kind, args[1] if len(args) > 1 else ""))
+        for name, value in rule_actions(args):
+            option, _, target = value.partition("=")
+            kind = BY_PATTERN_CTL.get(option.strip().lower()) if name == "ctl" else None
+            if kind:
+                pattern = target.split(";", 1)[0].strip()
+                if len(pattern) >= 2 and pattern[0] == pattern[-1] == "'":
+                    pattern = pattern[1:-1]
+                out.append((no, "ctl:" + option.strip(), kind, pattern))
+    return out
 
 
 def _limit(name: str, items: Sized, limit: int) -> None:
@@ -278,7 +477,7 @@ class AccessRule(Strict):
     match: Match = "prefix"
     action: Literal[ACCESS_ACTIONS] = "block"  # type: ignore[valid-type]
     ips: IPList = Field(default_factory=list)
-    status: int = Field(403, ge=400, le=599)
+    status: DenyStatus = 403
 
     @field_validator("name")
     @classmethod
@@ -405,7 +604,7 @@ class Anon(Strict):
     allow_relay: bool = True
     paths: list[str] = Field(default_factory=list, description="only these path prefixes (empty = all)")
     exempt_sites: list[str] = Field(default_factory=list)
-    status: int = Field(403, ge=400, le=599)
+    status: DenyStatus = 403
 
     @field_validator("paths")
     @classmethod
@@ -437,7 +636,7 @@ class RateLimit(Strict):
     # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
     # and a banned IP causes no writes - a longer ban would silently end after an hour
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
-    status: int = Field(429, ge=400, le=599)
+    status: DenyStatus = 429
     # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
     # validated (the least-full one) and kept from then on - set by OpenWAF, not by hand
     collection: Literal["", "resource", "session", "user"] = ""
@@ -522,7 +721,7 @@ class Config(Strict):
     mode: Mode = "block"
     paranoia: int = Field(1, ge=1, le=4)
     inbound_threshold: int = Field(5, ge=1, le=10000)
-    deny_status: int = Field(403, ge=400, le=599)
+    deny_status: DenyStatus = 403
     block_direct_ip: bool = True
     ip_allow: IPList = Field(default_factory=list)
     ip_block: IPList = Field(default_factory=list)

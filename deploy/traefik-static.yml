@@ -17,7 +17,7 @@ experimental:
   # plugins:
   #   openwaf:
   #     moduleName: github.com/zeeemughal/traefik-openwaf
-  #     version: v0.1.0
+  #     version: v0.2.0                 # the first catalog release with engineKeyFile (v0.1.0 sends no engine key)
 entryPoints:
   web:                  # HTTP: protect it too - apps can be HTTP-only, and HTTP->HTTPS redirect routers live here
     http:

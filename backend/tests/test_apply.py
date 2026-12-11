@@ -13,6 +13,7 @@ GOOD = {
     "openwaf-config.conf": "# c\n",
     "openwaf-before.conf": 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny"\n',
     "openwaf-after.conf": "# a\n",
+    "openwaf-gate.conf": "# g\n",
     "openwaf-lists/ip_block.txt": "203.0.113.9\n",
 }
 

@@ -2,6 +2,10 @@
 # Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy):
 #   ./detect-network.sh [NETWORK]   writes TRAEFIK_NETWORK and REMOTEIP_INT_PROXY (its subnets) to .env
 # Dokploy: see docs/dokploy.md.
+# Engine key: every plugin -> engine request carries it, the engine refuses everything else. Set OPENWAF_KEY_DIR in .env
+# to a subdirectory of Traefik's dynamic configuration directory on the host, e.g.
+# /etc/dokploy/traefik/dynamic/openwaf (Dokploy); the backend writes engine-key there (only that subdirectory is
+# mounted, never the whole dynamic directory), and the middleware's engineKeyFile is the same file as Traefik sees it.
 services:
   openwaf-engine:
     image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011  # ModSecurity 2.9.15 + CRS 4.31.0
@@ -79,7 +83,11 @@ services:
       - OPENWAF_COLLECT_INTERVAL=${OPENWAF_COLLECT_INTERVAL:-}
       - OPENWAF_RELOAD_TIMEOUT=${OPENWAF_RELOAD_TIMEOUT:-}
       - OPENWAF_LOG_LEVEL=${OPENWAF_LOG_LEVEL:-}
-      - OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-}
+      # the engine key file, inside the container (the directory below); Traefik reads the same file (engineKeyFile)
+      - OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}
+      # every apply proves the engine refuses requests without the key (and rolls back if not): the engine's address
+      - OPENWAF_ENGINE_URL=${OPENWAF_ENGINE_URL:-}        # default http://openwaf-engine:8080
+      - OPENWAF_KEY_ROTATION_GRACE=${OPENWAF_KEY_ROTATION_GRACE:-}   # seconds the previous key stays accepted (300)
       # paths inside the container: they must match the volumes below (leave them empty unless you change those)
       - OPENWAF_DATA=${OPENWAF_DATA:-}
       - OPENWAF_CONFIG=${OPENWAF_CONFIG:-}
@@ -89,6 +97,9 @@ services:
       - OPENWAF_AUDIT_LOG=${OPENWAF_AUDIT_LOG:-}
     volumes:
       - ./data/backend:/data
+      # a DIRECTORY mount (a single-file bind mount would go stale when the key file is replaced) of only the key's
+      # subdirectory of Traefik's dynamic configuration directory: chown 999:999, chmod 755 (Traefik lists it)
+      - ${OPENWAF_KEY_DIR:?set OPENWAF_KEY_DIR in .env - see docs (engine key)}:/engine-key
       - ./data/rules:/rules
       - ./data/status:/status:ro
       - ./data/logs:/var/log/modsec

@@ -148,33 +148,12 @@ What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`,
 only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
 `openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
 
-**Engine key (required for per-app settings).** The engine applies per-app settings only on requests that carry the
-engine key, sent by the inspecting middleware (plugin option `engineKey`, header `X-OpenWAF-Key`). Without it, an
-older plugin or any other proxy in front of the engine that forwards a client's own `X-OpenWAF-Mode: off` would let
-the client switch the WAF off (with `stricter_only: false`). Set it up once:
-
-```
-docker exec openwaf-backend openwaf labels key        # creates the key (first time) and prints it
-```
-
-and put it on the inspecting middleware in Traefik's dynamic configuration (`deploy/dynamic/openwaf.yml`):
-`engineKey: <key>`. The key file is `$OPENWAF_DATA/engine-key` (0600, `OPENWAF_ENGINE_KEY_FILE` to use another one,
-e.g. a Docker secret). The key is needed for settings that **relax** protection (`mode: monitor|off`, exclusions,
-setting a lower paranoia level, `failOpen` / `skipStaticFiles` from settings instances): without the right key
-they are ignored (fail safe). Settings that only **tighten** protection (`mode: block`, a higher paranoia level)
-apply without a key - whoever sends them only tightens their own request - so an app's `mode: block` keeps working
-during an upgrade or a key rotation. `openwaf status` and the UI overview warn when discovered apps have settings
-that are ignored for a missing or wrong key. The generated rules contain only the key's SHA-1; the engine
-masks the header in its audit log, the collector never stores it, and no REST / MCP answer or audit entry contains
-it (only `openwaf labels key` on the CLI prints it). Rule files written by hand (without the backend) should keep the
-`sanitiseRequestHeader:X-OpenWAF-Key` line of `engine/rules/openwaf-before.conf` when the plugin sends a key. `openwaf labels key --new` replaces it: the new key is stored only after
-the rules with it were applied (if the engine rejects them, the old key and rules stay); update `engineKey` in
-Traefik right after - until then relaxing per-app settings are ignored. A key file that is not a valid key is never
-overwritten by `openwaf labels key` (fix it, or replace it with `--new`). The key is in Traefik's
-dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
-this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`
-(after v0.1.0); older plugins send no key, so their label settings are ignored. `openwaf sites` reports an
-inspecting middleware without `engineKey` or with a different one.
+Per-app settings reach the engine only from the plugin: every engine request must carry the [engine
+key](#engine-key). Settings that **relax** protection (`mode: monitor|off`, exclusions, setting a lower paranoia
+level, `failOpen` / `skipStaticFiles` from settings instances) apply only with `stricter_only: false`; settings that
+only **tighten** it (`mode: block`, a higher paranoia level) apply whenever labels are `allowed`. `openwaf status` and
+the UI overview warn when discovered apps have settings that are ignored because their inspecting middleware has no
+`engineKeyFile`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -204,15 +183,16 @@ or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<v
 | `wafUrl` | – | The engine, e.g. `http://openwaf-engine:8080`. Required unless `settingsOnly`. |
 | `timeoutMillis` | `2000` | Engine answer timeout. |
 | `maxBodyBytes` | `10485760` | Larger request bodies get 413 without asking the engine. |
-| `failOpen` | `false` | Engine unreachable: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
-| `errorStatus` | `502` | Status when the engine is unreachable and `failOpen` is off. |
+| `failOpen` | `false` | Engine unreachable, or it refused the engine key: `true` lets requests through (unprotected), `false` answers `errorStatus`. |
+| `errorStatus` | `502` | Status when the engine is unreachable or refused the engine key, and `failOpen` is off. |
 | `skipStaticFiles` | `false` | Plain GET/HEAD requests for static files (no query string, no body) skip the engine - headers and cookies of such requests are not inspected either. **Only for apps that serve these extensions as files.** An app with a front controller (WordPress, Laravel, a single-page app's catch-all route) or format suffixes (`/users/1.js` in Rails / Spring) runs its code for `/anything.css`, unprotected. Never skipped: a script extension in an earlier segment (`.php`, `.aspx`, `.asmx`, `.ashx`, `.do`, `.action`, `.cfm`, ...; also with trailing dots), `;`, a backslash, an encoded `/` or `\`, a `%` left after decoding. |
 | `staticExtensions` | css, js, images, fonts, media | Extensions for `skipStaticFiles`. |
 | `mode` | – | Per-app: `block`, `monitor` or `off` (within `labels:`). |
 | `paranoia` | – | Per-app CRS paranoia level 1-4 (within `labels:`). |
 | `excludeRules` | – | Per-app rule exclusions, comma separated: `942100,tag:attack-sqli` (only refs in `labels.exclude_rules`). |
 | `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
-| `engineKey` | – | Inspecting instances: the backend's engine key (`openwaf labels key`, 32-128 characters), sent to the engine as `X-OpenWAF-Key`. Per-app settings (this instance's and a settings instance's) apply only with it. Not needed on `settingsOnly` instances. |
+| `engineKeyFile` | – | Inspecting instances: path of the engine key file **inside the Traefik container**, e.g. `/etc/dokploy/traefik/dynamic/openwaf/engine-key` (see [Engine key](#engine-key)). Its content is sent to the engine as `X-OpenWAF-Key` with every request; without a valid key the engine refuses every request (`errorStatus` / `failOpen`). Re-read when the file changes (checked every 2 s). Only accepted on file-provider middlewares (`@file`). Not needed on `settingsOnly` instances. |
+| `engineKey` | – | **Removed**: an inline key is readable in Traefik's API. The plugin refuses a middleware with this option (Traefik then reports the middleware as broken); use `engineKeyFile`. |
 
 **Per-app settings.** `mode`, `paranoia` and `excludeRules` travel to the engine as `X-OpenWAF-Mode`,
 `X-OpenWAF-Paranoia` and `X-OpenWAF-Exclude`; the plugin removes every `X-OpenWAF-*` header a client sends. A request
@@ -235,7 +215,7 @@ request (in the request context, invisible to clients and apps); later instances
 
 `failOpen` and `skipStaticFiles` are decided by the plugin itself: an inspecting instance always uses its own; from a
 settings instance they relax protection and are used only when `labels` allows it (`allowed`, `stricter_only:
-false`) and the engine key matches - the engine tells the plugin with `X-OpenWAF-Labels-Relax`. The plugin learns
+false`) - the engine tells the plugin with `X-OpenWAF-Labels-Relax`. The plugin learns
 that from the engine's answers, so after a Traefik restart a settings instance's `failOpen` applies only once the
 engine has answered (while it has been unreachable since the start, requests get `errorStatus` - the safe side). An
 instance that fails open marks the request as handled: a later instance in the chain does not ask the engine again.
@@ -271,7 +251,13 @@ instance that fails open marks the request as handled: a later instance in the c
 | `OPENWAF_MCP_PORT` | `8081` | MCP over HTTP port. |
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
-| `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` | The engine key for per-app settings (created by `openwaf labels key`; see [`labels`](#labels-per-app-settings-from-traefik--docker-labels)). |
+| `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` (`deploy/docker-compose.yml`: `/engine-key/engine-key`) | The engine key file, created by the first `openwaf apply` / `openwaf key` (0600). Traefik reads the same file (`engineKeyFile`): it must be in a directory Traefik mounts too - see [Engine key](#engine-key). |
+| `OPENWAF_ENGINE_URL` | `http://openwaf-engine:8080` | The engine as the backend reaches it. After every apply the backend sends a request without the engine key (it must get 511) and one with it (it must not); otherwise the apply is rolled back. `openwaf status` repeats the check (`engine auth: enforced`). |
+| `OPENWAF_KEY_ROTATION_GRACE` | `300` | Seconds the previous key stays accepted after `openwaf key --rotate` (at least 10; the plugin re-reads the file every 2 s). The first apply after that drops it; `openwaf serve` applies on its own. |
+
+`deploy/docker-compose.yml` also needs `OPENWAF_KEY_DIR` in `deploy/.env` (no default: `docker compose` refuses to
+start without it): the host directory mounted at `/engine-key` - a subdirectory of Traefik's dynamic configuration
+directory, see [Engine key](#engine-key).
 
 ### Engine (`openwaf-engine` container)
 
@@ -281,3 +267,101 @@ must match your setup:
 | Variable | Default in `deploy/docker-compose.yml` | Meaning |
 |---|---|---|
 | `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Network range(s) of Traefik, space separated. The engine takes the visitor's address from `X-Real-Ip` only for requests from these addresses. `deploy/detect-network.sh` writes the right value to `deploy/.env` (e.g. `10.0.1.0/24` on Dokploy). |
+
+## Engine key
+
+Every container on Traefik's network can reach the engine (on Dokploy: every app). The engine trusts the visitor
+address in `X-Real-Ip` (rate limits, bans, IP lists, countries, logs) and per-app settings in `X-OpenWAF-*` headers -
+without authentication, any app could ban any visitor (rate limit with a penalty) or forge log entries under any
+address. So:
+
+- **Every plugin -> engine request carries the engine key** (`X-OpenWAF-Key`), and the engine's **key gate** refuses
+  every request without a valid key with status **511** and `X-OpenWAF-Engine-Auth: refused`. The gate is not a
+  ModSecurity rule: it is the outer layer of `engine/waf-vhosts.conf` - the engine's public ports (8080 and the TLS
+  port 8443) with ModSecurity switched off, where Apache compares `sha1()` of the header with the accepted digests
+  (`openwaf-gate.conf`) and proxies only authenticated requests to the inner listener on `127.0.0.1:8081`, which holds
+  every ModSecurity rule and trusts `X-Real-Ip` only from `127.0.0.1`. So a request without the key **never reaches
+  ModSecurity**: no rate counter, ban, list or log rule sees it, no audit log entry is written (verified in e2e with
+  an inner rule that logs every request it sees), and **no ModSecurity directive can remove, change or imitate the
+  check** - not even hand-written ones (`SecRuleRemoveById 1-2147483647`, rules that relay a 511 from another
+  server; e2e section 50). Custom rules (REST, MCP, CLI) are limited to such directives. The rules directory itself
+  is Apache configuration, though (the gate file and ModSecurity's includes): whoever can write it directly - the
+  backend container, the host's admins - can change the gate, and is trusted with it. The gate holds only the key's SHA-1 digests (a 256-bit random key makes SHA-1 preimages irrelevant);
+  the inner rules mask the header in the audit log.
+- **The plugin reads the key from a file** (`engineKeyFile`), never from Traefik's configuration, so Traefik's API
+  (`/api/rawdata`, `/api/http/middlewares`, the dashboard) never shows it. The file is stat'ed at most every 2 s (no
+  file access per request) and re-read when it changes; a missing or broken file keeps the last valid key.
+- **Where the file lives:** a subdirectory of the directory Traefik's file provider reads (Traefik already mounts it;
+  on Dokploy `/etc/dokploy/traefik/dynamic`), e.g. `<dynamic>/openwaf/engine-key`. Traefik's file provider loads only
+  `.yml`, `.yaml` and `.toml` files (also in subdirectories), so `engine-key` is skipped (verified in the e2e suite:
+  no error, not in the API). The backend mounts **only that subdirectory** (`OPENWAF_KEY_DIR` -> `/engine-key`), as a
+  directory - never the whole dynamic directory (on Dokploy it holds every app's routes), and never as a single-file
+  bind mount (it would keep the old file when the key is replaced). Create it owned by the backend's uid 999 and
+  listable by Traefik: `sudo mkdir -p <dynamic>/openwaf && sudo chown 999:999 <dynamic>/openwaf && sudo chmod 755
+  <dynamic>/openwaf` (Traefik reads subdirectories when it loads the directory: one it cannot list may fail the whole file provider). The key file itself
+  is 0600, owned by 999: Traefik running as root (the default image, Dokploy) reads it. `deploy/engine-key.sh` run
+  with `sudo` sets exactly that (owner `KEY_OWNER`, default `999:999`); a key file the backend cannot read stops
+  `openwaf apply` with a permission message (the e2e suite runs the script as root and checks `999 600`).
+- **A missing or wrong key is "engine unavailable"**: the plugin answers `errorStatus` (or lets the request through
+  uninspected with `failOpen`) and logs `engine authentication failed` (at most every 10 s per middleware) - never a
+  403 for every visitor. After a refusal it looks at the key file again within 250 ms. It takes only the gate's
+  answer as a refusal - 511 **and** `X-OpenWAF-Engine-Auth: refused`; the gate removes that header from everything it
+  proxies, so a 511 produced inside the engine (a rule relaying another server's answer) is an ordinary block, also
+  with `failOpen` (e2e).
+- **The key is created** by the backend's first `openwaf apply` (or `openwaf key`), which writes the key file and
+  `openwaf-gate.conf`. Until then the gate accepts no key: every request is refused. Without the backend,
+  `deploy/engine-key.sh <key dir> <rules dir>` creates the key and writes `openwaf-gate.conf`.
+- **Rotation**: `openwaf key --rotate` applies a gate (and rules) that accept the new and the previous key, then
+  replaces the key file (the plugin picks it up within 2 s), and the first apply after `OPENWAF_KEY_ROTATION_GRACE`
+  (300 s) drops the previous key (`openwaf serve` does that on its own). `openwaf status` shows a rotation in progress
+  and warns when the previous key is still accepted after the grace period. Verified in the e2e suite under load: no
+  failed request. If the engine rejects the new files, nothing changes; a key file that is not a valid key stops
+  `openwaf apply` (it is never overwritten without `--rotate`).
+- **Every apply checks it (a safety net, not the primary control).** Once the engine has loaded new files, the
+  backend asks it (`OPENWAF_ENGINE_URL`): requests without the key - for a random host name, every configured site
+  (up to three) and the canary host, each with a random path and a random `X-Real-Ip`, like a forged request - must
+  get the gate's refusal (511 and the header), one with the backend's key must not. The check takes at most 15 s.
+  Anything else rolls the apply back (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the
+  reason (`UNKNOWN` when the engine cannot be reached). It catches what the gate itself cannot know: an old
+  `engine/waf-vhosts.conf` without the gate, a missing or hand-edited `openwaf-gate.conf` (e2e: a gate file that
+  accepts anything is reported, and `openwaf apply` writes the right one again), a digest that does not match the key
+  file. The status check runs at most every 30 s.
+- **Custom rules no longer guard authentication.** They are still checked (each line is one directive -
+  continuation lines are refused; ids in OpenWAF's block 4100000-4199999, `status:511` and tag / msg selectors that
+  match OpenWAF's rules are refused), but that protects OpenWAF's other generated rules, not the gate. Those checks
+  are a list of known cases (three review rounds each found one more); a closed grammar for custom rules is planned.
+- **Every mode.** The gate is outside ModSecurity, so OpenWAF's monitor mode (global or per site), a site `off` and
+  even `MODSEC_RULE_ENGINE=DetectionOnly` do not change it: requests without the key are refused in every mode (e2e:
+  global monitor, site monitor, site off).
+- **One key** authenticates the plugin and gates per-app settings.
+- `openwaf status` (with `OPENWAF_TRAEFIK_API`) warns when the key is visible in Traefik's API, when a middleware
+  still has an inline `engineKey`, and when an inspecting middleware has no `engineKeyFile`.
+
+**Limits of this protection** (documented, not solved here):
+- The engine's own **access log** (container stdout) shows refused requests with the sending container's address
+  as seen by the gate (`mod_remoteip` applies `X-Real-Ip` from Traefik's network range there); the audit log, the
+  events database, rate counters and bans never see them.
+- The image's health check (`/healthz`) gets the gate's 511 too; it only checks that the request completed, so the
+  container stays healthy (no exemption needed).
+- Cost of the second layer (measured, see the pull request): about +1 ms at the median for a small GET; 1 MiB
+  uploads unchanged within noise; one more worker slot per request in flight.
+- **Worker sizing:** every keyed request holds two worker slots of the engine's single Apache (event MPM) pool - one
+  in the gate, one in the inner listener - and both wait up to `PROXY_TIMEOUT`. The pinned image runs Apache's
+  compiled-in event MPM limits (`MaxRequestWorkers` 400: 16 processes x 25 threads; its `WORKER_CONNECTIONS` variable
+  only appears in `conf/extra/httpd-mpm.conf`, which this image does not include), so the engine serves about 200
+  requests in flight at once. With more, requests queue in the gate and the plugin answers `errorStatus` (or fails
+  open) after `timeoutMillis`. To raise it, mount a config with larger `ServerLimit` / `ThreadsPerChild` /
+  `MaxRequestWorkers` (2 x the peak requests in flight) into the engine container.
+- Whoever can read the key file (root on the host, the Traefik and backend containers) or the Traefik container's
+  memory can authenticate. Any code that can write the key subdirectory (the backend) can also drop a `.yml` file
+  there that Traefik loads - the backend is trusted with Traefik's routes in this layout. Where you can add a mount
+  to Traefik, a directory outside the dynamic configuration directory avoids that.
+- `engineKeyFile` is refused on middlewares from Docker labels (and every provider except `@file`): an app could
+  otherwise point `wafUrl` at its own server and receive the key. The check trusts whoever writes Traefik's dynamic
+  configuration files: **on Dokploy every app's routes are files in that directory** (`/etc/dokploy/traefik/dynamic`),
+  and a Dokploy user who may edit an app's Traefik file could add a file-provider middleware with `engineKeyFile` and
+  their own `wafUrl`. Give that permission only to people you would trust with the key. Another container that joins Traefik's network
+  with the engine's name as a network alias (Docker DNS) could still receive engine requests - keep untrusted apps
+  off the network the engine is on where you can.
+- The plugin must send the key: this repository's plugin, or the catalog plugin v0.2.0 or later. Older plugins send
+  no key, so the engine refuses all their requests (and they pass the 511 on to visitors).
