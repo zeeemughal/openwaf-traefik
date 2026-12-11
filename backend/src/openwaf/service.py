@@ -179,9 +179,12 @@ def _missing_collections(text: str) -> bool:
 def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
     """SHA-256 of openwaf.yml as stored (None = no file, the same as an empty one: all defaults) - for apply also of
     the rule files generated from it (they depend on the lists too). The engine key rule is left out: the apply
-    itself may create the key or end a rotation (Service._prepare_key) - nothing the preview showed."""
+    itself may create the key or end a rotation (Service._prepare_key) - nothing the preview showed. The same holds for
+    the key gate's digests (openwaf-gate.conf)."""
     digest = hashlib.sha256((text or "").encode())
     for name in sorted(files or {}):
+        if name == generator.GATE:
+            continue
         content = "\n".join(line for line in (files or {})[name].split("\n") if f'"id:{ruleids.LABEL_KEY},' not in line)
         digest.update(b"\0" + name.encode() + b"\0" + content.encode())
     return digest.hexdigest()

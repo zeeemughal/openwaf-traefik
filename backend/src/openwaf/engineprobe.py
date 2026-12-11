@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that the running engine enforces engine authentication: requests without the engine key must get 511, a
-request with the key must not.
+"""Check that the running engine enforces engine authentication: requests without the engine key must get the key
+gate's refusal (511 with X-OpenWAF-Engine-Auth: refused), a request with the key must not.
 
-A safety net, not the primary control (that is the refusal rule itself, first in openwaf-before.conf, and the
-custom-rule checks in config.py): run after every apply (a failure rolls the rules back) and by `openwaf status`. It
-catches causes nobody listed - a custom rule nobody foresaw, SecRuleEngine DetectionOnly, hand-edited files, a digest
-that does not match the key file. It is not predictable: every check uses a random host name (under .invalid) and a
+A safety net, not the primary control (that is the key gate in engine/waf-vhosts.conf, outside ModSecurity, where no
+rule can reach it): run after every apply (a failure rolls the rules back) and by `openwaf status`. It catches what
+the gate cannot: a missing or stale openwaf-gate.conf, an old engine/waf-vhosts.conf without the gate, a digest that
+does not match the key file. It is not predictable: every check uses a random host name (under .invalid) and a
 random path, a random X-Real-Ip, and also the Host of configured sites - like a forged request - so a rule cannot
 answer 511 to "the check" alone.
 """
@@ -25,6 +25,7 @@ TIMEOUT = 3.0  # per request
 BUDGET = 15.0  # the whole check, retries included (it runs under the apply lock)
 PAUSE = 0.5
 ENFORCED, NOT_ENFORCED, UNKNOWN = "enforced", "not enforced", "unknown"
+GATE_HEADER = "X-OpenWAF-Engine-Auth"  # "refused": only the key gate sets it (the plugin requires it too)
 Result = tuple[str, str]  # (ENFORCED | NOT_ENFORCED | UNKNOWN, why - never the key)
 
 
@@ -40,7 +41,7 @@ def random_path() -> str:
     return f"/{secrets.token_hex(6)}/{secrets.token_hex(4)}"
 
 
-def _status(url: str, host: str, path: str, key: str, timeout: float) -> int:
+def _status(url: str, host: str, path: str, key: str, timeout: float) -> tuple[int, str]:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(f"invalid engine URL {url!r} (OPENWAF_ENGINE_URL)")
@@ -54,7 +55,7 @@ def _status(url: str, host: str, path: str, key: str, timeout: float) -> int:
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
         response.read(65536)
-        return response.status
+        return response.status, response.getheader(GATE_HEADER, "") or ""
     finally:
         conn.close()
 
@@ -63,15 +64,18 @@ def check_once(url: str, key: str, hosts: list[str], timeout: float = TIMEOUT) -
     """One round: a keyless request for a random host and for each of `hosts` (random paths), one keyed request."""
     try:
         for host in [random_host(), *hosts]:
-            got = _status(url, host, random_path(), "", timeout)
-            if got != ENGINE_AUTH_STATUS:
+            got, gate = _status(url, host, random_path(), "", timeout)
+            if (got, gate) != (ENGINE_AUTH_STATUS, "refused"):
                 return NOT_ENFORCED, (
-                    f"a request without the engine key (Host {host}) got {got} from the engine, not "
-                    f"{ENGINE_AUTH_STATUS}: it does not refuse unauthenticated requests (a custom rule that changes "
-                    "the refusal, MODSEC_RULE_ENGINE other than On, hand-edited rule files?)"
+                    f"a request without the engine key (Host {host}) got {got} ({GATE_HEADER}: {gate or '-'}), not "
+                    f"the key gate's refusal ({ENGINE_AUTH_STATUS}, refused): the engine does not refuse "
+                    "unauthenticated requests (engine/waf-vhosts.conf without the gate, openwaf-gate.conf edited?)"
                 )
-        if key and _status(url, random_host(), random_path(), key, timeout) == ENGINE_AUTH_STATUS:
-            return NOT_ENFORCED, "the engine refuses the backend's own engine key: the rules do not hold its digest"
+        if key and _status(url, random_host(), random_path(), key, timeout) == (ENGINE_AUTH_STATUS, "refused"):
+            return (
+                NOT_ENFORCED,
+                "the engine refuses the backend's own engine key: openwaf-gate.conf does not hold its digest",
+            )
     except (OSError, http.client.HTTPException, ValueError) as error:
         return UNKNOWN, f"cannot reach the engine at {url}: {error} (OPENWAF_ENGINE_URL)"
     return ENFORCED, ""

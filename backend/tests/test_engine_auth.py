@@ -4,6 +4,7 @@ before anything is counted, banned or logged under the X-Real-Ip it carries. Key
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -44,25 +45,33 @@ custom_rules: 'SecRule ARGS "@contains x" "id:10001,phase:1,deny,status:403"'
 """
 
 
-def test_the_refusal_is_the_first_decision_and_has_no_side_effects():
-    rules = rules_of(before(KITCHEN))
-    assert [
-        f"id:{rid}," in rule
-        for rid, rule in zip((ruleids.LABEL_KEY_SANITISE, ruleids.LABEL_KEY, ruleids.ENGINE_AUTH), rules, strict=False)
-    ] == [True] * 3
-    refusal = rules[2]
-    for action in (f"deny,status:{ENGINE_AUTH_STATUS}", "nolog", "noauditlog", "ctl:auditEngine=Off", "phase:1"):
-        assert action in refusal
-    assert refusal.startswith('SecRule &TX:OPENWAF_AUTH "@eq 0"')  # a missing header cannot skip it
-    # before the refusal: only the masking and the transaction flag - no collection, no counter, no allow
-    for rule in rules[:2]:
-        assert "initcol" not in rule and "allow" not in rule and "expirevar" not in rule
-        assert "setvar" not in rule or "setvar:tx.openwaf_auth=1" in rule
-    # every rule that counts, bans, allows or opens a collection comes after it
+def gate(key=KEY, previous=""):
+    ctx = generator.Context(engine_key_sha1=enginekey.digest(key), engine_key_previous_sha1=enginekey.digest(previous))
+    return generator.generate(config.loads(""), ctx)[generator.GATE]
+
+
+GATE_LINE_RE = re.compile(r'\ADefine OPENWAF_KEY_RX "\^\(\?:([0-9a-f]{40}(?:\|[0-9a-f]{40})?)\)\$"\Z')
+
+
+def test_the_gate_file_holds_only_digests():
+    """openwaf-gate.conf is included by engine/waf-vhosts.conf (the outer layer, outside ModSecurity): one Define
+    with the accepted SHA-1 digests - never the key, nothing else (it is Apache configuration)."""
+    lines = [line for line in gate().splitlines() if not line.startswith("#")]
+    assert len(lines) == 1 and GATE_LINE_RE.match(lines[0]), lines
+    assert KEY not in gate() and enginekey.digest(KEY) in gate()
+    assert generator.GATE in generator.CONF_FILES and not generator.GATE.endswith(
+        ("-config.conf", "-before.conf", "-after.conf"))  # fmt: skip  # never loaded as ModSecurity rules
+
+
+def test_authentication_is_no_modsecurity_rule():
+    """The refusal is the gate, not a rule a custom rule could remove (review of #22 round 3): the inner rules only
+    mask the header and flag requests with an accepted key (the flag the relaxing label rules are chained on)."""
     text = before(KITCHEN)
-    first = text.index(f"id:{ruleids.ENGINE_AUTH},")
-    for marker in ("initcol:resource", "expirevar:", "allow,nolog", "@ipMatchFromFile", "id:10001,"):
-        assert text.index(marker) > first, marker
+    rules = rules_of(text)
+    assert f"id:{ruleids.LABEL_KEY_SANITISE}," in rules[0] and f"id:{ruleids.LABEL_KEY}," in rules[1]
+    assert "status:511" not in text and "4108007" not in text
+    for rule in rules[:2]:
+        assert "deny" not in rule and "initcol" not in rule and "allow" not in rule
 
 
 def test_openwaf_config_conf_runs_before_but_only_sets_tx_variables():
@@ -73,16 +82,41 @@ def test_openwaf_config_conf_runs_before_but_only_sets_tx_variables():
 
 
 def test_current_and_previous_key_during_a_rotation():
+    assert f"^(?:{enginekey.digest(KEY)}|{enginekey.digest(OLD)})$" in gate(KEY, OLD)
     rule = rules_of(before(key=KEY, previous=OLD))[1]
     assert f"@rx ^(?:{enginekey.digest(KEY)}|{enginekey.digest(OLD)})$" in rule
     assert KEY not in rule and OLD not in rule
-    assert f"^(?:{enginekey.digest(KEY)})$" in rules_of(before(key=KEY, previous=KEY))[1]  # once
+    assert f"^(?:{enginekey.digest(KEY)})$" in gate(KEY, KEY)  # once
 
 
 def test_no_key_refuses_everything():
-    rules = rules_of(before(key=""))
-    assert f"id:{ruleids.LABEL_KEY}," not in "\n".join(rules)
-    assert f"id:{ruleids.ENGINE_AUTH}," in rules[1]
+    assert f'"{generator.GATE_NO_KEY}"' in gate(key="")  # matches no SHA-1 (also the default in waf-vhosts.conf)
+    assert f"id:{ruleids.LABEL_KEY}," not in before(key="")
+    vhosts = (ROOT / "engine" / "waf-vhosts.conf").read_text()
+    assert f'Define OPENWAF_KEY_RX "{generator.GATE_NO_KEY}"' in vhosts
+    assert vhosts.index("Define OPENWAF_KEY_RX") < vhosts.index(
+        f"IncludeOptional /etc/modsecurity.d/owasp-crs/plugins/{generator.GATE}"
+    )
+
+
+def test_both_public_ports_are_gated_with_modsecurity_off():
+    """engine/waf-vhosts.conf: ${PORT} and ${SSL_PORT} only check the key (ModSecurity off) and proxy to the inner
+    listener on 127.0.0.1, which trusts X-Real-Ip from 127.0.0.1 only; the refusal header is never passed on."""
+    text = (ROOT / "engine" / "waf-vhosts.conf").read_text()
+    blocks = re.findall(r"<VirtualHost ([^>]+)>(.*?)</VirtualHost>", text, re.S)
+    outer = {address: body for address, body in blocks if address != "127.0.0.1:8081"}
+    assert set(outer) == {"*:${PORT}", "*:${SSL_PORT}"}
+    for body in outer.values():
+        for needed in ("SecRuleEngine Off", "SecRequestBodyAccess Off", "SecAuditEngine Off",
+                       "RewriteCond expr \"! sha1(req('X-OpenWAF-Key')) =~ /${OPENWAF_KEY_RX}/\"",
+                       "RewriteRule ^ - [R=511,L,E=OPENWAF_ENGINE_AUTH:refused]",
+                       "Header unset X-OpenWAF-Engine-Auth", "Header always unset X-OpenWAF-Engine-Auth",
+                       "ProxyPass / http://127.0.0.1:8081/"):  # fmt: skip
+            assert needed in body, needed
+        assert body.index("Header always unset") < body.index("Header always set X-OpenWAF-Engine-Auth refused")
+    inner = dict(blocks)["127.0.0.1:8081"]
+    assert "RemoteIPInternalProxy 127.0.0.1\n" in inner and "SecRuleEngine" not in inner
+    assert "Listen 127.0.0.1:8081" in text and "\nProxyPass " not in text.split("<VirtualHost", 1)[0]
 
 
 @pytest.mark.parametrize(
@@ -277,21 +311,25 @@ def test_status_warns_about_inline_keys_and_missing_key_files(basic_config, monk
 
 # ---------------------------------------------------------------- engine-only bootstrap (deploy/engine-key.sh)
 @pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
-def test_engine_key_script_writes_the_generated_rule(tmp_path):
+def test_engine_key_script_writes_the_generated_gate(tmp_path):
     rules = tmp_path / "rules"
     rules.mkdir()
-    shutil.copy(ROOT / "engine" / "rules" / "openwaf-before.conf", rules)
     script = str(ROOT / "deploy" / "engine-key.sh")
     out = subprocess.run(["sh", script, str(tmp_path / "openwaf"), str(rules)], capture_output=True, text=True,
                          check=True).stdout  # fmt: skip
     key = enginekey.read(str(tmp_path / "openwaf" / "engine-key"))
     assert enginekey.KEY_RE.match(key) and key not in out
     assert oct((tmp_path / "openwaf" / "engine-key").stat().st_mode & 0o777) == "0o600"
-    written = rules_of((rules / "openwaf-before.conf").read_text())
-    assert written == generator.engine_auth_rules([enginekey.digest(key)])  # the same rules as the backend's
+
+    def define(text):
+        return [line for line in text.splitlines() if line.startswith("Define")]
+
+    written = (rules / generator.GATE).read_text()
+    assert define(written) == define(generator.gate_conf([enginekey.digest(key)]))  # the same as the backend's
+    assert oct((rules / generator.GATE).stat().st_mode & 0o777) == "0o644"
     subprocess.run(["sh", script, str(tmp_path / "openwaf"), str(rules)], capture_output=True, check=True)
     assert enginekey.read(str(tmp_path / "openwaf" / "engine-key")) == key  # kept
-    assert rules_of((rules / "openwaf-before.conf").read_text()) == written
+    assert (rules / generator.GATE).read_text() == written
 
 
 # ---------------------------------------------------------------- custom rules cannot touch OpenWAF's rules (#18)
@@ -479,7 +517,7 @@ def test_engineprobe_against_a_real_http_server():
 
     from openwaf import engineprobe
 
-    mode = {"enforced": True, "only_host": ""}
+    mode = {"enforced": True, "only_host": "", "gate_header": True}
     seen: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -488,6 +526,8 @@ def test_engineprobe_against_a_real_http_server():
             keyed = self.headers.get("X-OpenWAF-Key") == KEY
             refuse = mode["enforced"] and (not mode["only_host"] or self.headers.get("Host") == mode["only_host"])
             self.send_response(200 if keyed or not refuse else 511)
+            if refuse and not keyed and mode["gate_header"]:
+                self.send_header("X-OpenWAF-Engine-Auth", "refused")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -505,9 +545,12 @@ def test_engineprobe_against_a_real_http_server():
         assert state == engineprobe.NOT_ENFORCED and "refuses the backend's own engine key" in why
         mode["only_host"] = "openwaf-auth-check.invalid"  # a rule that answers only a fixed check host
         assert _real_check_once(url, KEY, ["app.example.com"])[0] == engineprobe.NOT_ENFORCED
+        mode["only_host"], mode["gate_header"] = "", False  # a 511 that is not the gate's (relayed from elsewhere)
+        assert _real_check_once(url, KEY, [])[0] == engineprobe.NOT_ENFORCED
+        mode["gate_header"] = True
         mode["only_host"], mode["enforced"] = "", False
         state, why = _real_check_once(url, KEY, [])
-        assert state == engineprobe.NOT_ENFORCED and "got 200 from the engine, not 511" in why
+        assert state == engineprobe.NOT_ENFORCED and "got 200 (X-OpenWAF-Engine-Auth: -)" in why
     finally:
         server.shutdown()
         server.server_close()

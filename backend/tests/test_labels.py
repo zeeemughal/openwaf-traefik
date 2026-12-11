@@ -83,18 +83,17 @@ def test_key_check_and_masking_come_before_anything_that_allows():
     text = before(RELAXING, ip_allow=["192.0.2.1"], url_allow=[{"path": "/health"}])
     sanitise = text.index(f"id:{ruleids.LABEL_KEY_SANITISE},")
     key = text.index(f"id:{ruleids.LABEL_KEY},")
-    refuse = text.index(f"id:{ruleids.ENGINE_AUTH},")
     relax = text.index(f"id:{ruleids.LABEL_RELAX},")
-    assert sanitise < key < refuse < relax < text.index(f"id:{ruleids.IP_ALLOW},")
+    assert sanitise < key < relax < text.index(f"id:{ruleids.IP_ALLOW},")
     assert "sanitiseRequestHeader:X-OpenWAF-Key" in rule(text, ruleids.LABEL_KEY_SANITISE)
 
 
 @pytest.mark.parametrize("labels", [{}, {"stricter_only": False, "exclude_rules": [942100]}])
 def test_without_an_engine_key_only_tightening_settings_apply(labels):
-    """Fail closed: no key file = every request is refused (no key rule, only the refusal), no relaxing label rule and
-    no relax announcement; the key header is still masked."""
+    """Fail closed: no key file = the gate refuses every request (test_engine_auth), no key rule, no relaxing label rule
+    and no relax announcement; the key header is still masked."""
     text = before(labels, key="")
-    assert f"id:{ruleids.LABEL_KEY}," not in text and f"id:{ruleids.ENGINE_AUTH}," in text
+    assert f"id:{ruleids.LABEL_KEY}," not in text
     assert "X-OpenWAF-Exclude" not in text and "@streq monitor" not in text and "@streq off" not in text
     assert 'TX:OPENWAF_AUTH "@eq 1"' not in text and "OPENWAF_LABELS_RELAX" not in text
     assert "sanitiseRequestHeader:X-OpenWAF-Key" in text
@@ -167,14 +166,11 @@ def test_engine_key_file(tmp_path, caplog):
     assert enginekey.digest("") == "" and len(enginekey.digest(key)) == 40
 
 
-def test_the_engines_initial_rules_authenticate_like_the_generated_ones():
-    """The engine's initial rules (before the backend's first apply, or without a backend) mask the key and refuse
-    every request without it with the same rules the generator writes - first in the file; until the key rule holds
-    a digest (deploy/engine-key.sh), every request is refused."""
+def test_the_engines_initial_rules_mask_the_key_like_the_generated_ones():
+    """The engine's initial rules (before the backend's first apply, or without a backend) mask the key header with
+    the same rule the generator writes; authentication itself is the gate in engine/waf-vhosts.conf."""
     from pathlib import Path
 
     initial = (Path(__file__).resolve().parents[2] / "engine" / "rules" / "openwaf-before.conf").read_text()
     rules = [line for line in initial.splitlines() if line.startswith(("SecRule", "SecAction"))]
-    generated = generator.engine_auth_rules([DIGEST])
-    assert rules[0] == generated[0] and rules[2] == generated[2]
-    assert rules[1] == generated[1].replace(DIGEST, "no-engine-key-yet")  # never a valid digest
+    assert rules == [generator.engine_auth_rules([DIGEST])[0]]
