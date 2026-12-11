@@ -67,18 +67,18 @@ to_engine() { # KEY-HEADER... - status of an SQLi with X-OpenWAF-Mode: off sent 
     "http://waf:8080/?$m=1%27%20UNION%20SELECT%20password%20FROM%20users--" 2>&1 |
     grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
 }
-check "no key: X-OpenWAF-Mode: off ignored, SQLi blocked" test "$(to_engine)" = 403
-check "wrong key: ignored, SQLi blocked" test "$(to_engine --header "X-OpenWAF-Key: wrong-key-0123456789abcdefghijklmno")" = 403
+# every request needs the key now (50-engine-auth.sh): without it the engine refuses it (511), mode=off or not
+check "no key: refused (511), X-OpenWAF-Mode: off never applies" test "$(to_engine)" = 511
+check "wrong key: refused (511)" test "$(to_engine --header "X-OpenWAF-Key: wrong-key-0123456789abcdefghijklmno")" = 511
 check "the right key (positive control): mode=off applies" test "$(to_engine --header "X-OpenWAF-Key: $ENGINE_KEY")" = 200
-# review of #13, M1: tightening needs no key (it only affects the sender's own request) - after an upgrade or a key
-# rotation an app's mode=block must not silently fall back to monitor
+# review of #13, M1: an app's mode=block is a tightening setting - it applies under the default stricter_only too
 tighten() { # MODE - status of an SQLi on the monitor-mode site, straight to the engine, with X-OpenWAF-Mode: MODE
-  dc exec -T traefik wget -q -S -O /dev/null --header "Host: $MON" ${1:+--header "X-OpenWAF-Mode: $1"} \
-    "http://waf:8080/?t=$RANDOM&q=1%27%20UNION%20SELECT%20password%20FROM%20users--" 2>&1 |
-    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+  dc exec -T traefik wget -q -S -O /dev/null --header "Host: $MON" --header "X-OpenWAF-Key: $ENGINE_KEY" \
+    ${1:+--header "X-OpenWAF-Mode: $1"} "http://waf:8080/?t=$RANDOM&q=1%27%20UNION%20SELECT%20password%20FROM%20users--" \
+    2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
 }
 check "control: the monitor-mode site lets an SQLi through" test "$(tighten)" = 200
-check "label mode=block without any key: blocked" test "$(tighten block)" = 403
+check "label mode=block: blocked" test "$(tighten block)" = 403
 expect "keyed request through the plugin, blocked (key in the audit log entry?)" 403 $L -A "keycheck" "$U/$SQLI_QS"
 key_nowhere() {
   ow collect >/dev/null

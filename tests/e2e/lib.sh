@@ -9,7 +9,8 @@ U=http://127.0.0.1:8000           # protected entrypoint (Traefik -> OpenWAF plu
 BARE=http://127.0.0.1:8001        # entrypoint without WAF (comparison only)
 SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 TOKEN=e2e-test-token-not-a-secret  # REST API token of the e2e backend (test only)
-ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # the backend's engine key = engineKey of waf@file (test only)
+ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
+WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
 : "${pass:=0}" "${fail:=0}"
 
 result() { # NAME RC [DETAIL] - count and print one check
@@ -57,8 +58,12 @@ client_ip() { # the IP the engine sees for requests from this host
 stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an attack through Traefik
   rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
   cp ../../engine/rules/*.conf run/rules/ && cp dynamic/*.yml run/dynamic/
-  sed -i.bak "s/@ENGINE_KEY@/$ENGINE_KEY/" run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
-  printf '%s\n' "$ENGINE_KEY" > run/engine-key   # mounted into the backend (OPENWAF_ENGINE_KEY_FILE)
+  # the engine key in a subdirectory of Traefik's dynamic configuration dir (the plugin's engineKeyFile; the backend
+  # mounts only that subdirectory), and its digest in the engine's initial rules - the documented engine-only setup
+  mkdir -p run/dynamic/openwaf run/dynamic/wrongkey
+  printf '%s\n' "$ENGINE_KEY" > run/dynamic/openwaf/engine-key
+  printf '%s\n' "$WRONG_KEY" > run/dynamic/wrongkey/engine-key
+  ../../deploy/engine-key.sh run/dynamic/openwaf run/rules >/dev/null || { echo "engine-key.sh failed"; exit 1; }
   chmod -R a+rwX run
   local out
   out=$(dc up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; dc logs --tail 50; exit 1; }

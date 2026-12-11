@@ -89,12 +89,30 @@ services:
       - traefik.http.routers.labels-pl.rule=Host(`pl.localhost`)
       - traefik.http.routers.labels-pl.entrypoints=bare
       - traefik.http.routers.labels-pl.middlewares=waf-pl,waf@file
+      # engine authentication failures (50-engine-auth.sh): bare has no entrypoint WAF
+      - traefik.http.routers.auth-nokey.rule=Host(`nokey.localhost`)
+      - traefik.http.routers.auth-nokey.entrypoints=bare
+      - traefik.http.routers.auth-nokey.middlewares=waf-nokey@file
+      - traefik.http.routers.auth-wrongkey.rule=Host(`wrongkey.localhost`)
+      - traefik.http.routers.auth-wrongkey.entrypoints=bare
+      - traefik.http.routers.auth-wrongkey.middlewares=waf-wrongkey@file
+      - traefik.http.routers.auth-wrongopen.rule=Host(`wrongopen.localhost`)
+      - traefik.http.routers.auth-wrongopen.entrypoints=bare
+      - traefik.http.routers.auth-wrongopen.middlewares=waf-wrongkey-open@file
+      # an app's own inspecting instance pointing at its own server with the key file: refused by the plugin
+      - traefik.http.middlewares.waf-steal.plugin.openwaf.wafUrl=http://neighbour:80
+      - traefik.http.middlewares.waf-steal.plugin.openwaf.engineKeyFile=/dynamic/openwaf/engine-key
+      - traefik.http.routers.auth-steal.rule=Host(`steal.localhost`)
+      - traefik.http.routers.auth-steal.entrypoints=bare
+      - traefik.http.routers.auth-steal.middlewares=waf-steal
       # skipStaticFiles from a settings instance relaxes protection: only with the engine's consent
       - traefik.http.middlewares.waf-static.plugin.openwaf.settingsOnly=true
       - traefik.http.middlewares.waf-static.plugin.openwaf.skipStaticFiles=true
       - traefik.http.routers.labels-static.rule=Host(`static.localhost`)
       - traefik.http.routers.labels-static.entrypoints=bare
       - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
+  neighbour:   # another app on Traefik's network: calls the engine directly (50-engine-auth.sh)
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
   echo:    # WebSocket echo and server-sent events through the plugin (jmalloc/echo-server: /.ws, /.sse)
     image: jmalloc/echo-server:v0.3.7@sha256:c87f80de8dbb976a59b228fc9ecf257e0574c6f760c2f1c5f05f64c7ac7fbc1e
     labels:
@@ -114,10 +132,11 @@ services:
       - OPENWAF_TEST_URL=http://traefik
       - OPENWAF_TEST_HOST=app.localhost
       - OPENWAF_COLLECT_INTERVAL=3
-      - OPENWAF_ENGINE_KEY_FILE=/engine-key   # the same key as engineKey in run/dynamic/waf.yml (lib.sh)
+      - OPENWAF_ENGINE_KEY_FILE=/engine-key/engine-key   # = engineKeyFile of waf@file, as Traefik sees it (lib.sh)
+      - OPENWAF_KEY_ROTATION_GRACE=10
     volumes:
       - backend-data:/data
-      - ./run/engine-key:/engine-key:ro
+      - ./run/dynamic/openwaf:/engine-key   # only the key's subdirectory of Traefik's dynamic configuration dir
       - ./run/rules:/rules
       - ./run/status:/status:ro
       - ./run/logs:/var/log/modsec

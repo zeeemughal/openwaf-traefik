@@ -1,0 +1,155 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Engine authentication: every plugin -> engine request carries the engine key (from engineKeyFile); the engine
+# refuses everything else (511) before any rate counter, ban or log entry under the X-Real-Ip it carries. Another
+# container on Traefik's network (an app) cannot ban visitors or forge log entries; the key never shows in Traefik's
+# API; a missing / wrong key is "engine unavailable" (errorStatus / failOpen), never a block of every visitor; a
+# key rotation under load loses no request.
+# shellcheck source-path=SCRIPTDIR
+. ./lib.sh
+A=app.localhost
+FORGED=198.51.100.77    # documentation addresses (RFC 5737), "forged" by the neighbour container
+FORGED_EARLY=198.51.100.88
+SQLI="1%27%20UNION%20SELECT%20password%20FROM%20users--"
+
+from_neighbour() { # PATH [WGET_ARGS...] - status of a request straight to the engine from another app container
+  local path=$1
+  shift
+  dc exec -T neighbour wget -q -S -T 5 -O /dev/null --header "Host: $A" "$@" "http://waf:8080$path" 2>&1 |
+    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+current_key() { dc exec -T backend cat /engine-key/engine-key | tr -d '\r\n'; }
+events_from() { # IP - stored events from this address (all actions)
+  ow collect >/dev/null
+  ow --json logs --ip "$1" --action all --hours 1 --limit 100 | jq length
+}
+traefik_api() { dc exec -T traefik wget -q -O - "http://127.0.0.1:8080$1"; }
+traefik_log_has() { dc logs traefik 2>&1 | grep -q -F -- "$1"; }
+
+echo "== engine authentication: an app on Traefik's network calls the engine with a forged X-Real-Ip"
+backend_config openwaf.yml
+check "rate limit with a penalty (2 per 60 s, 120 s ban) on /forge/" \
+  ow rate add --name e2e-forge --limit 2 --window 60 --penalty 120 --site $A --path /forge/
+victim=$(client_ip)   # this host's address as the engine sees it through Traefik
+check "the victim's address is known ($victim)" test -n "$victim"
+codes=""
+for _ in $(seq 1 14); do codes="$codes $(from_neighbour /forge/x --header "X-Real-Ip: $victim")"; done
+check "14 forged requests without the key: all refused (511)" test "$codes" = "$(printf ' 511%.0s' $(seq 1 14))"
+expect "the victim is not rate limited or banned through Traefik" 200 $A "$U/forge/x"
+m="forged-$RANDOM"
+check "a forged SQLi without the key: refused (511)" \
+  test "$(from_neighbour "/?$m=$SQLI" --header "X-Real-Ip: $FORGED")" = 511
+sleep 1
+check "no audit log entry for the refused requests" sh -c "! grep -aq '$m' run/logs/audit.log && ! grep -aq '$FORGED' run/logs/audit.log"
+check "no event stored under the forged address" test "$(events_from $FORGED)" = 0
+# Apache answers these itself (before ModSecurity): no audit log entry either
+long=$(head -c 10000 /dev/zero | tr '\0' a)
+from_neighbour "/?$m=early" --header "X-Real-Ip: $FORGED_EARLY" --header "X-Long: $long" >/dev/null
+sleep 1
+check "a request Apache refuses early (oversized header): no audit log entry" \
+  sh -c "! grep -aq '$FORGED_EARLY' run/logs/audit.log"
+# positive control: the same with the engine key (what the plugin does) is trusted - so the checks above can fail.
+# The request through Traefik above was the first counted one (the 14 forged ones were not counted at all)
+codes=""
+for _ in 1 2 3; do codes="$codes $(from_neighbour /forge/x --header "X-Real-Ip: $victim" --header "X-OpenWAF-Key: $ENGINE_KEY")"; done
+check "control: with the key, the forged address is counted:$codes" test "$codes" = " 200 429 429"
+expect "control: ... and banned through Traefik" 429 $A "$U/forge/x"
+m="keyed-$RANDOM"
+check "control: a keyed SQLi is blocked (403)" \
+  test "$(from_neighbour "/?$m=$SQLI" --header "X-Real-Ip: $FORGED" --header "X-OpenWAF-Key: $ENGINE_KEY")" = 403
+check "control: ... and stored under the forged address" test "$(events_from $FORGED)" = 1
+engine_healthy() { # the image's healthcheck calls /healthz without a key: it gets 511, but checks only curl's exit code
+  local _
+  for _ in $(seq 1 30); do
+    [ "$(docker inspect --format '{{.State.Health.Status}}' "$(dc ps -q waf)")" = healthy ] && return 0
+    sleep 2
+  done
+  return 1
+}
+check "the engine stays healthy (the image's healthcheck has no key)" engine_healthy
+backend_config openwaf.yml
+check "back to the e2e config" ow apply
+
+echo "== engine authentication: the key is not in Traefik's API"
+for path in /api/http/middlewares /api/rawdata; do
+  check "not in $path" sh -c "! docker compose exec -T traefik wget -q -O - http://127.0.0.1:8080$path | grep -q '$ENGINE_KEY'"
+done
+check "the middleware shows only the key file's path" sh -c \
+  "docker compose exec -T traefik wget -q -O - http://127.0.0.1:8080/api/http/middlewares/waf@file | grep -q '/dynamic/openwaf/engine-key'"
+check "Traefik's file provider skips the key subdirectories (no error for them)" \
+  sh -c "! docker compose logs traefik 2>&1 | grep -i -E 'error.*(engine-key|/dynamic/(openwaf|wrongkey))'"
+check "openwaf status: no key warning" sh -c "! docker compose exec -T backend openwaf status | grep -q -i 'engine key is visible'"
+printf 'http:\n  middlewares:\n    waf-inline:\n      plugin:\n        openwaf:\n          wafUrl: http://waf:8080\n          engineKey: "%s"\n' \
+  "$ENGINE_KEY" > run/dynamic/inline.yml
+sleep 3
+check "control: an inline key in the dynamic configuration is visible in the API" \
+  sh -c "docker compose exec -T traefik wget -q -O - http://127.0.0.1:8080/api/rawdata | grep -q '$ENGINE_KEY'"
+check "control: openwaf status warns about it, without printing the key" sh -c \
+  "out=\$(docker compose exec -T backend openwaf status); echo \"\$out\" | grep -q 'engine key is visible in Traefik' &&
+   echo \"\$out\" | grep -q 'waf-inline@file has an inline engineKey' && ! echo \"\$out\" | grep -q '$ENGINE_KEY'"
+rm -f run/dynamic/inline.yml
+sleep 3
+
+echo "== engine authentication: a missing or wrong key is 'engine unavailable', never a block of every visitor"
+expect "no engineKeyFile: errorStatus for a normal page"      503 nokey.localhost "$BARE/"
+expect "no engineKeyFile: errorStatus for an attack (not 403)" 503 nokey.localhost "$BARE/?q=$SQLI"
+expect "wrong key: errorStatus"                                 503 wrongkey.localhost "$BARE/"
+expect "wrong key with failOpen: passed on (uninspected)"       200 wrongopen.localhost "$BARE/"
+expect "wrong key with failOpen: an attack passes too (failOpen trades protection for availability)" \
+  200 wrongopen.localhost "$BARE/?q=$SQLI"
+check "logged as an authentication failure (no engineKeyFile)" \
+  traefik_log_has "[waf-nokey@file] engine authentication failed (blocking)"
+check "logged as an authentication failure (wrong key)" \
+  traefik_log_has "[waf-wrongkey@file] engine authentication failed (blocking)"
+check "logged as an authentication failure (wrong key, fail open)" \
+  traefik_log_has "[waf-wrongkey-open@file] engine authentication failed (fail open)"
+check "an app's own instance (Docker labels) cannot read the key file for its own wafUrl" \
+  traefik_log_has "engineKeyFile is only accepted on middlewares of Traefik's file provider"
+check "... so its router never reaches the app" sh -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: steal.localhost' $BARE/)\" != 200"
+expect "the working key: normal page"   200 $A "$U/"
+expect "the working key: attack blocked" 403 $A "$U/?q=$SQLI"
+
+echo "== engine authentication: key rotation under load"
+load_start() { # parallel requests through Traefik (normal pages) until load_stop
+  rm -f run/load.stop run/load.txt
+  local w
+  for w in 1 2 3 4; do
+    # one write per line (printf), so the four writers never interleave inside a line
+    (while [ ! -e run/load.stop ]; do printf '%s\n' "$(http_code -m 10 -H "Host: $A" "$U/load/?w=$w")" >> run/load.txt; done) &
+  done
+}
+load_stop() { # prints "<requests> <failed>"
+  touch run/load.stop
+  wait
+  printf '%s %s\n' "$(grep -c . run/load.txt)" "$(grep -c -v '^200$' run/load.txt)"
+}
+load_start
+sleep 2
+ow apply >/dev/null
+sleep 2
+read -r total failed <<< "$(load_stop)"
+check "baseline: a plain apply (graceful reload) under load: $total requests, $failed failed" \
+  test "$total" -gt 20 -a "$failed" = 0
+old_key=$(current_key)
+auth_failures_before=$(dc logs traefik 2>&1 | grep -c "\[waf@file\] engine authentication failed")
+load_start
+sleep 2
+check "openwaf key --rotate" ow key --rotate
+new_key=$(current_key)
+sleep 4   # the plugin re-reads the file within 2 s
+check "the plugin picked up the new key" traefik_log_has "engine key file /dynamic/openwaf/engine-key changed: using the new key"
+check "during the grace period the engine accepts both keys" sh -c \
+  "test \"\$(docker compose exec -T traefik wget -q -S -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $old_key' http://waf:8080/ 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2)\" = 200"
+sleep 8   # OPENWAF_KEY_ROTATION_GRACE=10 in the e2e stack
+check "after the grace period an apply drops the previous key" ow apply
+sleep 2
+read -r total failed <<< "$(load_stop)"
+check "rotation under load: $total requests, $failed failed" test "$total" -gt 20 -a "$failed" = 0
+check "no authentication failure of the main middleware during the rotation" \
+  test "$(dc logs traefik 2>&1 | grep -c "\[waf@file\] engine authentication failed")" = "$auth_failures_before"
+check "the new key works, the previous one is refused" sh -c "
+  test \"\$(docker compose exec -T traefik wget -q -S -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $new_key' http://waf:8080/ 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2)\" = 200 &&
+  test \"\$(docker compose exec -T traefik wget -q -S -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $old_key' http://waf:8080/ 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2)\" = 511"
+check "openwaf status: no rotation in progress any more" sh -c \
+  "docker compose exec -T backend openwaf status | grep -q '^engine key: set$'"
+ENGINE_KEY=$new_key
