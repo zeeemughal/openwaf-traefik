@@ -57,7 +57,10 @@ a documented engine upgrade path.
 
 ## Can I run two installs on one Docker host?
 
-Yes, with other container names for the second one: see
+Yes, but **first** give the second one its own compose project name (`COMPOSE_PROJECT_NAME=openwaf-test` in its
+`deploy/.env`): both checkouts run compose in `deploy/`, so without it the second install's `docker compose up -d`
+takes over the first install's containers and its sites answer `502`. Then give it other container names, its own
+UI port, key folder and Traefik network: see
 [A second install on the same Docker host](operations/troubleshooting.md#a-second-install-on-the-same-docker-host).
 
 ## Kubernetes? Coolify? Swarm?

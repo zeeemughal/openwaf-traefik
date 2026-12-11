@@ -60,8 +60,19 @@ trap - EXIT
 
 echo "network $network: $subnets"
 echo "wrote TRAEFIK_NETWORK and REMOTEIP_INT_PROXY to $env_file"
-# an engine of this compose project already exists: it must be re-created to pick up the new range
-if [ -n "$(docker ps -a -q --filter label=com.docker.compose.service=openwaf-engine \
-  --filter "label=com.docker.compose.project.working_dir=$here" 2>/dev/null)" ]; then
+# an engine started from this directory already exists: it must be re-created to pick up the new range. Compared
+# with symlinks resolved (compose records the path it was run from, e.g. /tmp/... vs /private/tmp/... on macOS).
+engine_exists() {
+  local real dir
+  real=$(cd "$here" && pwd -P)
+  docker ps -a --filter label=com.docker.compose.service=openwaf-engine \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | while IFS= read -r dir; do
+    if [ -n "$dir" ] && [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$real" ]; then
+      echo yes
+      break
+    fi
+  done
+}
+if [ -n "$(engine_exists)" ]; then
   echo "next: docker compose up -d (re-create the engine so it picks up the new range)"
 fi

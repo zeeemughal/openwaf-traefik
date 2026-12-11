@@ -153,10 +153,24 @@ docker compose --profile backend up -d
 
 ## A second install on the same Docker host
 
-`deploy/docker-compose.yml` names two containers itself: `openwaf-backend` and `openwaf-ui`. A second install on the
-same host (another checkout, a test next to the real one) cannot start them (`container name ... is already in
-use`), and `docker exec openwaf-backend ...` would reach the other install. Give the second install other names in a
-`docker-compose.override.yml` next to its `docker-compose.yml`, and use those names in `docker exec`:
+!!! danger "First give the second install its own compose project name"
+    Every checkout runs compose in a folder named `deploy/`, so both installs get the same compose project name
+    (`deploy`). Then `docker compose up -d` in the second checkout **takes over the first install's containers**:
+    it re-creates the first engine and backend with the second install's files, and the first install's sites
+    answer `502`. Before any `docker compose` command in the second checkout, put a unique project name into its
+    `deploy/.env`:
+
+    ```sh
+    echo 'COMPOSE_PROJECT_NAME=openwaf-test' | sudo tee -a .env    # in the second checkout's deploy/
+    ```
+
+    Already happened? Run `docker compose --profile backend up -d` (with the profiles and `-f` files you use) in
+    the **first** install's `deploy/` to get its containers back, then set the name in the second one.
+
+`deploy/docker-compose.yml` also names two containers itself: `openwaf-backend` and `openwaf-ui`. A second install
+cannot start them (`container name ... is already in use`), and `docker exec openwaf-backend ...` would reach the
+other install. Give the second install other names in a `docker-compose.override.yml` next to its
+`docker-compose.yml`, and use those names in `docker exec`:
 
 ```yaml title="deploy/docker-compose.override.yml (second install)"
 services:
