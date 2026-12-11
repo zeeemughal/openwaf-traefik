@@ -17,7 +17,7 @@ servers, in the order we plan to do it.
 | # | Item | What "done" means |
 |---|---|---|
 | 5 | **Engine health and upgrades** | Engine health check with automatic restart, `failOpen` documented per site type, and a documented engine upgrade path (a brief fail-open window or a few seconds of `502`, the user's choice). |
-| 6 | **Traffic types tested** | Request bodies over the engine's limits (128 KiB without files, 1000 fields) handled instead of refused - inspect the first part and pass the rest, like AWS WAF ([known limitation](limitations.md)). WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
+| 6 | **Traffic types tested** | Request body limits per site and per path, monitor mode only logging them ([Body size and field limits](guides/body-limits.md), next release); app presets (WordPress first) and an explicit per-upload-path "pass uninspected" are next. WebSockets (e.g. OnlyOffice), large uploads and streaming bodies (bounded plugin memory, documented limits), HTTP/2 and gRPC, IPv6 client IPs, long-running requests. Each one gets an e2e test. |
 | 7 | **Operations runbook** | Install, upgrade, rollback to the previous version, turn the WAF off in seconds, backup/restore of `openwaf.yml` and keys. Every step tested on a real server. |
 | 8 | **Log rotation and retention** | Audit log rotated, events database size and age limits, disk usage shown in `openwaf status`. |
 | 9 | **Load test on real hardware** | Numbers on a real VPS, published in the docs. |

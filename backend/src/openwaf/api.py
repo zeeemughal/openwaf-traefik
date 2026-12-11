@@ -354,8 +354,6 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
 
     @app.put("/api/sites/{host}/limits")
     def site_limits_set(host: str, body: LimitsBody, svc: Service = Depends(change)) -> Any:
-        if not host:
-            raise OpError("a host is required", status=400)
         return svc.limits_set(host, body.body_bytes, body.args)
 
     @app.post("/api/sites/{host}/limits/paths")

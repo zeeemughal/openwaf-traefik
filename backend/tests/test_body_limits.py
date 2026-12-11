@@ -365,6 +365,8 @@ def test_collector_categories():
     )
     native = "Request body no files data length is larger than the configured limit (131072).. Deny with code (413)"
     assert collector.categorize([], native) == "Body limit"
+    total = "Request body (Content-Length) is larger than the configured limit (13107200)."
+    assert collector.categorize([], total) == "Body limit"
     assert collector.categorize(parsed([message("200002", [], "SecArgumentsLimit exceeded")])) == "Too many fields"
     assert collector.categorize(parsed([message("200002", [], "JSON parsing error: More than 1000 JSON keys")])) == (
         "Too many fields"

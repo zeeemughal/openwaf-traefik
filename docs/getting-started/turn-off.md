@@ -4,7 +4,7 @@ Read this before you need it. From gentle to complete:
 
 | Goal | Command | Effect |
 |---|---|---|
-| Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**, and so do the engine's body limits (bodies without files over 128 KiB: `413`, more than 1000 fields: `400` - [Known limitations](../limitations.md)). |
+| Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**. Requests over the [body limits](../guides/body-limits.md) are only logged (in 0.1.0 they were refused: bodies without files over 128 KiB `413`, more than 1000 fields `400` - [Known limitations](../limitations.md)). |
 | One site only | `docker exec openwaf-backend openwaf site set shop.example.com --mode off` | No OWASP rules, IP block list, country, network rules, rate limits or body limits for that host. The global allow list, access rules and the direct-IP block still apply. Other sites stay protected. |
 | Keep sites up if the engine dies | `failOpen: true` in the middleware | If the engine is unreachable (or refuses the engine key), requests pass **unprotected** instead of `502`. |
 | WAF completely off | remove `openwaf@file` from the entrypoints, restart Traefik | No request goes through the WAF any more. The plugin stays loaded (`plugins` or `localPlugins`); remove that block too for a full removal - [see below](#remove-the-waf-from-traefik). |

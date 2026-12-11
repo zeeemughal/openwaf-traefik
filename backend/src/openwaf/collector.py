@@ -233,7 +233,7 @@ def suggest_targets(entry: dict[str, Any]) -> list[str]:
 
 # the engine's own answers above its ceilings (no OpenWAF rule ran): a body over SecRequestBodyNoFilesLimit /
 # SecRequestBodyLimit (413, no rule message), more fields than SecArgumentsLimit (the image's 200002, 400)
-NATIVE_BODY_LIMIT_RE = re.compile(r"Request body (?:no files data )?length is larger than the configured limit")
+NATIVE_BODY_LIMIT_RE = re.compile(r"Request body .{0,40}larger than the configured limit")
 ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys")
 
 
