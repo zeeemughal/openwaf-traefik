@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """`openwaf serve`: the backend container's long-running process.
 
-Always: collect the engine's audit log into SQLite every `collect_interval` seconds, and update the lists the config
+Always: collect the engine's audit log into SQLite every `collect_interval` seconds (and drop the previous engine key
+once a rotation's grace period is over), and update the lists the config
 uses once a day (`lists_update_interval`, plus jitter; 0 = off). Optional (off by default, so a
 CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server over streamable HTTP
 (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly (PID 1 in a container).
@@ -38,6 +39,10 @@ def _collector_loop(settings: Settings, stop: threading.Event) -> None:
             service.collect()
         except Exception:  # keep running: one bad round must not stop log collection
             log.exception("collector round failed")
+        try:  # an engine key rotation: drop the previous key once its grace period is over
+            Service(settings, interface="serve", actor="engine key rotation").finish_key_rotation()
+        except Exception:
+            log.exception("finishing the engine key rotation failed")
         stop.wait(settings.collect_interval)
 
 

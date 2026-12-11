@@ -259,9 +259,11 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
         return middlewares if "/middlewares" in url else routers
 
     monkeypatch.setattr(discovery, "http_get_json", fetch)
+    monkeypatch.setattr(discovery, "http_get_text", lambda url, timeout=5.0, auth="": json.dumps(fetch(url)))
     basic_config.traefik_api = "http://traefik:8080"
     with open(basic_config.config_file, "a") as f:
         f.write("labels: {stricter_only: false, exclude_rules: [913100]}\n")
+    os.remove(basic_config.engine_key_file)
     result = svc(basic_config).sites()  # no engine key yet: only what tightens protection applies (paranoia 2)
     early = {d["host"]: d for d in result["discovered"]}["early.example.com"]["labels"]
     assert early["applied"] == {"paranoia": 2}
@@ -269,9 +271,9 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     warnings = svc(basic_config).status()["warnings"]  # review of #13, M1: visible in `openwaf status` / the UI
     assert any("per-app settings of early@docker" in w and "no engine key" in w for w in warnings), warnings
     key = enginekey.create(basic_config.engine_key_file)
-    middlewares[0]["plugin"]["openwaf"] = {**ENTRY, "engineKey": key}
+    middlewares[0]["plugin"]["openwaf"] = {**ENTRY, "engineKeyFile": "/dynamic/openwaf/engine-key"}
     result = svc(basic_config).sites()
-    assert key not in json.dumps(result)  # Traefik reports the plugin options; the key is never passed on
+    assert key not in json.dumps(result)
     found = {d["host"]: d for d in result["discovered"]}
     assert found["early.example.com"]["mode"] == "monitor"
     assert found["early.example.com"]["labels"]["applied"]["exclude_rules"] == ["913100"]
@@ -279,7 +281,7 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     assert "labels" not in found["none.example.com"]
     assert result["labels_policy"]["exclude_rules"] == ["913100"]
     assert discovery.openwaf_middlewares("http://traefik:8080", fetch=lambda url, auth="": middlewares) == {
-        "waf@file": {**ENTRY, "engineKey": key},
+        "waf@file": {**ENTRY, "engineKeyFile": "/dynamic/openwaf/engine-key"},
         "app-waf@docker": SETTINGS,
     }
     monkeypatch.setenv("OPENWAF_TRAEFIK_API", "http://traefik:8080")
@@ -335,16 +337,17 @@ def _mcp_tool(name):
     return tool.fn
 
 
-# review of #10, finding 1: `openwaf sites` says why per-app settings would be ignored without the right engine key
+# review of #10, finding 1: `openwaf sites` says why per-app settings would be ignored: the engine refuses the
+# requests of an inspecting middleware without engineKeyFile (or with the removed inline engineKey)
 def test_analyse_checks_the_engine_key_of_the_inspecting_middleware():
     key = "the-backends-engine-key-0123456789abcdef"
     digest = enginekey.digest(key)
     permissive = Labels(stricter_only=False)
     app = {"settingsOnly": "true", "mode": "monitor", "skipStaticFiles": "true"}
     cases = {
-        "right": ({"wafUrl": "http://e", "engineKey": key, "failOpen": "true"}, ""),
-        "missing": ({"wafUrl": "http://e", "failOpen": "true"}, "has no engineKey"),
-        "wrong": ({"wafUrl": "http://e", "engineKey": "x" * 40, "failOpen": "true"}, "not the backend's engine key"),
+        "right": ({"wafUrl": "http://e", "engineKeyFile": "/k/engine-key", "failOpen": "true"}, ""),
+        "missing": ({"wafUrl": "http://e", "failOpen": "true"}, "has no engineKeyFile"),
+        "inline": ({"wafUrl": "http://e", "engineKey": key, "failOpen": "true"}, "inline engineKey"),
     }
     for name, (inspector, reason) in cases.items():
         chain = labels.analyse(["app", "waf"], {"app": app, "waf": inspector}, permissive, digest)
@@ -359,27 +362,33 @@ def test_analyse_checks_the_engine_key_of_the_inspecting_middleware():
     assert no_key["applied"] == {"fail_open": True} and no_key["ignored"][0]["reason"] == labels.NO_KEY
 
 
-def test_cli_labels_key_creates_prints_rotates(basic_config, watcher, capsys):
-    with open(basic_config.config_file, "a") as f:
-        f.write("labels: {stricter_only: false}\n")  # the key rule exists only when labels may relax protection
-    code, out, err = run(capsys, "labels", "key")
-    key = out.strip()
-    assert code == 0 and enginekey.KEY_RE.match(key) and "created" in err and "engineKey" in err
-    assert enginekey.digest(key) in before(basic_config)  # the rules were re-applied with the key's digest
+def test_cli_key_creates_rotates_never_prints(basic_config, watcher, capsys):
+    os.remove(basic_config.engine_key_file)
+    code, out, _ = run(capsys, "key")
+    key = enginekey.read(basic_config.engine_key_file)
+    assert code == 0 and enginekey.KEY_RE.match(key) and "created" in out and "engineKeyFile" in out
+    assert key not in out
+    assert enginekey.digest(key) in before(basic_config)  # the rules were applied with the key's digest
     assert key not in before(basic_config)
-    code, out, err = run(capsys, "labels", "key")
-    assert code == 0 and out.strip() == key and "created" not in err  # printed again, unchanged
-    code, out, _ = run(capsys, "labels", "key", "--new")
-    assert code == 0 and out.strip() != key and enginekey.digest(out.strip()) in before(basic_config)
-    trail = [t for t in audit.tail(basic_config.audit_trail) if t["command"] == "labels key"]
-    assert len(trail) == 2 and key not in json.dumps(trail)
+    code, out, _ = run(capsys, "key")
+    assert code == 0 and "unchanged" in out and enginekey.read(basic_config.engine_key_file) == key
+    code, out, _ = run(capsys, "key", "--rotate")
+    new = enginekey.read(basic_config.engine_key_file)
+    assert code == 0 and new != key and new not in out and "previous key stays accepted" in out
+    rules = before(basic_config)
+    assert enginekey.digest(new) in rules and enginekey.digest(key) in rules  # both, during the grace period
+    code, out, _ = run(capsys, "labels", "key", "--new")  # the old name still works
+    assert code == 0 and enginekey.read(basic_config.engine_key_file) not in (key, new)
+    trail = [t for t in audit.tail(basic_config.audit_trail) if t["command"] == "key"]
+    assert len(trail) == 3 and not any(k in json.dumps(trail) for k in (key, new))
     code, out, _ = run(capsys, "status")
-    assert "labels:     engine key set" in out
+    assert "engine key: set; rotation in progress - the previous key is accepted until" in out
 
 
 def test_the_engine_key_never_leaves_the_backend(basic_config, watcher):
-    """No REST answer, MCP tool or audit entry contains it - only `openwaf labels key` on the CLI prints it."""
-    key, _ = svc(basic_config).engine_key()
+    """No REST answer, MCP tool, CLI output or audit entry contains it: the plugin reads the file."""
+    svc(basic_config).engine_key()
+    key = enginekey.read(basic_config.engine_key_file)
     client = TestClient(create_app(TOKEN, basic_config))
     answers = [
         client.get("/api/status", headers=H),
@@ -447,13 +456,15 @@ def test_key_rotation_keeps_the_old_key_when_the_engine_rejects_the_rules(basic_
     watcher = FakeWatcher(basic_config)
     watcher.t.start()
     try:
-        old, _ = svc(basic_config).engine_key()
+        svc(basic_config).engine_key()
+        old = enginekey.read(basic_config.engine_key_file)
         rules = before(basic_config)
         watcher.broken = True  # the engine rejects the next rules
         with pytest.raises(OpError, match="the key was not changed"):
             svc(basic_config).engine_key(new=True)
         assert enginekey.read(basic_config.engine_key_file) == old and before(basic_config) == rules
         assert not [n for n in os.listdir(os.path.dirname(basic_config.engine_key_file)) if n.startswith(".engine")]
+        assert enginekey.rotation(basic_config.state_dir) == {}  # no rotation started
     finally:
         watcher.stop.set()
         watcher.t.join(2)
@@ -489,7 +500,8 @@ def test_key_rotation_when_storing_the_key_fails(basic_config, monkeypatch):
     watcher = FakeWatcher(basic_config)
     watcher.t.start()
     try:
-        old, _ = svc(basic_config).engine_key()
+        svc(basic_config).engine_key()
+        old = enginekey.read(basic_config.engine_key_file)
         real_replace = os.replace
 
         def failing_replace(src, dst):
@@ -503,6 +515,7 @@ def test_key_rotation_when_storing_the_key_fails(basic_config, monkeypatch):
         monkeypatch.setattr(os, "replace", real_replace)
         assert enginekey.read(basic_config.engine_key_file) == old
         assert enginekey.digest(old) in before(basic_config)  # the rules match the key file again
+        assert enginekey.rotation(basic_config.state_dir) == {}  # no previous key accepted
     finally:
         watcher.stop.set()
         watcher.t.join(2)
@@ -511,13 +524,15 @@ def test_key_rotation_when_storing_the_key_fails(basic_config, monkeypatch):
 def test_concurrent_key_creation_gives_one_key(basic_config, watcher):
     import threading
 
-    keys = []
-    threads = [threading.Thread(target=lambda: keys.append(svc(basic_config).engine_key()[0])) for _ in range(3)]
+    os.remove(basic_config.engine_key_file)
+    created = []
+    threads = [threading.Thread(target=lambda: created.append(svc(basic_config).engine_key()["created"]))
+               for _ in range(3)]  # fmt: skip
     for t in threads:
         t.start()
     for t in threads:
         t.join(30)
-    assert len(keys) == 3 and len(set(keys)) == 1 and enginekey.read(basic_config.engine_key_file) == keys[0]
+    assert sorted(created) == [False, False, True] and enginekey.read(basic_config.engine_key_file)
 
 
 # review of #13 (2), nit: without the key, a ref that is not in labels.exclude_rules is a policy matter, not a key one
@@ -531,10 +546,11 @@ def test_ignored_kinds_without_the_key():
     assert chain["applied"] == {"paranoia": 3} and kinds[("paranoia", "3")] == "note"
 
 
-def test_status_line_without_a_key_names_relaxing_settings(basic_config, capsys):
+def test_status_line_without_a_key(basic_config, capsys):
+    os.remove(basic_config.engine_key_file)
     _code, out, _ = run(capsys, "status")
-    assert "no engine key - per-app settings that relax protection are ignored" in out
-    assert "no engine key - per-app settings are ignored" not in out
+    assert "engine key: MISSING - the engine refuses every request" in out
+    assert "does not exist yet: the engine refuses every request" in out
 
 
 # review of #15, M1: a hand-edited openwaf.yml (or one from an older version) applied with `openwaf apply` must keep

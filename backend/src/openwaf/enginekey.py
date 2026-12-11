@@ -1,25 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The engine key: authenticates the OpenWAF plugin to the engine for per-app settings (labels).
+"""The engine key: authenticates the OpenWAF plugin to the engine.
 
-The plugin's per-app settings travel to the engine as X-OpenWAF-* request headers. The engine must not take them from
-anybody else - an older plugin or another proxy may forward a client's own X-OpenWAF-* headers. So the generated
-label rules only act on requests that carry this key in `X-OpenWAF-Key` (the plugin option `engineKey`); without a
-key file, no label rule is generated and the headers are ignored (fail safe).
+Every container on Traefik's network can reach the engine. The engine trusts the visitor address in `X-Real-Ip`
+(rate limits, bans, IP lists, logs) and the per-app settings in X-OpenWAF-* headers - so it must only take requests
+from the plugin. The plugin sends this key in `X-OpenWAF-Key` on every engine request; the first generated rules
+refuse every request without a valid key (generator.engine_auth_rules), before anything is counted or logged.
 
-The key is a file the backend creates (`openwaf labels key`), readable by the backend only. The generated rules
-contain only its SHA-1 (ModSecurity compares `t:sha1,t:hexEncode` of the header), the engine masks the header in its
-audit log (`sanitiseRequestHeader`), and no interface returns it except `openwaf labels key` on the CLI.
+The key is a file the backend creates (`openwaf key`, or the first `openwaf apply`), in a directory that Traefik can
+read too - a subdirectory of Traefik's dynamic configuration directory, mounted into the backend on its own: the
+plugin reads it (option `engineKeyFile`), so the key never appears in Traefik's configuration or API. The name has
+no .yml / .yaml / .toml extension, so Traefik's file provider skips it (it loads only those, also in
+subdirectories). The generated rules contain only its SHA-1 (ModSecurity compares `t:sha1,t:hexEncode` of the
+header), the engine masks the header in its audit log (`sanitiseRequestHeader`), and no interface returns it.
+
+Rotation (`openwaf key --rotate`): rules accepting the new and the previous key are applied, then the new key file
+replaces the old one (the plugin re-reads it within seconds), and the previous key's digest - kept in
+`<state>/engine-key-rotation.json`, never the key - is dropped by the first apply after a grace period.
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
 import tempfile
+import time
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +61,7 @@ def read(path: str) -> str:
 def _report(path: str, stamp: float, problem: str) -> None:
     if (path, stamp) not in _reported:
         _reported.add((path, stamp))
-        log.error("engine key %s: %s - per-app settings that relax protection are ignored", path, problem)
+        log.error("engine key %s: %s - the engine refuses requests with it", path, problem)
 
 
 def new_key() -> str:
@@ -94,3 +104,36 @@ def create(path: str) -> str:
 def digest(key: str) -> str:
     """What the generated rule compares: lower-case hex SHA-1 (ModSecurity has no SHA-256 transformation)."""
     return hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest() if key else ""
+
+
+ROTATION_FILE = "engine-key-rotation.json"
+
+
+def rotation(state_dir: str) -> dict[str, Any]:
+    """The rotation in progress: {"previous_sha1": digest still accepted, "since": unix time} or {} (none / damaged:
+    a damaged file drops the previous key - the safe direction)."""
+    try:
+        with open(os.path.join(state_dir, ROTATION_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    previous, since = data.get("previous_sha1"), data.get("since")
+    if not (isinstance(previous, str) and re.fullmatch(r"[0-9a-f]{40}", previous)):
+        return {}
+    if not isinstance(since, (int, float)):
+        return {}
+    return {"previous_sha1": previous, "since": float(since)}
+
+
+def rotation_start(state_dir: str, previous_sha1: str, now: float | None = None) -> None:
+    os.makedirs(state_dir, exist_ok=True)
+    path = os.path.join(state_dir, ROTATION_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"previous_sha1": previous_sha1, "since": time.time() if now is None else now}, f)
+    os.replace(tmp, path)
+
+
+def rotation_end(state_dir: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(state_dir, ROTATION_FILE))

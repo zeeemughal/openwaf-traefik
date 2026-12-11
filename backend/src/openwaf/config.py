@@ -16,12 +16,22 @@ from collections.abc import Iterator, Sized
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .choices import (
     ACCESS_ACTIONS,
     CATEGORY_MODES,
     COUNTRY_MODES,
+    ENGINE_AUTH_STATUS,
     GEO_DATABASES,
     GLOBAL_MODES,
     MATCH_TYPES,
@@ -67,6 +77,9 @@ CUSTOM_DIRECTIVES = {
 }
 CUSTOM_FORBIDDEN_RE = re.compile(
     r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b"
+    # 511 is the engine's "no valid engine key" answer: the plugin handles it like an unreachable engine (errorStatus,
+    # or the request passes with failOpen), so a rule denying with it would let attacks through with failOpen
+    r"|\bstatus\s*:\s*511\b|\bsetenv\s*:\s*!?\s*OPENWAF_"
     # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys; written by
     # one, they would change OpenWAF's counters (checked with quotes removed: initcol:'resource=x' is the same)
     r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid|rsc)\s*:"
@@ -75,6 +88,19 @@ CUSTOM_FORBIDDEN_RE = re.compile(
 )
 # directives that would remove or change OpenWAF's own rules (configured in openwaf.yml, ids 4100000-4199999)
 CUSTOM_BY_ID_RE = re.compile(r"^\s*SecRule(?:Remove|UpdateAction|UpdateTarget)ById\s+(.*)$", re.I | re.M)
+
+
+def _not_reserved_status(value: int) -> int:
+    if value == ENGINE_AUTH_STATUS:
+        raise ValueError(
+            f"{ENGINE_AUTH_STATUS} is reserved for the engine's authentication answer (the plugin treats it as "
+            "'engine unavailable' - with failOpen it would let the request through)"
+        )
+    return value
+
+
+# the status of a rule that denies: 400-599 without the engine authentication status
+DenyStatus = Annotated[int, Field(ge=400, le=599), AfterValidator(_not_reserved_status)]
 
 
 def _yaml_bool_to_word(value: Any) -> Any:
@@ -278,7 +304,7 @@ class AccessRule(Strict):
     match: Match = "prefix"
     action: Literal[ACCESS_ACTIONS] = "block"  # type: ignore[valid-type]
     ips: IPList = Field(default_factory=list)
-    status: int = Field(403, ge=400, le=599)
+    status: DenyStatus = 403
 
     @field_validator("name")
     @classmethod
@@ -405,7 +431,7 @@ class Anon(Strict):
     allow_relay: bool = True
     paths: list[str] = Field(default_factory=list, description="only these path prefixes (empty = all)")
     exempt_sites: list[str] = Field(default_factory=list)
-    status: int = Field(403, ge=400, le=599)
+    status: DenyStatus = 403
 
     @field_validator("paths")
     @classmethod
@@ -437,7 +463,7 @@ class RateLimit(Strict):
     # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
     # and a banned IP causes no writes - a longer ban would silently end after an hour
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
-    status: int = Field(429, ge=400, le=599)
+    status: DenyStatus = 429
     # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
     # validated (the least-full one) and kept from then on - set by OpenWAF, not by hand
     collection: Literal["", "resource", "session", "user"] = ""
@@ -522,7 +548,7 @@ class Config(Strict):
     mode: Mode = "block"
     paranoia: int = Field(1, ge=1, le=4)
     inbound_threshold: int = Field(5, ge=1, le=10000)
-    deny_status: int = Field(403, ge=400, le=599)
+    deny_status: DenyStatus = 403
     block_direct_ip: bool = True
     ip_allow: IPList = Field(default_factory=list)
     ip_block: IPList = Field(default_factory=list)

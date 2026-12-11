@@ -46,7 +46,8 @@ def test_normaliser_runs_first_and_other_hosts_do_not_match():
         "openwaf-before.conf"
     ]
     rules = [x for x in before.splitlines() if x.startswith("SecRule") or x.startswith("SecAction")]
-    assert "id:4100004," in rules[0]
+    refusal = next(i for i, x in enumerate(rules) if "id:4108007," in x)  # generator.engine_auth_rules come first
+    assert "id:4100004," in rules[refusal + 1]
     rule = site_rule(before, 4101501)
     for raw in ("evilapp.example.com.", "app.example.com.evil.test", "app.example.com..x"):
         host = effective_host(before, raw)

@@ -358,9 +358,16 @@ def test_apply_binding_covers_the_generated_rules(client, basic_config, watcher)
     with open(basic_config.config_file, "a") as f:
         f.write("labels: {stricter_only: false}\n")
     preview = client.post("/api/apply?dry_run=true", headers=H).json()
-    enginekey.create(basic_config.engine_key_file)  # openwaf.yml unchanged, the generated rules are not
+    with open(basic_config.config_file, "a") as f:  # another change in between
+        f.write("deny_status: 406\n")
     r = client.post(f"/api/apply?expect={preview['config_hash']}", headers=H)
     assert r.status_code == 409 and r.json()["stale_preview"]
+    # the engine key is not part of the preview: creating or rotating it (or the apply dropping the previous key of
+    # a rotation) never makes a preview stale
+    preview = client.post("/api/apply?dry_run=true", headers=H).json()
+    enginekey.create(basic_config.engine_key_file)
+    r = client.post(f"/api/apply?expect={preview['config_hash']}", headers=H)
+    assert r.status_code == 200, r.text
 
 
 # review of #13, M3: accepting a large list change is explicit and per list; a refusal is visible
@@ -389,10 +396,12 @@ def test_status_caches_the_label_check(basic_config, monkeypatch):
 
     calls = []
     monkeypatch.setattr(discovery, "http_get_json", lambda url, timeout=5.0, auth="": calls.append(url) or [])
+    monkeypatch.setattr(discovery, "http_get_text", lambda url, timeout=5.0, auth="": calls.append(url) or "[]")
     basic_config.traefik_api = "http://traefik:8080"
     for _ in range(3):
         Service(basic_config).status()
-    assert len(calls) == 2  # routers + middlewares, once
+    # engine key check: middlewares (options + raw text) and rawdata; label check: routers + middlewares - once
+    assert len(calls) == 5
     monkeypatch.setattr(service, "LABEL_WARNINGS_SECONDS", 0)
     Service(basic_config).status()
-    assert len(calls) == 4
+    assert len(calls) == 10

@@ -28,7 +28,7 @@ from datetime import datetime
 from typing import Any, TypedDict
 
 from . import sites
-from .choices import ATTACK_ACTIONS, MAX_LOG_LIMIT, STORED_ACTIONS
+from .choices import ATTACK_ACTIONS, ENGINE_AUTH_STATUS, MAX_LOG_LIMIT, STORED_ACTIONS
 from .config import Config
 from .util import norm_host
 
@@ -96,6 +96,11 @@ CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 # a repeat hit of a rate limit (no rule message): its counter variable (older versions: IP:rl<hash>_c / _ban)
 RATE_REPEAT_RE = re.compile(r"\b(?:IP|RESOURCE|SESSION|USER):rl[0-9a-f]+(?:_(?:c|ban))?\b", re.I)
 SECRET_HEADER = "x-openwaf-key"  # the plugin's engine key (enginekey.py)
+# the engine's answer to a request without a valid engine key (ruleids.ENGINE_AUTH_STATUS, reserved for that rule):
+# its sender is not the plugin, so its address (X-Real-Ip) and content are made up - never stored. The rule writes no
+# audit log entry at all; this is the defence in depth (hand-written rules, SecAuditEngine forced on). The response
+# status is the engine's, never the client's, unlike anything in the messages or the request.
+REFUSED_STATUS = ENGINE_AUTH_STATUS
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -310,6 +315,12 @@ def parse_time(value: str) -> int:
     return int(time.time())
 
 
+def refused(entry: dict[str, Any]) -> bool:
+    """An entry of a request the engine refused for a missing or wrong engine key (not from the plugin)."""
+    response = entry.get("response")
+    return isinstance(response, dict) and str(response.get("status")) == str(REFUSED_STATUS)
+
+
 def store(
     conn: sqlite3.Connection,
     entry: dict[str, Any],
@@ -399,6 +410,7 @@ class Collector:
         self.state_file = os.path.join(state_dir, "collector.json")
         self.lock_file = os.path.join(state_dir, "collector.lock")
         self.geo_lookup: Callable[[str], str] = geo_lookup or (lambda ip: "")
+        self.refused = 0  # entries of requests the engine refused for a missing / wrong engine key (this run)
 
     def _state(self) -> dict[str, Any]:
         try:
@@ -444,6 +456,10 @@ class Collector:
             except OSError as error:
                 log.warning("could not truncate %s: %s", self.audit_log, error)
         state["last_run"] = int(time.time())
+        if self.refused:
+            state["refused_unauthenticated"] = int(state.get("refused_unauthenticated", 0)) + self.refused
+            log.warning("dropped %d audit log entries of requests without a valid engine key", self.refused)
+            self.refused = 0
         self._maintenance(state, cfg)
         self._save(state)
         if stored:
@@ -469,6 +485,9 @@ class Collector:
                     try:
                         entry, _ = decoder.raw_decode(text)
                     except ValueError:
+                        continue
+                    if isinstance(entry, dict) and refused(entry):
+                        self.refused += 1
                         continue
                     if isinstance(entry, dict) and store(conn, entry, modes, self.geo_lookup, low_score):
                         stored += 1

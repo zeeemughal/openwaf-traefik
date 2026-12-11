@@ -12,13 +12,9 @@ from __future__ import annotations
 import re
 from typing import Any, TypedDict
 
-from . import enginekey
 from .config import Labels
 
-NO_KEY = (
-    "no engine key: the engine ignores per-app settings that relax protection - run `openwaf labels key` in the "
-    "backend and set the key as engineKey on the inspecting middleware"
-)
+NO_KEY = "no engine key yet: the engine refuses every request - `openwaf apply` creates it"
 
 
 class Settings(TypedDict, total=False):
@@ -83,23 +79,18 @@ def settings_of(options: dict[str, Any]) -> Settings:
 
 
 def key_problem(options: dict[str, Any], name: str, key_sha1: str | None) -> str:
-    """Why the engine would ignore per-app settings from the inspecting middleware `name` ("" = the key is right).
-    key_sha1: the backend's engine key digest ("" = none; None = not checked). Never returns the key."""
+    """Why the engine would refuse the requests of the inspecting middleware `name` ("" = no problem visible).
+    key_sha1: the backend's engine key digest ("" = none; None = not checked). The key file's content cannot be
+    checked here (the plugin reads it inside the Traefik container): the plugin logs a refused key, and `openwaf
+    test` sees errorStatus instead of a block."""
     if key_sha1 is None:
         return ""
     if not key_sha1:
         return NO_KEY
-    sent = str(_option(options, "engineKey") or "")
-    if not sent:
-        return (
-            f"{name} has no engineKey: the engine ignores per-app settings that relax protection "
-            "(`openwaf labels key` prints the key)"
-        )
-    if enginekey.digest(sent) != key_sha1:
-        return (
-            f"the engineKey of {name} is not the backend's engine key (rotated?): per-app settings that relax "
-            "protection are ignored"
-        )
+    if _option(options, "engineKey"):
+        return f"{name} has an inline engineKey: the plugin refuses that option - use engineKeyFile"
+    if not str(_option(options, "engineKeyFile") or ""):
+        return f"{name} has no engineKeyFile: the engine refuses its requests"
     return ""
 
 
@@ -109,8 +100,8 @@ def analyse(
     """What happens to the per-app settings on a router whose middleware chain is `chain` (None: no OpenWAF
     middleware on it). Mirrors the plugin: settingsOnly instances before the first inspecting instance contribute
     settings (later ones win); the first inspecting instance inspects with its own settings overlaid by them;
-    every later instance is skipped. With `key_sha1` (the backend's engine key digest, "" = none), settings the
-    engine would ignore because the inspecting middleware lacks the right engineKey are reported as ignored.
+    every later instance is skipped. With `key_sha1` (the backend's engine key digest, "" = none), settings of an
+    inspecting middleware the engine refuses (no engineKeyFile, an inline engineKey) are reported as ignored.
     plugin/testdata/label-chains.json holds cases both this function and the plugin's tests run."""
     present = [name for name in chain if name in middlewares]
     if not present:

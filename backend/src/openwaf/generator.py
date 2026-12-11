@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import countries, ruleids
+from .choices import ENGINE_AUTH_STATUS
 from .config import HOST_RE, AccessRule, Config, Exclusion, RateLimit
 from .ruleids import BLOCKS
 from .sites import domains_for, site_hosts
@@ -70,7 +71,9 @@ RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-R
 # per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
 # rules act on them only together with the engine key (enginekey.py)
 LABEL_KEY_HEADER = "REQUEST_HEADERS:X-OpenWAF-Key"
-LABEL_FLAG = ("TX:OPENWAF_LABELS", "@eq 1", "t:none")  # set by the key rule
+LABEL_FLAG = ("TX:OPENWAF_AUTH", "@eq 1", "t:none")  # set by the engine key rule (every request that gets this far)
+AUTH_ENV = "OPENWAF_ENGINE_AUTH"  # engine/waf-vhosts.conf: X-OpenWAF-Engine-Auth on a refused request (informative)
+AUTH_TAG = "openwaf/engine-auth"  # the collector drops events with this tag (never written: defence in depth)
 LABEL_MODE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Mode"
 LABEL_PARANOIA_HEADER = "REQUEST_HEADERS:X-OpenWAF-Paranoia"
 LABEL_EXCLUDE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Exclude"  # ",942100,tag:attack-sqli,"
@@ -89,7 +92,8 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
-    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = relaxing per-app settings are ignored
+    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = no key: the engine refuses every request
+    engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
 
 
 @dataclass
@@ -415,30 +419,46 @@ def site_rules(build: _Build) -> list[str]:
     return out
 
 
-def engine_key_rules(build: _Build) -> list[str]:
-    """Before everything that may `allow`: mask the engine key in the audit log (always - also when no key is
-    configured, a plugin may still send one), and mark requests that carry the right key (tx.openwaf_labels = 1).
-    The rule holds the key's SHA-1, not the key."""
+def engine_key_digests(ctx: Context) -> list[str]:
+    """The digests the engine accepts: the current key's, and the previous key's during a rotation."""
+    return [d for d in dict.fromkeys([ctx.engine_key_sha1, ctx.engine_key_previous_sha1]) if d]
+
+
+def engine_auth_rules(digests: list[str]) -> list[str]:
+    """The first rules of openwaf-before.conf: engine authentication (shared with engine/rules/openwaf-before.conf).
+
+    Every request must carry the engine key in X-OpenWAF-Key (the plugin sends it on every engine request). Without
+    a valid key the request is refused with ENGINE_AUTH_STATUS before any other OpenWAF rule runs: no rate counter,
+    ban, list or log rule sees it - mod_remoteip has already replaced REMOTE_ADDR with the sender's X-Real-Ip, which
+    is only trustworthy on authenticated requests. The refusal writes no audit log entry (ctl:auditEngine=Off, also
+    against SecAuditLogRelevantStatus) and no error log line (nolog). No digest = no key yet: every request is
+    refused (fail closed). The header is masked in the audit log, and the rules hold only SHA-1 digests: ModSecurity
+    2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant. A missing header has no
+    target to match, so the check sets a flag and the refusal tests the flag's absence."""
+    header = LABEL_KEY_HEADER.split(":", 1)[1]
     out = [
-        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,'
-        f'sanitiseRequestHeader:{LABEL_KEY_HEADER.split(":", 1)[1]}"'
+        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,sanitiseRequestHeader:{header}"',
     ]
-    digest = build.ctx.engine_key_sha1
-    if labels_relaxing(build):
+    if digests:
         out.append(
-            f'SecRule {LABEL_KEY_HEADER} "@streq {digest}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,t:hexEncode,'
-            'pass,nolog,setvar:tx.openwaf_labels=1"'
+            f'SecRule {LABEL_KEY_HEADER} "@rx ^(?:{"|".join(digests)})$" "id:{ruleids.LABEL_KEY},phase:1,t:none,'
+            't:sha1,t:hexEncode,pass,nolog,setvar:tx.openwaf_auth=1"'
         )
+    out.append(
+        f'SecRule &TX:OPENWAF_AUTH "@eq 0" "id:{ruleids.ENGINE_AUTH},phase:1,t:none,'
+        f"deny,status:{ENGINE_AUTH_STATUS},nolog,noauditlog,ctl:auditEngine=Off,setenv:{AUTH_ENV}=refused,"
+        f"msg:'Engine authentication failed: no valid engine key',tag:'openwaf',tag:'{AUTH_TAG}'\""
+    )
     return out
 
 
 def labels_relaxing(build: _Build) -> bool:
     """Label settings that relax protection (monitor, off, exclusions, setting a lower paranoia level, failOpen /
-    skipStaticFiles from settings instances) are generated only when openwaf.yml allows them and the engine key is
-    set - they apply only on requests that carry the key. Settings that tighten protection (mode=block, a higher
-    paranoia level) need no key: whoever sends them only tightens the inspection of their own request."""
+    skipStaticFiles from settings instances) are generated only when openwaf.yml allows them (stricter_only: false)
+    and an engine key is set. Every request that reaches them carries the engine key (engine_auth_rules); they are
+    also chained on the key flag (LABEL_FLAG), in case a hand-edited file drops the refusal rule."""
     labels = build.cfg.labels
-    return labels.allowed and not labels.stricter_only and bool(build.ctx.engine_key_sha1)
+    return labels.allowed and not labels.stricter_only and bool(engine_key_digests(build.ctx))
 
 
 def relax_rule(build: _Build) -> list[str]:
@@ -562,9 +582,9 @@ def label_rules(build: _Build) -> list[str]:
     `labels:`. Run after the global and per-site settings (labels win), before the monitor threshold rule.
 
     Tightening settings - mode=block and a higher paranoia level (blocking and detection level are each only
-    raised) - apply without the engine key (labels_relaxing explains why). Relaxing settings (stricter_only: false)
-    apply only on requests with the engine key (LABEL_FLAG): monitor, off, setting the paranoia level, exclusions for
-    refs listed in labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every ref is its own rule)."""
+    raised) - apply whenever labels are allowed. Relaxing settings (stricter_only: false; labels_relaxing) are also
+    chained on the engine key flag (LABEL_FLAG): monitor, off, setting the paranoia level, exclusions for refs listed
+    in labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every ref is its own rule)."""
     labels = build.cfg.labels
     if not labels.allowed:
         return []
@@ -671,8 +691,8 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     scoped_exclusions, global_exclusions = exclusion_rules(build)
     before = [
         HEADER,
+        *engine_auth_rules(engine_key_digests(build.ctx)),  # first: nothing runs on a request without the key
         HOST_NORMALISER,
-        *engine_key_rules(build),
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),
