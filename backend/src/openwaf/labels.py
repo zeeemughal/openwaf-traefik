@@ -12,13 +12,9 @@ from __future__ import annotations
 import re
 from typing import Any, TypedDict
 
-from . import enginekey
 from .config import Labels
 
-NO_KEY = (
-    "no engine key: the engine ignores per-app settings that relax protection - run `openwaf labels key` in the "
-    "backend and set the key as engineKey on the inspecting middleware"
-)
+NO_KEY = "no engine key yet: the engine refuses every request - `openwaf apply` creates it"
 
 
 class Settings(TypedDict, total=False):
@@ -33,6 +29,9 @@ class Ignored(TypedDict):
     setting: str
     value: Any
     reason: str
+    # why, for code (reasons are for people): "order" (inspected earlier in the chain), "chain" (nothing inspects),
+    # "policy" (openwaf.yml labels:), "note" (applies only partly), "key" (needs the right engine key)
+    kind: str
 
 
 class ChainLabels(TypedDict):
@@ -80,23 +79,18 @@ def settings_of(options: dict[str, Any]) -> Settings:
 
 
 def key_problem(options: dict[str, Any], name: str, key_sha1: str | None) -> str:
-    """Why the engine would ignore per-app settings from the inspecting middleware `name` ("" = the key is right).
-    key_sha1: the backend's engine key digest ("" = none; None = not checked). Never returns the key."""
+    """Why the engine would refuse the requests of the inspecting middleware `name` ("" = no problem visible).
+    key_sha1: the backend's engine key digest ("" = none; None = not checked). The key file's content cannot be
+    checked here (the plugin reads it inside the Traefik container): the plugin logs a refused key, and `openwaf
+    test` sees errorStatus instead of a block."""
     if key_sha1 is None:
         return ""
     if not key_sha1:
         return NO_KEY
-    sent = str(_option(options, "engineKey") or "")
-    if not sent:
-        return (
-            f"{name} has no engineKey: the engine ignores per-app settings that relax protection "
-            "(`openwaf labels key` prints the key)"
-        )
-    if enginekey.digest(sent) != key_sha1:
-        return (
-            f"the engineKey of {name} is not the backend's engine key (rotated?): per-app settings that relax "
-            "protection are ignored"
-        )
+    if _option(options, "engineKey"):
+        return f"{name} has an inline engineKey: the plugin refuses that option - use engineKeyFile"
+    if not str(_option(options, "engineKeyFile") or ""):
+        return f"{name} has no engineKeyFile: the engine refuses its requests"
     return ""
 
 
@@ -106,8 +100,8 @@ def analyse(
     """What happens to the per-app settings on a router whose middleware chain is `chain` (None: no OpenWAF
     middleware on it). Mirrors the plugin: settingsOnly instances before the first inspecting instance contribute
     settings (later ones win); the first inspecting instance inspects with its own settings overlaid by them;
-    every later instance is skipped. With `key_sha1` (the backend's engine key digest, "" = none), settings the
-    engine would ignore because the inspecting middleware lacks the right engineKey are reported as ignored.
+    every later instance is skipped. With `key_sha1` (the backend's engine key digest, "" = none), settings of an
+    inspecting middleware the engine refuses (no engineKeyFile, an inline engineKey) are reported as ignored.
     plugin/testdata/label-chains.json holds cases both this function and the plugin's tests run."""
     present = [name for name in chain if name in middlewares]
     if not present:
@@ -126,6 +120,7 @@ def analyse(
                         "reason": f"request already inspected by {out['inspected_by']} (earlier in the chain, e.g. "
                         "the entrypoint): set this app's settings in openwaf.yml `sites:` or use a settingsOnly "
                         "instance before an inspecting one",
+                        "kind": "order",
                     }
                 )
             continue
@@ -145,13 +140,19 @@ def analyse(
         out["settings_from"] = [*pending, *([name] if own else [])]
         out["requested"] = merged
         problem = key_problem(options, name, key_sha1)
+        out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, policy)
         if problem and policy.allowed and not policy.stricter_only:
-            # without the right key only what tightens protection applies (as with stricter_only)
-            out["applied"], ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
-            out["ignored"] = [{**item, "reason": problem} for item in ignored if "only where" not in item["reason"]]
-            out["ignored"] += [item for item in ignored if "only where" in item["reason"]]
-        else:
-            out["applied"], out["ignored"] = _apply_policy(merged, relaxed_by_settings, policy)
+            # without the right key only what tightens protection applies (as with stricter_only): what the key
+            # would add is reported as a key problem; everything else keeps its own reason
+            strict, strict_ignored = _apply_policy(merged, relaxed_by_settings, Labels(stricter_only=True))
+            lost: list[Ignored] = [
+                {"setting": key, "value": value, "reason": problem, "kind": "key"}
+                for key, value in out["applied"].items()
+                if strict.get(key) != value
+            ]
+            notes = [item for item in strict_ignored if item["kind"] == "note"]
+            out["applied"], ignored = strict, [*lost, *ignored, *notes]
+        out["ignored"] = ignored
     if not out["inspected_by"] and pending:
         out["settings_from"] = pending
         out["ignored"].append(
@@ -160,6 +161,7 @@ def analyse(
                 "value": None,
                 "reason": "no inspecting OpenWAF middleware after the settingsOnly instance: requests on this router "
                 "are not inspected",
+                "kind": "chain",
             }
         )
     return out
@@ -170,8 +172,8 @@ def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) 
     applied: Settings = {}
     ignored: list[Ignored] = []
 
-    def ignore(setting: str, value: Any, reason: str) -> None:
-        ignored.append({"setting": setting, "value": value, "reason": reason})
+    def ignore(setting: str, value: Any, reason: str, kind: str = "policy") -> None:
+        ignored.append({"setting": setting, "value": value, "reason": reason, "kind": kind})
 
     for key in ("fail_open", "skip_static_files"):  # plugin-side: an inspecting instance's own options always apply
         if requested.get(key):
@@ -197,7 +199,9 @@ def _apply_policy(requested: Settings, from_settings: set[str], policy: Labels) 
         else:
             applied["paranoia"] = paranoia
             if policy.stricter_only:  # the engine rule raises the level only
-                ignore("paranoia", paranoia, "labels.stricter_only: applies only where the site's level is lower")
+                ignore(
+                    "paranoia", paranoia, "labels.stricter_only: applies only where the site's level is lower", "note"
+                )
     refs = requested.get("exclude_rules") or []
     if refs and policy.stricter_only:
         ignore("exclude_rules", refs, "labels.stricter_only: no exclusions")

@@ -9,7 +9,10 @@ U=http://127.0.0.1:8000           # protected entrypoint (Traefik -> OpenWAF plu
 BARE=http://127.0.0.1:8001        # entrypoint without WAF (comparison only)
 SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 TOKEN=e2e-test-token-not-a-secret  # REST API token of the e2e backend (test only)
-ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # the backend's engine key = engineKey of waf@file (test only)
+ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
+WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
+# small helper container (an image the stack pins anyway): runs deploy/engine-key.sh as root, like `sudo` on a server
+HELPER_IMAGE=nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
 : "${pass:=0}" "${fail:=0}"
 
 result() { # NAME RC [DETAIL] - count and print one check
@@ -55,11 +58,20 @@ client_ip() { # the IP the engine sees for requests from this host
 }
 
 stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an attack through Traefik
+  if [ -d run/dynamic/openwaf ]; then # owned by uid 999 since the last run (engine-key.sh as root): remove it as root
+    docker run --rm -v "$PWD/run/dynamic:/d" "$HELPER_IMAGE" rm -rf /d/openwaf >/dev/null 2>&1
+  fi
   rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
   cp ../../engine/rules/*.conf run/rules/ && cp dynamic/*.yml run/dynamic/
-  sed -i.bak "s/@ENGINE_KEY@/$ENGINE_KEY/" run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
-  printf '%s\n' "$ENGINE_KEY" > run/engine-key   # mounted into the backend (OPENWAF_ENGINE_KEY_FILE)
-  chmod -R a+rwX run
+  mkdir -p run/dynamic/openwaf run/dynamic/wrongkey
+  printf '%s\n' "$ENGINE_KEY" > run/dynamic/openwaf/engine-key
+  printf '%s\n' "$WRONG_KEY" > run/dynamic/wrongkey/engine-key
+  chmod -R a+rwX run # shared run dirs (engine uid 999, backend uid 999, this user) - the key dir is set up below
+  # the engine key in a subdirectory of Traefik's dynamic configuration dir (the plugin's engineKeyFile; the backend
+  # mounts only that subdirectory), and its digest in the engine's initial rules: the documented engine-only setup,
+  # run as root (sudo on a server) - the key dir and file then belong to the backend (999:999, 755 / 600)
+  docker run --rm -v "$PWD/run:/e2e" -v "$PWD/../../deploy/engine-key.sh:/engine-key.sh:ro" "$HELPER_IMAGE" \
+    sh /engine-key.sh /e2e/dynamic/openwaf /e2e/rules >/dev/null || { echo "engine-key.sh failed"; exit 1; }
   local out
   out=$(dc up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; dc logs --tail 50; exit 1; }
   local _

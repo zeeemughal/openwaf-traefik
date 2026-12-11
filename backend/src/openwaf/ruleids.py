@@ -8,7 +8,6 @@ overlap.
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 
 
@@ -49,25 +48,22 @@ RATE_SHARED = (4104002, 4104003)  # static flag reset, static flag (same ids as 
 # Rate limit counters are stored per client IP in ModSecurity persistent collections. One SDBM record holds about
 # 1 KB: measured in the e2e engine, 13 counters fit next to the built-in fields with an IPv6 key and 7-digit values,
 # 14 do not - and an oversized record is silently not stored (the IP is never counted). So the rules are spread over
-# three collections that can be keyed by the client IP, at most RATE_RULES_PER_COLLECTION enabled rules each (headroom
-# for longer keys, counters and variables of a removed rule until they expire). `ip` is left to the CRS (its default
+# three collections that can be keyed by the client IP, at most RATE_RULES_PER_COLLECTION rules each (headroom for
+# longer keys, counters and variables of a removed rule until they expire). `ip` is left to the CRS (its default
 # collections, DoS plugins: if OpenWAF opened `ip` first, their initcol would be ignored and their variables would
-# land in OpenWAF's record). A rule's collection depends on its name only (rate_collection), so editing, disabling or
-# removing other rules never moves its counter (and never lifts a ban).
+# land in OpenWAF's record). A rule's collection is stored in openwaf.yml (`rate_limits[].collection`): assigned to
+# the least-full collection when the rule is created, never changed - editing, disabling or removing other rules
+# never moves a counter (and never lifts a ban).
 RATE_COLLECTIONS = {"resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
 RATE_RULES_PER_COLLECTION = 10
 
 
-def rate_collection(name: str) -> str:
-    """The collection of the rate limit rule called `name` (case-insensitive; stable while the name stays)."""
-    digest = int(hashlib.sha256(("collection:" + name.lower()).encode()).hexdigest(), 16)
-    return list(RATE_COLLECTIONS)[digest % len(RATE_COLLECTIONS)]
-
-
 RATE_IDS_PER_RULE = 5  # rule n: BLOCKS["rate_limits"].id(n) + 0..4 (scope, start window, count, first hit, repeats)
 LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
+# engine authentication - the first rules of openwaf-before.conf (engine/rules/openwaf-before.conf uses the same ids)
 LABEL_KEY_SANITISE = 4108005  # mask X-OpenWAF-Key in the audit log (always)
-LABEL_KEY = 4108006  # the request carries the engine key: tx.openwaf_labels = 1
+LABEL_KEY = 4108006  # the request carries the engine key (current or previous during a rotation): tx.openwaf_auth = 1
+# (4108007 was the refusal rule; the refusal is now the gate in engine/waf-vhosts.conf, outside ModSecurity)
 LABEL_MODE = {"block": 4108002, "monitor": 4108003, "off": 4108004}
 LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}  # stricter_only: false - set (needs the key)
 # raise-only paranoia (no engine key needed: it only tightens the client's own request): blocking, then detection

@@ -76,9 +76,9 @@ def test_error_paths_name_the_field():
     assert str(e.value).startswith("sites.app.example.com.mode:")
 
 
-def test_custom_rules_continuation_lines_allowed():
-    c = config.loads('custom_rules: |\n  SecRule ARGS "@rx x" \\\n      "id:10001,phase:2,deny"\n')
-    assert "id:10001" in c.custom_rules
+def test_custom_rules_continuation_lines_refused():
+    with pytest.raises(config.ConfigError, match="continuation line"):
+        config.loads('custom_rules: |\n  SecRule ARGS "@rx x" \\\n      "id:10001,phase:2,deny"\n')
 
 
 def test_missing_file_means_defaults(tmp_path):
@@ -105,3 +105,59 @@ ARABIC_942100 = "\u0669\u0664\u0662\u0661\u0660\u0660"
 def test_validation_is_ascii_and_anchored_at_the_very_end(data):
     with pytest.raises(ConfigError):
         config.parse(data)
+
+
+# review of #13 (2), nit: custom rules must not open the rate limits' collections
+@pytest.mark.parametrize(
+    "rule",
+    [
+        'SecAction "id:10010,phase:1,pass,nolog,initcol:resource=%{REMOTE_ADDR}"',
+        'SecAction "id:10010,phase:1,pass,nolog,initcol: Session=x"',
+        'SecAction "id:10010,phase:1,pass,nolog,setsid:%{REQUEST_COOKIES.s}"',
+        'SecAction "id:10010,phase:1,pass,nolog,setuid:%{ARGS.u}"',
+    ],
+)
+def test_custom_rules_cannot_open_the_rate_limit_collections(rule):
+    with pytest.raises(ConfigError, match="not allowed"):
+        config.parse({"custom_rules": rule})
+    config.parse({"custom_rules": 'SecAction "id:10011,phase:1,pass,nolog,initcol:global=global"'})  # others fine
+
+
+def test_an_invalid_key_file_is_logged_once(tmp_path, caplog):
+    from openwaf import enginekey
+
+    path = tmp_path / "engine-key"
+    path.write_text("short\n")
+    for _ in range(3):
+        assert enginekey.read(str(path)) == ""
+    assert caplog.text.count("engine key") == 1
+
+
+# review of #15, L4: quoted forms, setrsc, writes to the collections, and OpenWAF's own rule ids
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "SecAction \"id:10010,phase:1,pass,nolog,initcol:'resource=x'\"",
+        'SecAction "id:10010,phase:1,pass,nolog,setrsc:x"',
+        'SecAction "id:10010,phase:1,pass,nolog,setvar:resource.foo=0"',
+        "SecAction \"id:10010,phase:1,pass,nolog,setvar:'session.x=1'\"",
+        'SecAction "id:10010,phase:1,pass,nolog,setvar:!user.x"',
+        'SecAction "id:10010,phase:1,pass,nolog,expirevar:resource.rl428821=1"',
+        "SecRuleRemoveById 4104004",
+        "SecRuleRemoveById 900000-4199999",
+        'SecRuleUpdateActionById 4104013 "pass"',
+        'SecRuleUpdateTargetById 4106005 "!REMOTE_ADDR"',
+    ],
+)
+def test_custom_rules_cannot_touch_openwaf_rules_or_counters(rule):
+    with pytest.raises(ConfigError, match=r"not allowed|OpenWAF.s own rules"):
+        config.parse({"custom_rules": rule})
+
+
+def test_custom_rules_may_still_tune_crs_and_their_own_variables():
+    rules = (
+        "SecRuleRemoveById 942100 920350-920359\n"
+        'SecAction "id:10012,phase:1,pass,nolog,setvar:tx.my_flag=1,setvar:ip.mine=1"\n'
+        'SecRuleUpdateTargetById 942100 "!ARGS:comment"\n'
+    )
+    config.parse({"custom_rules": rules})

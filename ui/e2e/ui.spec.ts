@@ -204,7 +204,7 @@ test('a change made elsewhere after the preview: refused, previewed again', asyn
   const first = config.exclusions.findIndex((e: { comment: string }) => e.comment === 'e2e-m1');
   expect((await request.delete(`/api/exclusions/${first}`, { headers: auth })).status()).toBe(200);
   await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
-  await expect(dialog).toContainText('openwaf.yml changed since this preview');
+  await expect(dialog).toContainText('openwaf.yml or the rules generated from it changed since this preview');
   await dialog.getByRole('button', { name: 'Preview again' }).click();
   // the exclusion shown (913100) is no longer at that position: the new preview says so, nothing can be applied
   await expect(dialog).toContainText('is not the expected one');

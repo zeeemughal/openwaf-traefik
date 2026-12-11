@@ -52,7 +52,9 @@ describe('ChangeDialog', () => {
     render(ChangeDialog, { title: 'Remove exclusion #0', preview, commit, onclose });
     await fireEvent.click(await screen.findByRole('button', { name: 'Apply change' }));
     expect(commit).toHaveBeenLastCalledWith('old');
-    expect(await screen.findByText(/openwaf.yml changed since this preview/)).toBeTruthy();
+    expect(
+      await screen.findByText(/openwaf.yml or the rules generated from it changed since this preview/),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Apply change' })).toBeNull(); // only "Preview again"
     expect(onclose).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview again' }));

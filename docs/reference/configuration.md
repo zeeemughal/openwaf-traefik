@@ -151,34 +151,12 @@ What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`,
 only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
 `openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
 
-**Engine key (required for per-app settings that relax protection).** The engine applies relaxing per-app settings
-only on requests that carry the engine key, sent by the inspecting middleware (plugin option `engineKey`, header
-`X-OpenWAF-Key`). Without it, an older plugin or any other proxy in front of the engine that forwards a client's own
-`X-OpenWAF-Mode: off` would let the client switch the WAF off (with `stricter_only: false`). Set it up once:
-
-```
-docker exec openwaf-backend openwaf labels key        # creates the key (first time) and prints it
-```
-
-and put it on the inspecting middleware in Traefik's dynamic configuration ([`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml)):
-`engineKey: <key>`. The key file is `$OPENWAF_DATA/engine-key` (0600, `OPENWAF_ENGINE_KEY_FILE` to use another one,
-e.g. a Docker secret). The key is needed for settings that **relax** protection (`mode: monitor|off`, exclusions,
-setting a lower paranoia level, `failOpen` / `skipStaticFiles` from settings instances): without the right key
-they are ignored (fail safe). Settings that only **tighten** protection (`mode: block`, a higher paranoia level)
-apply without a key - whoever sends them only tightens their own request - so an app's `mode: block` keeps working
-during an upgrade or a key rotation. `openwaf status` and the UI overview warn when discovered apps have settings
-that are ignored for a missing or wrong key. The generated rules contain only the key's SHA-1; the engine
-masks the header in its audit log, the collector never stores it, and no REST / MCP answer or audit entry contains
-it (only `openwaf labels key` on the CLI prints it). Rule files written by hand (without the backend) should keep the
-`sanitiseRequestHeader:X-OpenWAF-Key` line of `engine/rules/openwaf-before.conf` when the plugin sends a key. `openwaf labels key --new` replaces it: the new key is stored only after
-the rules with it were applied (if the engine rejects them, the old key and rules stay); update `engineKey` in
-Traefik right after - until then relaxing per-app settings are ignored. A key file that is not a valid key is never
-overwritten by `openwaf labels key` (fix it, or replace it with `--new`). The key is in Traefik's
-dynamic configuration (file, API / dashboard): keep those private like any other Traefik secret. Plugin version:
-this repository's `plugin/` from this change on, or the first catalog (`traefik-openwaf`) release with `engineKey`
-(after v0.1.0); older plugins send no key, so their relaxing label settings are ignored (tightening ones still
-apply). `openwaf sites` reports an
-inspecting middleware without `engineKey` or with a different one.
+Per-app settings reach the engine only from the plugin: every engine request must carry the [engine
+key](#engine-key). Settings that **relax** protection (`mode: monitor|off`, exclusions, setting a lower paranoia
+level, `failOpen` / `skipStaticFiles` from settings instances) apply only with `stricter_only: false`; settings that
+only **tighten** it (`mode: block`, a higher paranoia level) apply whenever labels are `allowed`. `openwaf status` and
+the UI overview warn when discovered apps have settings that are ignored because their inspecting middleware has no
+`engineKeyFile`.
 
 | Option | Default | Meaning |
 |---|---|---|

@@ -18,11 +18,13 @@ matched URL-decoded and normalised. Rule ids come from the named blocks in rulei
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import countries, ruleids
 from .config import HOST_RE, AccessRule, Config, Exclusion, RateLimit
+from .config import custom_rule_patterns as config_patterns
 from .ruleids import BLOCKS
 from .sites import domains_for, site_hosts
 from .util import esc, rx_escape
@@ -32,7 +34,12 @@ LISTS_DIR = "openwaf-lists"
 CONFIG_FILE = "openwaf-config.conf"
 BEFORE = "openwaf-before.conf"
 AFTER = "openwaf-after.conf"
-CONF_FILES = (CONFIG_FILE, BEFORE, AFTER)
+# the engine key gate's accepted digests: included by engine/waf-vhosts.conf (the outer, ModSecurity-free layer); the
+# name matches none of the CRS plugin include patterns (*-config / *-before / *-after.conf), so ModSecurity never
+# reads it
+GATE = "openwaf-gate.conf"
+GATE_NO_KEY = "^no-engine-key-yet$"  # matches no SHA-1: every request is refused (also engine/waf-vhosts.conf)
+CONF_FILES = (CONFIG_FILE, BEFORE, AFTER, GATE)
 DEFAULT_LISTS_PATH = "/etc/modsecurity.d/owasp-crs/plugins/" + LISTS_DIR
 CUSTOM_MARKER = "# ---- custom rules ----"  # custom rules are appended after this line, last in openwaf-before.conf
 PRIVATE_NETS = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1", "fc00::/7"]
@@ -59,17 +66,18 @@ STATIC_EXTENSIONS = ("css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "we
                      "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3", "ogg", "wav")  # fmt: skip
 SCRIPT_EXTENSIONS = ("php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar", "pl", "py", "cgi", "fcgi",
                      "asp", "aspx", "asmx", "ashx", "axd", "svc", "jsp", "jspx", "do", "action", "cfm",
-                     "shtml")  # fmt: skip
+                     "shtml", "dll", "exe", "cfc", "cfml", "asa", "cer", "rb")  # fmt: skip
 STATIC_RX = r"\.(?:" + "|".join(STATIC_EXTENSIONS) + ")$"
 SCRIPT_SEGMENT_RX = r"\.(?:" + "|".join(SCRIPT_EXTENSIONS) + r")\.*/"  # trailing dots: Windows drops them
-NOT_STATIC_RX = SCRIPT_SEGMENT_RX + "|;|%"  # %: still encoded after decoding (encoded twice)
+# %: still encoded after decoding (encoded twice); whitespace, ':', control characters (Windows / IIS drop or read them)
+NOT_STATIC_RX = SCRIPT_SEGMENT_RX + r"|;|%|[\x00-\x20\x7f:]"
 RATE_SENTINEL = 9000000  # counter value of an episode already logged (> every limit + concurrency; 7 digits)
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
 # per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
 # rules act on them only together with the engine key (enginekey.py)
 LABEL_KEY_HEADER = "REQUEST_HEADERS:X-OpenWAF-Key"
-LABEL_FLAG = ("TX:OPENWAF_LABELS", "@eq 1", "t:none")  # set by the key rule
+LABEL_FLAG = ("TX:OPENWAF_AUTH", "@eq 1", "t:none")  # set by the engine key rule (every request that gets this far)
 LABEL_MODE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Mode"
 LABEL_PARANOIA_HEADER = "REQUEST_HEADERS:X-OpenWAF-Paranoia"
 LABEL_EXCLUDE_HEADER = "REQUEST_HEADERS:X-OpenWAF-Exclude"  # ",942100,tag:attack-sqli,"
@@ -88,7 +96,8 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
-    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = per-app settings are ignored
+    engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = no key: the engine refuses every request
+    engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
 
 
 @dataclass
@@ -414,30 +423,48 @@ def site_rules(build: _Build) -> list[str]:
     return out
 
 
-def engine_key_rules(build: _Build) -> list[str]:
-    """Before everything that may `allow`: mask the engine key in the audit log (always - also when no key is
-    configured, a plugin may still send one), and mark requests that carry the right key (tx.openwaf_labels = 1).
-    The rule holds the key's SHA-1, not the key."""
+def engine_key_digests(ctx: Context) -> list[str]:
+    """The digests the engine accepts: the current key's, and the previous key's during a rotation."""
+    return [d for d in dict.fromkeys([ctx.engine_key_sha1, ctx.engine_key_previous_sha1]) if d]
+
+
+def engine_auth_rules(digests: list[str]) -> list[str]:
+    """The first rules of openwaf-before.conf (inner layer; shared with engine/rules/openwaf-before.conf).
+
+    Engine authentication itself is not here: the outer layer of engine/waf-vhosts.conf (the gate, ModSecurity off)
+    refuses every request without a valid key with 511 before ModSecurity sees it (gate_conf). Behind it every request
+    carries the key; these rules mask the header in the audit log and set tx.openwaf_auth when it holds an accepted
+    key - the flag the label rules that relax protection are chained on. The rules hold only SHA-1 digests."""
+    header = LABEL_KEY_HEADER.split(":", 1)[1]
     out = [
-        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,'
-        f'sanitiseRequestHeader:{LABEL_KEY_HEADER.split(":", 1)[1]}"'
+        f'SecAction "id:{ruleids.LABEL_KEY_SANITISE},phase:1,t:none,pass,nolog,sanitiseRequestHeader:{header}"',
     ]
-    digest = build.ctx.engine_key_sha1
-    if labels_relaxing(build):
+    if digests:
         out.append(
-            f'SecRule {LABEL_KEY_HEADER} "@streq {digest}" "id:{ruleids.LABEL_KEY},phase:1,t:none,t:sha1,t:hexEncode,'
-            'pass,nolog,setvar:tx.openwaf_labels=1"'
+            f'SecRule {LABEL_KEY_HEADER} "@rx ^(?:{"|".join(digests)})$" "id:{ruleids.LABEL_KEY},phase:1,t:none,'
+            't:sha1,t:hexEncode,pass,nolog,setvar:tx.openwaf_auth=1"'
         )
     return out
 
 
+def gate_conf(digests: list[str]) -> str:
+    """openwaf-gate.conf: the digests the engine key gate accepts (current, and the previous key during a rotation).
+    Apache's `sha1()` of X-OpenWAF-Key must match. Digests only, never the key; no digest = nothing matches."""
+    rx = "^(?:" + "|".join(digests) + ")$" if digests else GATE_NO_KEY
+    return (
+        "# Generated by OpenWAF for Traefik - the engine key gate (engine/waf-vhosts.conf); do not edit\n"
+        f'Define OPENWAF_KEY_RX "{rx}"\n'
+    )
+
+
 def labels_relaxing(build: _Build) -> bool:
     """Label settings that relax protection (monitor, off, exclusions, setting a lower paranoia level, failOpen /
-    skipStaticFiles from settings instances) are generated only when openwaf.yml allows them and the engine key is
-    set - they apply only on requests that carry the key. Settings that tighten protection (mode=block, a higher
-    paranoia level) need no key: whoever sends them only tightens the inspection of their own request."""
+    skipStaticFiles from settings instances) are generated only when openwaf.yml allows them (stricter_only: false)
+    and an engine key is set. Every request that reaches them carries the engine key (engine_auth_rules); they are
+    also chained on the key flag (LABEL_FLAG): the gate in engine/waf-vhosts.conf lets only requests with an
+    accepted key through, and the inner key rule (engine_auth_rules) confirms it for these rules."""
     labels = build.cfg.labels
-    return labels.allowed and not labels.stricter_only and bool(build.ctx.engine_key_sha1)
+    return labels.allowed and not labels.stricter_only and bool(engine_key_digests(build.ctx))
 
 
 def relax_rule(build: _Build) -> list[str]:
@@ -482,7 +509,7 @@ def rate_rules(build: _Build) -> list[str]:
     keys = [rate_key(rule) for rule in rules]
     if len(set(keys)) != len(keys):  # 24-bit name hashes: practically never, but never silently share a counter
         raise GenerateError("two rate limit names have the same counter key - rename one of them")
-    collection_of = [ruleids.rate_collection(rule.name) for rule in rules]
+    collection_of = [rule.collection or "resource" for rule in rules]  # always set by config validation
     out = ["SecMarker OPENWAF_RATE_BEGIN"]
     static_reset, static_flag = ruleids.RATE_SHARED
     if any(not rule.count_static for rule in rules):
@@ -561,9 +588,9 @@ def label_rules(build: _Build) -> list[str]:
     `labels:`. Run after the global and per-site settings (labels win), before the monitor threshold rule.
 
     Tightening settings - mode=block and a higher paranoia level (blocking and detection level are each only
-    raised) - apply without the engine key (labels_relaxing explains why). Relaxing settings (stricter_only: false)
-    apply only on requests with the engine key (LABEL_FLAG): monitor, off, setting the paranoia level, exclusions for
-    refs listed in labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every ref is its own rule)."""
+    raised) - apply whenever labels are allowed. Relaxing settings (stricter_only: false; labels_relaxing) are also
+    chained on the engine key flag (LABEL_FLAG): monitor, off, setting the paranoia level, exclusions for refs listed
+    in labels.exclude_rules (ModSecurity does not expand macros in ctl:, so every ref is its own rule)."""
     labels = build.cfg.labels
     if not labels.allowed:
         return []
@@ -670,8 +697,8 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     scoped_exclusions, global_exclusions = exclusion_rules(build)
     before = [
         HEADER,
+        *engine_auth_rules(engine_key_digests(build.ctx)),  # first: nothing runs on a request without the key
         HOST_NORMALISER,
-        *engine_key_rules(build),
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),
@@ -693,7 +720,36 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     build.files[CONFIG_FILE] = config_conf(cfg)
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"
+    build.files[GATE] = gate_conf(engine_key_digests(build.ctx))
     return build.files
+
+
+OWN_TAG_RE = re.compile(r"\btag:'([^']*)'")
+OWN_MSG_RE = re.compile(r"\bmsg:'([^']*)'")
+
+
+def custom_rule_conflicts(files: dict[str, str], custom_rules: str) -> list[str]:
+    """Custom rules that select rules by tag or msg (SecRuleRemoveByTag / ...ByMsg, SecRuleUpdateTargetByTag /
+    ...ByMsg, ctl:ruleRemove*ByTag / ...ByMsg) must not select one of OpenWAF's generated rules (e.g.
+    `SecRuleRemoveByMsg Direct` removes the direct-IP rule). Their patterns are literal text (config._check_actions
+    refuses regex characters), so a substring test decides exactly what the engine's regex would match. The engine
+    authentication rules have neither tag nor msg, so nothing selects them (verified in the engine; every apply also
+    checks authentication against the running engine)."""
+    own = without_custom_rules(files)
+    values: dict[str, set[str]] = {"tag": set(), "msg": set()}
+    for name, text in own.items():
+        if name.endswith(".conf"):
+            values["tag"].update(OWN_TAG_RE.findall(text))
+            values["msg"].update(OWN_MSG_RE.findall(text))
+    problems = []
+    for no, what, kind, pattern in config_patterns(custom_rules):
+        hits = sorted(value for value in values[kind] if pattern and pattern in value)
+        if hits or not pattern:
+            problems.append(
+                f"custom rules line {no}: {what} {pattern!r} would also match OpenWAF's own rules ({kind} "
+                f"{hits[0] if hits else 'every'!r}) - narrow the text, or configure OpenWAF's rules in openwaf.yml"
+            )
+    return problems
 
 
 def without_custom_rules(files: dict[str, str]) -> dict[str, str]:

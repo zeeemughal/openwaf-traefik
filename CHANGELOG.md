@@ -1,8 +1,7 @@
 # Changelog
 
 All notable changes to this project are documented here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions will follow [Semantic Versioning](https://semver.org/)
-once there is a first release.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
@@ -14,18 +13,74 @@ once there is a first release.
   `docs/dokploy.md`, `docs/ui.md` and `docs/DESIGN.md` are now under `docs/reference/`, `docs/getting-started/`,
   `docs/guides/` and `docs/architecture/`.
 
-### Review of #10 and #11 (security and correctness fixes)
+## [0.1.0] - YYYY-MM-DD
+
+First release.
+
+### Release
+- **Engine authentication (breaking for every install and the plugin):** any container on Traefik's network (on
+  Dokploy: every app) could call the engine directly with a forged `X-Real-Ip`, get any visitor rate-limited or
+  banned and store forged events under any address; and the plugin's inline `engineKey` was readable through
+  Traefik's API. Now **every** plugin -> engine request carries the engine key, and the engine's **key gate** - an
+  Apache layer on the public ports with ModSecurity off, in front of an inner listener on 127.0.0.1 that runs every
+  rule - refuses everything else with **511** + `X-OpenWAF-Engine-Auth: refused` before ModSecurity sees it: no rate
+  counter, ban or log entry, and no ModSecurity directive (custom rules included) can remove or imitate the check (`engine/waf-vhosts.conf` changed -
+  mount the new file; the digests are in the generated `openwaf-gate.conf`). The plugin treats only that answer as
+  "engine unavailable"; a 511 from inside the engine is a block. The plugin reads the key from a file (**`engineKeyFile`**, re-read when it changes, no Traefik
+  restart) in a subdirectory of Traefik's dynamic configuration directory; the backend writes it there
+  (**`OPENWAF_KEY_DIR`** in `deploy/.env`, mounted at `/engine-key`, required by `deploy/docker-compose.yml`) on its
+  first `openwaf apply`. **The inline `engineKey` option was removed** (the plugin refuses it); `engineKeyFile` is
+  accepted only on file-provider (`@file`) middlewares, so an app's labels cannot send the key to their own server.
+  A missing or wrong key is "engine unavailable" (`errorStatus` / `failOpen`, logged as an authentication failure),
+  never a block of every visitor. New: `openwaf key [--rotate]` (rotation without a failed request: the previous key
+  stays accepted for `OPENWAF_KEY_ROTATION_GRACE`, default 300 s; `openwaf labels key [--new]` is an alias; the key is
+  never printed), `deploy/engine-key.sh` (engine without the backend), `openwaf status` warns when the key is visible
+  in Traefik's API, when a middleware has an inline `engineKey` or no `engineKeyFile`, and about an overdue rotation.
+  Status 511 is reserved (no deny status, no `status:511` / `setenv:OPENWAF_*` in custom rules). Until the
+  backend's first apply (or `deploy/engine-key.sh`) writes `openwaf-gate.conf`, the gate refuses every request. Needs this
+  repository's plugin or the catalog plugin **v0.2.0** (v0.1.0 sends no key). e2e: forged requests from another
+  container (no 429, no event), the key not in `/api/rawdata` / `/api/http/middlewares`, wrong / missing key, key
+  rotation under load with 0 failed requests. **Every apply proves engine authentication** against the running
+  engine (`OPENWAF_ENGINE_URL`): a request without the key must get 511, one with it must not - otherwise the apply is
+  rolled back and `openwaf status` reports `engine authentication not enforced` (a safety net behind the gate). Custom rules: continuation lines are
+  refused (the lines checked are the lines loaded), ids are parsed like Apache does (quoted ids, lists, ranges,
+  `ctl:ruleRemove*`), a `status` must be 3 plain digits and not 511, tag / msg selectors must be literal text not
+  found in the generated rules (protecting OpenWAF's other rules; authentication no longer depends on it) - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
+  engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
+  Docs: [configuration](docs/configuration.md#engine-key),
+  [Dokploy](docs/dokploy.md).
+- Images on GHCR, built for linux/amd64 and linux/arm64 by the `v*` tag: `ghcr.io/zeeemughal/openwaf-backend:0.1.0`
+  and `ghcr.io/zeeemughal/openwaf-ui:0.1.0`. `deploy/docker-compose.yml` uses them; `deploy/docker-compose.build.yml`
+  builds both from the source tree instead. The engine and `openwaf-allow` stay the official images, pinned by
+  digest. The Traefik plugin: this repository's `plugin/` (local plugin) - the catalog repo `traefik-openwaf` needs
+  the plugin of this release for per-app settings that relax protection.
+- `deploy/docker-compose.yml` passes every backend setting on from `.env` (`OPENWAF_TEST_URL`, `OPENWAF_MCP_*`,
+  `OPENWAF_LISTS_UPDATE_*`, `OPENWAF_API_ACTOR_HEADER`, ...; empty = the default - an empty variable now means the
+  default everywhere). `deploy/docker-compose.mcp.yml` enables MCP over HTTP for an AI client through an SSH tunnel
+  (published on 127.0.0.1:8091, only that Host accepted). MCP over HTTP needs a token of at least 16 characters,
+  like the REST API.
+- The engine's request body limits can be set in `.env` (advanced; the defaults are the image's own):
+  `MODSEC_REQ_BODY_NOFILES_LIMIT` (128 KiB), `MODSEC_REQ_BODY_LIMIT` (12.5 MiB), `MODSEC_ARGUMENTS_LIMIT` (1000).
+  **Known limitation:** a body without files (JSON, form, text) larger than 128 KiB gets 413 from the engine, and
+  one with more than 1000 fields gets 400 - until the body handling is designed. e2e covers the limits, a 5 MB
+  multipart upload, WebSocket echo both ways (frames after the upgrade are not inspected - only the handshake) and
+  server-sent events through the plugin.
 - **Rate limits** stopped counting an IP once its counters no longer fitted ModSecurity's per-IP record (~1 KB; 8
   rules on one path were enough, verified in the engine). One counter per rule, in one of three IP-keyed
-  collections chosen by the rule's name (editing other rules never resets a counter or lifts a ban; `ip` is left to
-  the CRS); at most **30** rules (was 50), at most 10 enabled per collection (a clear validation error). The first request *over* the limit is logged and starts the ban
+  collections, assigned when the rule is created and stored in openwaf.yml as `collection` (editing other rules
+  never resets a counter or lifts a ban; `ip` is left to the CRS); at most **30** rules (was 50), any names.
+  **Upgrade note:** the counters move to the new collections, so every rate-limit counter starts from zero once and
+  running bans end at the upgrade. The first request *over* the limit is logged and starts the ban
   (parallel requests can make the counter skip values). `Retry-After` is the time left; a `penalty` shorter than the window
   is honoured; methods are matched exactly; `/api/x;.js` is not a static file.
 - **Lists**: downloaded lists are checked before they are applied: no special-purpose / private ranges, no
   prefixes wider than /8 / /16 (also after merging), no update that adds or removes more than half of the entries,
-  removes more than half of the addresses or adds more than a /8 / /32 of address space. A refused update is shown
-  in `openwaf status` and the UI and applied only with `--accept-large-change NAME` (REST / MCP
-  `accept_large_change`, UI **Accept new list…**); `force` only downloads again. The
+  removes more than half of the addresses or adds more address space than half of the list's (at least a /16 /
+  /44, at most a /8 / /32 - an exemption list such as the crawlers cannot grow by a /8); a country database that
+  moves more than 10% of the IPv4 addresses to other countries. A refused update is kept for review
+  (`lists/<name>.refused.txt`, its SHA-256 in the state), shown in `openwaf status` and the UI, and applied only
+  with `--accept-large-change NAME` (REST / MCP `accept_large_change`, UI **Accept new list…**) - exactly that
+  content, never more than four /8s / a /20 of new space; `force` only downloads again. The
   automatic update applies the config as it is after the downloads; a damaged scheduler state no longer stops it;
   `OPENWAF_LISTS_UPDATE_INTERVAL` is at least 3600.
 - **Per-app settings that relax protection need the engine key** (breaking for label users of `stricter_only: false`;
@@ -33,7 +88,8 @@ once there is a first release.
   settings are ignored for a missing or wrong key): the engine applied `X-OpenWAF-*` headers
   from anybody who reached it - with the catalog plugin v0.1.0 (it does not strip them) or another proxy in front,
   a client could send `X-OpenWAF-Mode: off`. The generated label rules now act only on requests with the backend's
-  engine key (`openwaf labels key`, plugin option `engineKey`); without a key file no label rule is generated. The
+  engine key (`openwaf labels key`, then plugin option `engineKey` - replaced by `engineKeyFile`, see engine
+  authentication above); without a key file no label rule is generated. The
   engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
   plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
   `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key
@@ -48,6 +104,14 @@ once there is a first release.
   stores the new key only after the rules with it were applied, and never overwrites an invalid key file. An apply
   preview's `config_hash` also covers the generated rules (lists, key); the UI refuses to confirm a preview without
   one. The audit actor from `OPENWAF_API_ACTOR_HEADER` cannot contain `@`.
+- `openwaf labels key` runs entirely under the apply lock (concurrent calls never make two keys); a new key file is
+  moved into place only after its rules were applied, and if that fails the previous key's rules are applied again.
+  An invalid key file is logged once, not every collector round. `openwaf status` asks the Traefik API for the label
+  check at most once a minute. `skipStaticFiles` / rate-limit static files also exclude whitespace, `:` and control
+  characters and `.dll`, `.exe`, `.cfc`, `.cfml`, `.asa`, `.cer`, `.rb` before the file name. Custom rules cannot
+  open the rate limits' collections (`initcol:resource|session|user`, `setsid`, `setuid`). The actor header keeps
+  users apart (`@` becomes `_at_`). Ignored label settings carry a `kind` (`key`, `policy`, `note`, `order`,
+  `chain`).
 - Label `paranoia` under `stricter_only` never lowers a site's detection paranoia level.
 - **REST API: a change is bound to its preview** - dry runs return `config_hash`, the real change takes
   `?expect=<hash>` and is refused with 409 (`stale_preview`) if `openwaf.yml` changed in between (the UI could remove an exclusion

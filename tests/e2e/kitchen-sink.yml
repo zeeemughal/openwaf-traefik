@@ -23,8 +23,7 @@ exclusions:
   - {rules: [920350]}
   - {rules: [tag:attack-xss], target: "REQUEST_COOKIES:pref"}
 custom_rules: |
-  SecRule REQUEST_HEADERS:X-Custom "@streq block" \
-      "id:10001,phase:1,deny,status:403,log,msg:'custom rule'"
+  SecRule REQUEST_HEADERS:X-Custom "@streq block" "id:10001,phase:1,deny,status:403,log,msg:'custom rule'"
 sites:
   app.localhost: {mode: block, paranoia: 3, aliases: [www.app.localhost]}
   monitor.localhost: {mode: monitor}

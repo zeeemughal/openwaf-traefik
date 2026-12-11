@@ -47,11 +47,10 @@ from .choices import (
 from .config import RATE_DEFAULTS, ConfigError
 from .generator import GenerateError
 from .service import STATS_MAX_HOURS, OpError, Service
-from .settings import Settings
+from .settings import MIN_TOKEN_LENGTH, Settings
 
-MIN_TOKEN_LENGTH = 16
 CONFIG_HASH = r"^[0-9a-f]{64}$"
-ACTOR_RE = re.compile(r"[^A-Za-z0-9._+-]")  # what is kept of a user name (no "@": user@address stays unambiguous)
+ACTOR_RE = re.compile(r"[^A-Za-z0-9._+-]")  # what is kept of a user name; "@" becomes "_at_" (see auth)
 
 
 class StrictQueryRoute(APIRoute):
@@ -183,7 +182,7 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         if not (value[:7].lower() == "bearer " and hmac.compare_digest(value[7:].strip().encode(), expected)):
             raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
         address = request.client.host if request.client else ""
-        user = ACTOR_RE.sub("", request.headers.get(actor_header, ""))[:64] if actor_header else ""
+        user = ACTOR_RE.sub("", request.headers.get(actor_header, "").replace("@", "_at_"))[:64] if actor_header else ""
         return f"{user}@{address}" if user else address
 
     def service(actor: str = Depends(auth)) -> Service:

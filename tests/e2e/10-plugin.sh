@@ -22,6 +22,42 @@ expect "5 MB upload (curl sends Expect)" 200 $H -X POST -F "file=@run/5mb.bin" "
 expect "12 MB upload capped"         413 $H -X POST -F "file=@run/12mb.bin" "$U/upload"
 expect "bare entrypoint (no WAF)"    200 $H "$BARE/$SQLI_QS"
 
+echo "== request body limits (the engine image's defaults: 128 KiB for bodies without files; plugin: 10 MiB)"
+json_body() { # BYTES FILE - a JSON document of exactly BYTES bytes with a few keys (an article / editor save)
+  python3 -c 'import json, sys
+n = int(sys.argv[1]); words = "an ordinary article with nothing special in it "
+doc = {"title": "e2e", "content": ""}
+doc["content"] = (words * (n // len(words) + 1))[: n - len(json.dumps(doc))]
+open(sys.argv[2], "w").write(json.dumps(doc))' "$1" "$2"
+}
+json_body 131072 run/128k.json
+json_body 131073 run/128k-plus-1.json
+json_body 300000 run/300k.json
+JSON=(-X POST -H "Content-Type: application/json")
+expect "JSON of exactly 128 KiB (the no-files limit)" 200 $H "${JSON[@]}" --data-binary @run/128k.json "$U/api/save"
+expect "JSON of 128 KiB + 1 byte: 413 from the engine" 413 $H "${JSON[@]}" --data-binary @run/128k-plus-1.json "$U/api/save"
+# KNOWN LIMITATION (until the body handling is designed): a 300 KB JSON is refused, not inspected in part
+expect "300 KB JSON: 413 today (known limitation)" 413 $H "${JSON[@]}" --data-binary @run/300k.json "$U/api/save"
+expect "a 5 MB file (multipart) is above the no-files limit: fine" 200 $H -X POST -F "file=@run/5mb.bin" "$U/upload"
+python3 -c 'import json; json.dump({"pad": "x" * 100000, "q": "<script>alert(document.cookie)</script>"}, open("run/attack.json", "w"))'
+expect "an attack in a 100 KB JSON body is blocked" 403 $H "${JSON[@]}" --data-binary @run/attack.json "$U/api/save"
+
+echo "== WebSocket and server-sent events through the plugin (jmalloc/echo-server)"
+check "WebSocket: handshake 101, messages echo both ways" \
+  python3 ws_echo.py 127.0.0.1 8000 echo.localhost /socket "hello openwaf" "a second message"
+# after the upgrade the connection is the app's: WebSocket frames are not inspected (only the handshake is)
+check "WebSocket frames after the upgrade are not inspected (documented)" \
+  python3 ws_echo.py 127.0.0.1 8000 echo.localhost /socket "1' UNION SELECT password FROM users--"
+expect "a WebSocket handshake with an attack is blocked" 403 echo.localhost -H "Connection: Upgrade" \
+  -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -m 3 \
+  "$U/socket$SQLI_QS"
+sse_streams() { # the first events arrive while the stream is still open (not buffered until it ends)
+  local out
+  out=$(curl -s -N -m 3 -H "Host: echo.localhost" http://127.0.0.1:8002/.sse)
+  [ "$(grep -c '^event:' <<< "$out")" -ge 2 ]
+}
+check "server-sent events stream through the plugin" sse_streams
+
 echo "== websocket bypass regression (madebymode#25 / acouvreur#30)"
 expect "SQLi GET + Upgrade: websocket"   403 $H -H "Upgrade: websocket" "$U/$SQLI_QS"
 expect "SQLi POST + Upgrade: websocket"  403 $H -H "Upgrade: websocket" -X POST --data-urlencode "user=admin' OR '1'='1' --" "$U/login"
@@ -40,10 +76,10 @@ check "WAF saw client IP $seen (Traefik is $traefik_ip)" \
 echo "== WAF unavailable"
 dc stop waf >/dev/null 2>&1
 expect "WAF down, failOpen=false -> 502" 502 $H "$U/"
-sed -i.bak 's/failOpen: false/failOpen: true/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
+sed -i.bak '/^    waf:$/,/^    waf-nokey:$/s/failOpen: false/failOpen: true/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak  # waf@file only
 sleep 4
 expect "WAF down, failOpen=true -> online (hot reload)" 200 $H "$U/"
-sed -i.bak 's/failOpen: true/failOpen: false/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
+sed -i.bak '/^    waf:$/,/^    waf-nokey:$/s/failOpen: true/failOpen: false/' run/dynamic/waf.yml && rm -f run/dynamic/waf.yml.bak
 dc start waf >/dev/null 2>&1
 for _ in $(seq 1 30); do
   [ "$(http_code -H "Host: $H" "$U/?id=1%27%20OR%201=1--")" = 403 ] && break

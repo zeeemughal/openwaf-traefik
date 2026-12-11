@@ -81,7 +81,8 @@
 
   function edit(rule: RateLimit & { index: number }) {
     // the rule's own fields: the list's `index` is not part of a rule (the API rejects unknown fields)
-    const { index: _index, ...fields } = rule;
+    // and not `collection`: OpenWAF assigns it once and keeps it when a rule is replaced
+    const { index: _index, collection: _collection, ...fields } = rule;
     form = { ...fields, methods: [...fields.methods], replace: true };
     document.getElementById('rate-form')?.scrollIntoView?.({ block: 'nearest' });
   }

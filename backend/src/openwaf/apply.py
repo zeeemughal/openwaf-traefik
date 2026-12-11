@@ -20,7 +20,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,12 +37,13 @@ LOADED = ("reloaded", "started")
 REPORTED = ("reloaded", "invalid", "error", "started")
 
 Files = dict[str, bytes]
+Verify = Callable[[], str]  # after the engine loaded the rules: "" = fine, else why they must not stay
 
 
 @dataclass
 class ApplyResult:
     ok: bool
-    result: str  # unchanged | reloaded | invalid | error | timeout
+    result: str  # unchanged | reloaded | invalid | error | timeout | unverified (loaded, but verify() failed)
     message: str = ""
     checksum: str = ""
     changed: list[str] = field(default_factory=list)
@@ -170,13 +171,19 @@ def lock(lock_file: str) -> Iterator[None]:
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def _unchanged(rules_dir: str, engine_dir: str, status_file: str, timeout: float, poll: float) -> ApplyResult:
-    """The files are in place - but "unchanged" is only ok if the engine reports it loaded exactly these files."""
+def _unchanged(
+    rules_dir: str, engine_dir: str, status_file: str, timeout: float, poll: float, verify: Verify | None
+) -> ApplyResult:
+    """The files are in place - but "unchanged" is only ok if the engine reports it loaded exactly these files (and
+    `verify` passes: nothing to roll back to, so a failure is reported)."""
     checksum = watcher_checksum(rules_dir, engine_dir)
     status = read_status(status_file)
     if not (status and status.get("checksum") == checksum):
         status = wait_for(status_file, checksum, timeout, poll)
     if status and status.get("result") in LOADED:
+        problem = verify() if verify else ""
+        if problem:
+            return ApplyResult(False, "unverified", problem, checksum)
         return ApplyResult(True, "unchanged", "rules already in place and loaded", checksum)
     result = status.get("result", "error") if status else "timeout"
     detail = (
@@ -196,15 +203,18 @@ def apply_files(
     status_file: str,
     timeout: float = DEFAULT_TIMEOUT,
     poll: float = DEFAULT_POLL,
+    verify: Verify | None = None,
 ) -> ApplyResult:
-    """Swap in `files` and wait for the engine; roll back exactly on failure. Caller holds the lock."""
+    """Swap in `files` and wait for the engine; roll back exactly on failure. `verify` runs once the engine loaded
+    the new rules (the service proves engine authentication with it): a problem rolls back too ("unverified").
+    Caller holds the lock."""
     new: Files = {k: v.encode("utf-8") if isinstance(v, str) else v for k, v in files.items()}
     for name in CONF_FILES:
         if name not in new:
             raise ValueError(f"{name} missing from generated files")
     old = managed_files(rules_dir)
     if old == new:
-        return _unchanged(rules_dir, engine_dir, status_file, timeout, poll)
+        return _unchanged(rules_dir, engine_dir, status_file, timeout, poll, verify)
     try:
         changed = write_files(rules_dir, new, old)
     except OSError as error:
@@ -218,18 +228,24 @@ def apply_files(
         )
     checksum = watcher_checksum(rules_dir, engine_dir)
     status = wait_for(status_file, checksum, timeout, poll)
+    problem = ""
     if status and status.get("result") in LOADED:
-        log.info("rules reloaded by the engine (%d files changed)", len(changed))
-        return ApplyResult(True, "reloaded", status.get("message", ""), checksum, changed)
-    result = status.get("result", "error") if status else "timeout"
-    message = (
-        status.get("message", "")
-        if status
-        else (
-            f"the engine did not confirm the new rules within {timeout:g} s (is the engine watcher running and is "
-            f"{status_file} shared with the backend?)"
+        problem = verify() if verify else ""
+        if not problem:
+            log.info("rules reloaded by the engine (%d files changed)", len(changed))
+            return ApplyResult(True, "reloaded", status.get("message", ""), checksum, changed)
+    if problem:
+        result, message = "unverified", "the engine loaded the new rules, but " + problem
+    else:
+        result = status.get("result", "error") if status else "timeout"
+        message = (
+            status.get("message", "")
+            if status
+            else (
+                f"the engine did not confirm the new rules within {timeout:g} s (is the engine watcher running and "
+                f"is {status_file} shared with the backend?)"
+            )
         )
-    )
     log.warning("engine rejected the new rules (%s): %s - restoring the previous rules", result, message)
     restore_error = _restore(rules_dir, old)
     if restore_error:

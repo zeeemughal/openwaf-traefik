@@ -44,7 +44,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `choices.py` | One source for modes, log actions, list names, limits and defaults used by CLI, MCP and API. |
 | `ruleids.py` | Named rule-id blocks inside 4100000-4199999 and the config limits derived from them. |
 | `sites.py`, `countries.py` | Host / wildcard matching, per-site modes; per-site country rules with inheritance. |
-| `generator.py` | Pure: `Config` -> `openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`, `openwaf-lists/*.txt`. |
+| `generator.py` | Pure: `Config` -> `openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`, `openwaf-gate.conf` (the engine key gate's digests), `openwaf-lists/*.txt`. |
 | `lint.py` | Structural checker for generated rules (the real check is `httpd -t` in the engine). |
 | `apply.py` | Swap files into the rules dir, compute the watcher's checksum, wait for `reload.json`, restore exactly on failure. |
 | `collector.py` | Audit log -> SQLite (incremental, rotation-safe, size cap), labels, queries. |
@@ -165,24 +165,83 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Per-app settings (labels).** The plugin options `mode`, `paranoia`, `excludeRules` go to the engine as
   `X-OpenWAF-Mode/-Paranoia/-Exclude`; every `X-OpenWAF-*` header from a client is deleted from the request (before
   the engine copy is built and before the app sees it). The generated rules apply them after the global and per-site
-  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10): the
-  engine must not take these headers from whoever reaches it - an older plugin (the catalog v0.1.0 does not strip
-  them) or another proxy forwards a client's own `X-OpenWAF-Mode: off`. The backend creates a random key
-  (`openwaf labels key`, `$OPENWAF_DATA/engine-key`), the inspecting middleware sends it (`engineKey` ->
-  `X-OpenWAF-Key`), and every label rule (and the relax announcement) is chained on `tx.openwaf_labels`, set by
-  `SecRule REQUEST_HEADERS:X-OpenWAF-Key "@streq <sha1>" "t:sha1,t:hexEncode"` - the rules hold the SHA-1, not the
-  key (ModSecurity 2 has no SHA-256 transformation; a 256-bit random key makes SHA-1 preimages irrelevant). No key file:
-  no label rules at all (fail safe). `sanitiseRequestHeader` masks the header in the audit log (verified in the e2e
-  engine: `"X-OpenWAF-Key":"****..."`), the collector drops it too; the CLI is the only interface that prints the
-  key. Both checks run before the first rule that can `allow`. Considered: the key in `openwaf.yml` (simplest to
-  write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit trail - would need
-  redaction) and a plugin-version handshake (cannot authenticate anything). Not covered: whoever can read Traefik's
-  dynamic configuration or API can read the key - with it they get exactly what `labels:` allows an app. Defaults are the secure choice:
+  settings (labels win) and enforce `labels:` - the plugin is not trusted alone. **Engine key** (review of #10; since the engine-auth change it authenticates every request, see "Engine
+  authentication" below): label rules are chained on the key flag `tx.openwaf_auth` as well. Considered: the key in
+  `openwaf.yml` (simplest to write, but then every config read - REST `GET /api/config`, dry-run diffs, the audit
+  trail - would need redaction) and a plugin-version handshake (cannot authenticate anything). Defaults are the secure choice:
   `allowed: true`, `stricter_only: true` (only `mode=block` and a higher paranoia; set `false` on single-owner servers).
   ModSecurity 2 does not expand macros in `ctl:` (tested: `ctl:ruleRemoveById=%{TX.1}` removes nothing), so app
   exclusions need an admin allowlist (`labels.exclude_rules`), one generated rule per entry. Label `off` switches
   the CRS off for the app; OpenWAF's own rules have run before (like monitor mode). A site `off` in openwaf.yml stays
   off.
+- **Engine authentication** (release-gating for v0.1.0; verified problems: any container on Traefik's network - every
+  app on Dokploy - could call the engine directly with a forged `X-Real-Ip`, get that address rate-limited / banned
+  and store forged events under it; and the inline `engineKey` was readable by every container through Traefik's
+  API). Decisions:
+  - **The key gate, outside ModSecurity** (review of #22, round 3 - the decision after three rounds in which each
+    review found one more way for custom rules to remove or imitate a ModSecurity refusal rule: a quoted id, an id
+    split across a continuation line, an id ModSecurity's `atoi` wraps to 4108007 plus a `proxy:` that relays a
+    real 511). `engine/waf-vhosts.conf` has two layers in the engine container. **Outer**: the public ports
+    (`${PORT}`, `${SSL_PORT}`) with `SecRuleEngine Off`; `RewriteCond expr "! sha1(req('X-OpenWAF-Key')) =~
+    /${OPENWAF_KEY_RX}/"` -> `R=511` + `X-OpenWAF-Engine-Auth: refused`; otherwise `ProxyPass` to the inner listener
+    (`ProxyAddHeaders off`, `ProxyErrorOverride off`, the header unset on proxied answers). **Inner**:
+    `127.0.0.1:8081` (not reachable from the network), every generated and custom rule, `RemoteIPInternalProxy
+    127.0.0.1` - X-Real-Ip is trusted only from the gate. The digests are `Define OPENWAF_KEY_RX` in the generated
+    `openwaf-gate.conf` (a fourth managed file; its name matches none of the CRS plugin include patterns), included
+    after a fail-closed default; the watcher reloads on change like any rule file. Custom rules cannot reach the
+    outer layer: they are ModSecurity directives (allowlist; `<...>` sections and every Apache directive refused) in a
+    file ModSecurity includes. Measured in the spike with worst-case hand-written inner rules (`SecRuleRemoveById
+    1-2147483647`, the `proxy:` relay with a marker header, a rule that audit-logs every request it sees): keyless
+    requests got the gate's 511 and wrote 0 audit rows; 20 keyless forged requests under a rate rule were not
+    counted. Cost: about +1 ms GET p50, 1 MiB uploads unchanged, one more worker slot per request in flight.
+  - **No key = refuse everything** (fail closed): without `openwaf-gate.conf` the gate's default regex matches no
+    digest. The backend creates the key and the gate on its first real apply; `deploy/engine-key.sh` does it for an
+    engine without the backend. A key file that exists but is invalid stops the apply (a broken file must not take
+    every site down). The gate file and the key rule are left out of the preview hash (`config_hash`).
+  - **The refusal signal is 511 + `X-OpenWAF-Engine-Auth: refused`**, and the plugin needs both before it treats an
+    answer as "engine unavailable" (errorStatus / failOpen, logged as an authentication failure, throttled). The
+    gate unsets the header on everything it proxies, so a 511 from inside (a rule relaying another server, even one
+    sending the header) is an ordinary block - also with failOpen (e2e). 511 stays reserved in `openwaf.yml`.
+  - **Custom rules no longer guard authentication**: their checks (one line per directive, ids, status, literal tag /
+    msg selectors) protect OpenWAF's other generated rules; a closed grammar is a follow-up.
+  - **Key from a file** (`engineKeyFile`), never from Traefik's dynamic configuration (Traefik's API shows that to
+    whoever reaches it). The file lives in a subdirectory of Traefik's dynamic directory, which Traefik already
+    mounts (Dokploy mounts only that and `traefik.yml`). Verified in Traefik v3.8.0's source: the file provider
+    recurses into subdirectories when loading but only reads `.yml/.yaml/.toml` (so `engine-key` and the backend's
+    `.engine-key-*` temp files are skipped), and watches only the top directory (a key change triggers no reload).
+    The backend mounts only that subdirectory, as a directory (single-file bind mounts go stale on atomic replace).
+    The plugin stats the file at most every 2 s (CAS on an atomic deadline: one request stats, no goroutine -
+    Traefik never stops old instances), re-reads it on an mtime / size change, keeps the last valid key on errors,
+    and re-checks 250 ms after a refusal. Yaegi runs `os.Stat` / `os.Open` (tools/yaegi-check).
+  - **Inline `engineKey` removed**, not deprecated: there is no installed base before v0.1.0, and any inline key is
+    exposed in the API - a fallback would keep the leak alive. The option stays in the plugin's Config only to fail
+    `New()` with a pointer to `engineKeyFile` (mapstructure ignores unknown keys, so dropping it would silently send
+    no key); `openwaf status` warns when it sees the option or the key itself in `/api/rawdata` or
+    `/api/http/middlewares`.
+  - **`engineKeyFile` only on `@file` middlewares**: Traefik passes the provider-qualified name to `New()`; a
+    middleware from Docker labels could otherwise set `wafUrl` to its own server and `engineKeyFile` to the known
+    path and receive the key. Residual: a container joining Traefik's network with the engine's name as an alias.
+  - **Rotation**: `openwaf key --rotate` applies rules accepting new + previous digest (wait for the reload), writes
+    the rotation state (`state/engine-key-rotation.json`, digest + time, never the key), then renames the new key
+    file into place; the first apply after `OPENWAF_KEY_ROTATION_GRACE` (default 300 s, min 10) leaves the previous
+    digest out and removes the state only once the engine loaded those rules (`openwaf serve` checks every collect
+    round). `status` (and `rules_in_sync`) uses the same digest set as the last apply, and reports a rotation in
+    progress / an overdue previous key. e2e: 0 failed requests under load across a rotation.
+  - **The post-apply check** (review of #22, a safety net behind the gate): after every apply the backend asks the
+    engine itself - keyless must get the gate's refusal (511 + header), keyed must not - and rolls back otherwise (`apply.apply_files(verify=...)`, result `unverified`); `status`
+    repeats it (cached 30 s). That covers bypasses nobody listed (DetectionOnly, hand-edited files, a wrong digest).
+    The check is not predictable (random host under `.invalid`, random path, random `X-Real-Ip`, plus real site
+    hosts) and bounded to 15 s; an unreachable engine is `unknown`, not "not enforced". The lint still refuses what
+    it can see, without a second parser to keep in step with Apache: continuation lines are refused (Apache joins
+    them without a space - round 2 of the review split an id that way), so each checked line is a loaded line;
+    arguments are split like `ap_getword_conf`; every id and range of every id argument and of `ctl:ruleRemove*ById`
+    is checked; `status` must be 3 plain digits (ModSecurity reads leading digits); by-tag / by-msg selectors must be
+    literal text (Python's `re` and PCRE disagree on e.g. `[[:alpha:]]`) and are substring-matched against the
+    generated tags / msgs (`generator.custom_rule_conflicts`). Verified in the engine: the auth rules (no tag, no msg) survive `SecRuleRemoveByMsg "."`
+    / `ByTag "."`; `ctl:ruleRemoveById` / `ctl:ruleEngine=Off` in later rules cannot undo a phase-1 deny that already
+    ran; OpenWAF's monitor mode (threshold) and site `off` (rules after the refusal) keep the refusal.
+  - **One key** for authentication and per-app settings. The CLI never prints it (nobody needs it: the plugin
+    reads the file); `openwaf labels key` stays as an alias of `openwaf key`.
 - **One inspection per chain.** The inspecting instance marks the request in the request context (one plain string
   key; not a header, so a client cannot forge it and the app never sees it); later instances pass it on.
   `settingsOnly` instances put their settings in the context for the next inspecting instance. Traefik *prepends*

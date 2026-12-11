@@ -11,16 +11,22 @@ from dataclasses import dataclass, field
 DEFAULT_DATA = "/data"
 DEFAULT_ENGINE_RULES_DIR = "/etc/modsecurity.d/owasp-crs/plugins"
 TRUE_WORDS = ("1", "on", "true", "yes")
+MIN_TOKEN_LENGTH = 16  # the bearer token of the REST API and of MCP over HTTP
+# the plugin re-reads its key file every 2 s (and right after a refusal): the previous key stays accepted longer
+MIN_KEY_ROTATION_GRACE = 10.0
 
 
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default)
+    """The variable, or `default` when it is unset or empty (deploy/docker-compose.yml passes every variable on,
+    `${NAME:-}` = empty when .env does not set it)."""
+    value = os.environ.get(name, "").strip()
+    return value or default
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    """on|true|1|yes -> True; unset -> default."""
-    value = os.environ.get(name)
-    return default if value is None else value.strip().lower() in TRUE_WORDS
+    """on|true|1|yes -> True; unset or empty -> default."""
+    value = _env(name)
+    return default if not value else value.lower() in TRUE_WORDS
 
 
 def _env_list(name: str) -> list[str]:
@@ -59,6 +65,8 @@ class Settings:
     lists_update_jitter: float = 3600.0  # random extra delay, seconds
     log_level: str = "INFO"
     engine_key_path: str = ""  # "" = <data>/engine-key (property engine_key_file)
+    engine_url: str = "http://openwaf-engine:8080"  # the engine as the backend reaches it (authentication check)
+    key_rotation_grace: float = 300.0  # seconds the previous engine key stays accepted after `openwaf key --rotate`
     api_actor_header: str = ""  # REST: request header with the user name a forward-auth proxy sets (audit actor)
 
     @classmethod
@@ -90,6 +98,8 @@ class Settings:
             lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),
             log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
             engine_key_path=_env("OPENWAF_ENGINE_KEY_FILE"),
+            engine_url=_env("OPENWAF_ENGINE_URL", "http://openwaf-engine:8080"),
+            key_rotation_grace=max(MIN_KEY_ROTATION_GRACE, float(_env("OPENWAF_KEY_ROTATION_GRACE", "300"))),
             api_actor_header=_env("OPENWAF_API_ACTOR_HEADER"),
         )
 
@@ -107,7 +117,7 @@ class Settings:
 
     @property
     def engine_key_file(self) -> str:
-        """The engine key for per-app settings (openwaf/enginekey.py)."""
+        """The engine key file (openwaf/enginekey.py): Traefik reads it too (plugin option engineKeyFile)."""
         return self.engine_key_path or os.path.join(self.data_dir, "engine-key")
 
     @property

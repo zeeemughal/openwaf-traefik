@@ -2,6 +2,10 @@
 # Runs next to your existing Traefik. Join the network Traefik uses (e.g. dokploy-network on Dokploy):
 #   ./detect-network.sh [NETWORK]   writes TRAEFIK_NETWORK and REMOTEIP_INT_PROXY (its subnets) to .env
 # Dokploy: see docs/getting-started/dokploy.md.
+# Engine key: every plugin -> engine request carries it, the engine refuses everything else. Set OPENWAF_KEY_DIR in .env
+# to a subdirectory of Traefik's dynamic configuration directory on the host, e.g.
+# /etc/dokploy/traefik/dynamic/openwaf (Dokploy); the backend writes engine-key there (only that subdirectory is
+# mounted, never the whole dynamic directory), and the middleware's engineKeyFile is the same file as Traefik sees it.
 services:
   openwaf-engine:
     image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011  # ModSecurity 2.9.15 + CRS 4.31.0
@@ -14,6 +18,13 @@ services:
       - MODSEC_AUDIT_LOG_FORMAT=JSON
       - MODSEC_AUDIT_LOG=/var/log/modsec/audit.log
       - MODSEC_RESP_BODY_ACCESS=Off        # the WAF never sees your app's responses in this design
+      # Advanced: request body limits of the engine (bytes; the defaults are the image's own). A body without files
+      # (JSON, form, text) larger than NOFILES gets 413 from the engine - 128 KiB, a known limitation until the body
+      # handling is designed; any body larger than LIMIT gets 413 (kept above the plugin's maxBodyBytes, 10 MiB, which
+      # decides for uploads); a body with more than ARGUMENTS fields (JSON keys, form fields) gets 400.
+      - MODSEC_REQ_BODY_NOFILES_LIMIT=${MODSEC_REQ_BODY_NOFILES_LIMIT:-131072}
+      - MODSEC_REQ_BODY_LIMIT=${MODSEC_REQ_BODY_LIMIT:-13107200}
+      - MODSEC_ARGUMENTS_LIMIT=${MODSEC_ARGUMENTS_LIMIT:-1000}
       - REMOTEIP_HEADER=X-Real-Ip          # real visitor IP from Traefik
       # Traefik's network range(s), space separated - from .env (./detect-network.sh). Wrong range = every visitor
       # is logged as Traefik's address (`openwaf status` warns about that).
@@ -33,27 +44,62 @@ services:
     networks: [traefik]
   # Optional backend (CLI, log collector; REST API / MCP over HTTP only when enabled). Start with:
   #   docker compose --profile backend up -d     then: docker exec openwaf-backend openwaf status
+  # The backend and UI images are the released ones (GHCR, the version of this checkout). To build them from this
+  # source tree instead: docker compose -f docker-compose.yml -f docker-compose.build.yml ... up -d --build
   # It runs as uid/gid 999 (the engine's Apache user): `sudo chown -R 999:999 data/backend data/rules` first.
   # Without it, the engine runs the rule files you put in ./data/rules yourself. No web UI in it (see openwaf-ui).
   # No docker.sock; no ports are opened unless you enable and publish them.
   openwaf-backend:
     profiles: ["backend"]
-    build: ../backend                      # no published image yet
+    image: ghcr.io/zeeemughal/openwaf-backend:0.1.0   # this release (docker-compose.build.yml: from source)
     container_name: openwaf-backend
     restart: unless-stopped
     environment:
+      # Every backend setting can be set in .env (docs: the environment variables reference). Empty = the backend's
+      # default. tests: backend/tests/test_deploy.py checks that every variable the backend reads is passed on here.
       - OPENWAF_TRAEFIK_API=${OPENWAF_TRAEFIK_API:-}   # e.g. http://traefik:8080 for site discovery (optional)
+      - OPENWAF_TRAEFIK_API_AUTH=${OPENWAF_TRAEFIK_API_AUTH:-}
       - OPENWAF_REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-172.16.0.0/12}   # same as the engine (status check)
-      # REST API (off by default). For the web UI set in .env (see docs/guides/web-ui.md):
+      - OPENWAF_TEST_URL=${OPENWAF_TEST_URL:-}         # canary target (openwaf test), e.g. http://traefik
+      - OPENWAF_TEST_HOST=${OPENWAF_TEST_HOST:-}
+      # REST API (off by default). For the web UI set in .env (see the web UI guide):
       #   OPENWAF_API=on  OPENWAF_LISTEN_HOST=openwaf-api  OPENWAF_API_TOKEN_FILE=/data/api-token
       # openwaf-api is this container's name on the openwaf-ui network only: the API is then reachable by the UI
       # container and by nothing on the Traefik network.
       - OPENWAF_API=${OPENWAF_API:-off}
       - OPENWAF_LISTEN_HOST=${OPENWAF_LISTEN_HOST:-127.0.0.1}
+      - OPENWAF_LISTEN_PORT=${OPENWAF_LISTEN_PORT:-}
+      - OPENWAF_API_TOKEN=${OPENWAF_API_TOKEN:-}       # prefer OPENWAF_API_TOKEN_FILE (not in the environment)
       - OPENWAF_API_TOKEN_FILE=${OPENWAF_API_TOKEN_FILE:-}
-      # - OPENWAF_MCP_HTTP=on                          # MCP over HTTP (same token, OPENWAF_MCP_HOST/PORT)
+      - OPENWAF_API_ACTOR_HEADER=${OPENWAF_API_ACTOR_HEADER:-}
+      # MCP over HTTP (off by default; same token). Reachable from your computer through an SSH tunnel: use
+      # docker-compose.mcp.yml, which publishes it on 127.0.0.1 only and sets host / allowed hosts to match.
+      - OPENWAF_MCP_HTTP=${OPENWAF_MCP_HTTP:-off}
+      - OPENWAF_MCP_HOST=${OPENWAF_MCP_HOST:-}
+      - OPENWAF_MCP_PORT=${OPENWAF_MCP_PORT:-}
+      - OPENWAF_MCP_ALLOWED_HOSTS=${OPENWAF_MCP_ALLOWED_HOSTS:-}
+      - OPENWAF_LISTS_UPDATE_INTERVAL=${OPENWAF_LISTS_UPDATE_INTERVAL:-}
+      - OPENWAF_LISTS_UPDATE_JITTER=${OPENWAF_LISTS_UPDATE_JITTER:-}
+      - OPENWAF_COLLECT_INTERVAL=${OPENWAF_COLLECT_INTERVAL:-}
+      - OPENWAF_RELOAD_TIMEOUT=${OPENWAF_RELOAD_TIMEOUT:-}
+      - OPENWAF_LOG_LEVEL=${OPENWAF_LOG_LEVEL:-}
+      # the engine key file, inside the container (the directory below); Traefik reads the same file (engineKeyFile)
+      - OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}
+      # every apply proves the engine refuses requests without the key (and rolls back if not): the engine's address
+      - OPENWAF_ENGINE_URL=${OPENWAF_ENGINE_URL:-}        # default http://openwaf-engine:8080
+      - OPENWAF_KEY_ROTATION_GRACE=${OPENWAF_KEY_ROTATION_GRACE:-}   # seconds the previous key stays accepted (300)
+      # paths inside the container: they must match the volumes below (leave them empty unless you change those)
+      - OPENWAF_DATA=${OPENWAF_DATA:-}
+      - OPENWAF_CONFIG=${OPENWAF_CONFIG:-}
+      - OPENWAF_RULES_DIR=${OPENWAF_RULES_DIR:-}
+      - OPENWAF_ENGINE_RULES_DIR=${OPENWAF_ENGINE_RULES_DIR:-}
+      - OPENWAF_STATUS_FILE=${OPENWAF_STATUS_FILE:-}
+      - OPENWAF_AUDIT_LOG=${OPENWAF_AUDIT_LOG:-}
     volumes:
       - ./data/backend:/data
+      # a DIRECTORY mount (a single-file bind mount would go stale when the key file is replaced) of only the key's
+      # subdirectory of Traefik's dynamic configuration directory: chown 999:999, chmod 755 (Traefik lists it)
+      - ${OPENWAF_KEY_DIR:?set OPENWAF_KEY_DIR in .env - see docs (engine key)}:/engine-key
       - ./data/rules:/rules
       - ./data/status:/status:ro
       - ./data/logs:/var/log/modsec
@@ -62,11 +108,11 @@ services:
       openwaf-ui:
         aliases: [openwaf-api]
   # Optional web UI (docs/guides/web-ui.md): static app + a proxy for /api/ to the backend on the openwaf-ui network. Needs the
-  # backend with the REST API on (above). Start with:   docker compose --profile backend --profile ui up -d --build
+  # backend with the REST API on (above). Start with:   docker compose --profile backend --profile ui up -d
   # Published on 127.0.0.1 only (SSH tunnel); for remote access put it behind Traefik with auth (docs/guides/web-ui.md).
   openwaf-ui:
     profiles: ["ui"]
-    build: ../ui                           # no published image yet
+    image: ghcr.io/zeeemughal/openwaf-ui:0.1.0        # this release (docker-compose.build.yml: from source)
     container_name: openwaf-ui
     restart: unless-stopped
     read_only: true

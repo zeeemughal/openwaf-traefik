@@ -32,3 +32,97 @@ def test_the_api_listens_on_the_ui_network_alias_in_both():
     e2e = compose("tests/e2e/docker-compose.ui.yml")["services"]["backend"]
     assert "OPENWAF_LISTEN_HOST=openwaf-api" in e2e["environment"]
     assert "openwaf-api" in e2e["networks"]["ui"]["aliases"]
+
+
+def _released_version() -> str:
+    import re
+
+    match = re.search(r"^## \[(\d+\.\d+\.\d+)\]", (ROOT / "CHANGELOG.md").read_text(), re.M)
+    assert match, "CHANGELOG.md has no released version"
+    return match.group(1)
+
+
+def test_versions_are_consistent_for_the_release():
+    """The backend package, the UI package, the CHANGELOG and the images deploy/docker-compose.yml pulls."""
+    import json
+    import re
+
+    version = _released_version()
+    pyproject = (ROOT / "backend" / "pyproject.toml").read_text()
+    assert re.search(r'^version = "' + re.escape(version) + '"$', pyproject, re.M)
+    assert json.loads((ROOT / "ui" / "package.json").read_text())["version"] == version
+    services = compose("deploy/docker-compose.yml")["services"]
+    assert services["openwaf-backend"]["image"] == f"ghcr.io/zeeemughal/openwaf-backend:{version}"
+    assert services["openwaf-ui"]["image"] == f"ghcr.io/zeeemughal/openwaf-ui:{version}"
+    assert "build" not in services["openwaf-backend"] and "build" not in services["openwaf-ui"]
+
+
+def test_build_from_source_override():
+    override = compose("deploy/docker-compose.build.yml")["services"]
+    assert override == {"openwaf-backend": {"build": "../backend"}, "openwaf-ui": {"build": "../ui"}}
+
+
+def test_images_are_pushed_only_from_tag_jobs():
+    for name, image in (("backend-image.yml", "openwaf-backend"), ("ui-image.yml", "openwaf-ui")):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        assert workflow["permissions"] == {"contents": "read"}
+        assert workflow["env"]["IMAGE"] == f"ghcr.io/zeeemughal/{image}"
+        for job_name, job in workflow["jobs"].items():
+            writes = job.get("permissions", {}).get("packages") == "write"
+            pushes = any(str((step.get("with") or {}).get("push", "")).lower() == "true" for step in job["steps"])
+            on_tags = job.get("if") == "startsWith(github.ref, 'refs/tags/v')"
+            assert writes == pushes == on_tags, (name, job_name)
+
+
+# docs review of #14, M1: every setting the docs tell users to put in .env must reach the backend
+def test_every_backend_variable_is_passed_on_by_the_compose_file():
+    import re
+
+    from openwaf import settings as settings_module
+
+    read = set(re.findall(r'"(OPENWAF_[A-Z_]+)"', Path(settings_module.__file__).read_text()))
+    assert {"OPENWAF_TEST_URL", "OPENWAF_MCP_HTTP", "OPENWAF_LISTS_UPDATE_INTERVAL"} <= read
+    environment = compose("deploy/docker-compose.yml")["services"]["openwaf-backend"]["environment"]
+    passed = {item.split("=", 1)[0] for item in environment}
+    assert read - passed == set()
+    for item in environment:  # .env decides; unset = the backend's default (empty values are treated as unset)
+        assert item.split("=", 1)[1].startswith("${"), item
+
+
+def test_empty_variables_mean_the_default(monkeypatch):
+    from openwaf.settings import Settings
+
+    for name in (
+        "OPENWAF_LISTS_UPDATE_INTERVAL",
+        "OPENWAF_LISTEN_PORT",
+        "OPENWAF_DATA",
+        "OPENWAF_MCP_HOST",
+        "OPENWAF_API",
+    ):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("OPENWAF_LISTEN_HOST", "openwaf-api")
+    s = Settings.from_env()
+    assert (s.lists_update_interval, s.listen_port, s.data_dir) == (86400.0, 8080, "/data")
+    assert s.mcp_host == "openwaf-api" and s.api_enabled is False
+
+
+def test_engine_body_limits_can_be_set_and_default_to_the_images():
+    engine = compose("deploy/docker-compose.yml")["services"]["openwaf-engine"]["environment"]
+    for name, image_default in (("MODSEC_REQ_BODY_NOFILES_LIMIT", "131072"), ("MODSEC_REQ_BODY_LIMIT", "13107200"),
+                                ("MODSEC_ARGUMENTS_LIMIT", "1000")):  # fmt: skip
+        assert f"{name}=${{{name}:-{image_default}}}" in engine, name
+
+
+def test_the_engine_key_directory_is_mounted_on_its_own():
+    """The backend writes the key into a subdirectory of Traefik's dynamic configuration directory: mounted as a
+    directory (a single-file bind mount goes stale when the key file is replaced), required (no silent default that
+    Traefik cannot see), and the middleware reads it by path - never the key itself."""
+    backend = compose("deploy/docker-compose.yml")["services"]["openwaf-backend"]
+    mounts = [v for v in backend["volumes"] if v.endswith(":/engine-key")]
+    assert mounts == ["${OPENWAF_KEY_DIR:?set OPENWAF_KEY_DIR in .env - see docs (engine key)}:/engine-key"]
+    assert "OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}" in backend["environment"]
+    dynamic = yaml.safe_load((ROOT / "deploy" / "dynamic" / "openwaf.yml").read_text())
+    options = dynamic["http"]["middlewares"]["openwaf"]["plugin"]["openwaf"]
+    assert options["engineKeyFile"].endswith("/openwaf/engine-key") and "engineKey" not in options
+    e2e = compose("tests/e2e/docker-compose.yml")["services"]["backend"]
+    assert "./run/dynamic/openwaf:/engine-key" in e2e["volumes"]

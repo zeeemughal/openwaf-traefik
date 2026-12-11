@@ -19,6 +19,7 @@ ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
 PAGE_SIZE = 500
 MAX_PAGES = 50
 TIMEOUT = 5.0
+MAX_TEXT_BYTES = 64 << 20  # /api/rawdata of a large Traefik (searched for the engine key)
 
 
 class Discovered(TypedDict, total=False):
@@ -54,6 +55,31 @@ def http_get_json(url: str, timeout: float = TIMEOUT, auth: str = "") -> Any:
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:  # URL from the operator's settings
         return json.loads(response.read().decode("utf-8"))
+
+
+def http_get_text(url: str, timeout: float = TIMEOUT, auth: str = "") -> str:
+    headers = {"Accept": "application/json", "User-Agent": "openwaf-traefik"}
+    if auth:
+        headers["Authorization"] = auth
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # URL from the operator's settings
+        return str(response.read(MAX_TEXT_BYTES).decode("utf-8", "replace"))
+
+
+def middleware_pages(api_url: str, auth: str = "", fetch: Callable[..., str] | None = None) -> list[str]:
+    """The raw text of every page of /api/http/middlewares (to look for a secret in it)."""
+    fetch = fetch or http_get_text
+    out = []
+    for page in range(1, MAX_PAGES + 1):
+        text = fetch(f"{api_url.rstrip('/')}/api/http/middlewares?per_page={PAGE_SIZE}&page={page}", auth=auth)
+        out.append(text)
+        try:
+            items = json.loads(text)
+        except ValueError:
+            break
+        if not isinstance(items, list) or len(items) < PAGE_SIZE:
+            break
+    return out
 
 
 def discover(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[Discovered]:

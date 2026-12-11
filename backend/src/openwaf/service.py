@@ -19,6 +19,7 @@ CLI, MCP) - the user confirms exactly the change that was shown.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import http.client
@@ -33,6 +34,8 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, NotRequired, TypedDict
 
+import yaml
+
 from . import apply as applymod
 from . import (
     audit,
@@ -41,10 +44,12 @@ from . import (
     config,
     discovery,
     enginekey,
+    engineprobe,
     generator,
     labels,
     lists,
     remoteip,
+    ruleids,
     sites,
     suggest,
 )
@@ -127,7 +132,10 @@ class StatusResult(TypedDict, total=False):
     sites: dict[str, str]
     counts: dict[str, Any]
     rules_in_sync: bool
-    engine_key: bool  # an engine key is set (per-app settings can apply); never the key itself
+    engine_key: bool  # an engine key is set (the engine refuses every request without one); never the key itself
+    engine_key_rotation: dict[str, Any]  # rotation in progress: {"previous_until": unix time}
+    engine_auth: str  # enforced | not enforced | unknown (checked against the running engine)
+    engine_auth_reason: str  # why, when not enforced / unknown
     warnings: list[str]
 
 
@@ -158,17 +166,38 @@ class CanaryResult(CanaryTarget):
     message: str
 
 
+def _missing_collections(text: str) -> bool:
+    """Some rate limit in this openwaf.yml text has no `collection` yet."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return False
+    rules = data.get("rate_limits") if isinstance(data, dict) else None
+    return isinstance(rules, list) and any(isinstance(r, dict) and not r.get("collection") for r in rules)
+
+
 def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
     """SHA-256 of openwaf.yml as stored (None = no file, the same as an empty one: all defaults) - for apply also of
-    the rule files generated from it (they depend on the lists and the engine key too)."""
+    the rule files generated from it (they depend on the lists too). The engine key rule is left out: the apply
+    itself may create the key or end a rotation (Service._prepare_key) - nothing the preview showed. The same holds for
+    the key gate's digests (openwaf-gate.conf)."""
     digest = hashlib.sha256((text or "").encode())
     for name in sorted(files or {}):
-        digest.update(b"\0" + name.encode() + b"\0" + (files or {})[name].encode())
+        if name == generator.GATE:
+            continue
+        content = "\n".join(line for line in (files or {})[name].split("\n") if f'"id:{ruleids.LABEL_KEY},' not in line)
+        digest.update(b"\0" + name.encode() + b"\0" + content.encode())
     return digest.hexdigest()
 
 
 _stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
 _stats_lock = threading.Lock()  # REST handlers run in a thread pool
+LABEL_WARNINGS_SECONDS = 60.0  # `status` (polled by the UI) asks the Traefik API for the label check at most this often
+_label_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
+AUTH_STATUS_SECONDS = 30.0  # `status` checks engine authentication against the engine at most this often
+_auth_cache: dict[tuple[str, str], tuple[float, engineprobe.Result]] = {}
+ROTATION_RETRY_SECONDS = 300  # finish_key_rotation: wait this long after a failed apply
+_rotation_retry_at = 0.0
 
 
 def traefik_entrypoint_url(traefik_api: str) -> str:
@@ -196,6 +225,8 @@ class Service:
         self.dry_run = dry_run  # changes are only previewed (see the module docstring)
         self.expect = expect  # config_hash of the preview a change was confirmed from (see the module docstring)
         self._key_override: str | None = None  # engine_key(): rules for a key not stored yet
+        self._previous_override: str | None = None  # digest of the previous key to accept ("" = none; None = state)
+        self._dropping_previous = False  # _prepare_key(): this apply drops the previous key (rotation finished)
         self.lists = lists.Lists(self.settings.data_dir)
 
     # ------------------------------------------------------------------ helpers
@@ -209,6 +240,7 @@ class Service:
             geo_nets=self.lists.geo_nets,
             list_text=self.lists.text,
             engine_key_sha1=self.engine_key_sha1(),
+            engine_key_previous_sha1=self.engine_key_previous_sha1(),
         )
 
     def generate(self, cfg: Config) -> dict[str, str]:
@@ -218,6 +250,9 @@ class Service:
         problems = lint(generator.without_custom_rules(files))
         if problems:
             raise ConfigError(["generator produced invalid rules (please report this bug):", *problems])
+        conflicts = generator.custom_rule_conflicts(files, cfg.custom_rules)
+        if conflicts:
+            raise ConfigError(conflicts)
         return files
 
     def _audit(self, command: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
@@ -237,6 +272,21 @@ class Service:
         with open(self.settings.config_file, encoding="utf-8") as f:
             return f.read()
 
+    def _load_for_apply(self) -> tuple[str | None, Config]:
+        """(Under the lock.) openwaf.yml for applying its rules. Rate limits without a stored `collection` (a config
+        edited by hand, or written by an older version) get one when the config is validated; it is saved right
+        away, so the next apply - after any further hand edit - finds it again and no counter moves. Assigning by a
+        hash of the name instead would need no write, but refuses names that fall into a full collection."""
+        text = self._read_config_text()
+        cfg = config.loads(text) if text is not None else Config()
+        self._save_collections(text, cfg)
+        return text, cfg
+
+    def _save_collections(self, text: str | None, cfg: Config) -> None:
+        if text is not None and _missing_collections(text):
+            config.save(cfg, self.settings.config_file)
+            log.info("rate limits: counter collections assigned and saved in %s", self.settings.config_file)
+
     def _check_expected(self, text: str | None, files: dict[str, str] | None = None) -> None:
         """Under the lock, before a real change: openwaf.yml (apply: and the rules generated from it, which also
         depend on the lists and the engine key) must still be what was previewed."""
@@ -250,13 +300,71 @@ class Service:
             )
 
     def _apply_files(self, files: dict[str, str]) -> applymod.ApplyResult:
-        return applymod.apply_files(
+        outcome = applymod.apply_files(
             files,
             self.settings.rules_dir,
             self.settings.engine_rules_dir,
             self.settings.status_file,
             self.settings.reload_timeout,
+            verify=self._verify_auth,
         )
+        with _stats_lock:
+            _auth_cache.clear()  # the next status checks the rules now loaded
+        if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
+            enginekey.rotation_end(self.settings.state_dir)
+            self._dropping_previous = False
+            log.info("engine key rotation finished: the previous key is no longer accepted")
+        return outcome
+
+    def _probe_hosts(self) -> list[str]:
+        """Real site hosts for the authentication check (besides its random host): up to three configured sites (a
+        wildcard gets a random label) and the canary host - a rule scoped to the check's host cannot pass it."""
+        hosts: list[str] = []
+        try:
+            names = list(self.load().sites)
+        except ConfigError:
+            names = []
+        for name in [*names[:3], self.settings.test_host]:
+            if name:
+                hosts.append(name.replace("*", engineprobe.random_host().split(".", 1)[0]))
+        return list(dict.fromkeys(hosts))
+
+    def _verify_auth(self) -> str:
+        """After the engine loaded new rules: check it refuses requests without the engine key and accepts the key the
+        plugin reads (engineprobe; a safety net behind the refusal rule and the custom-rule checks). "" = enforced;
+        otherwise the apply is rolled back."""
+        key = self._key_override or enginekey.read(self.settings.engine_key_file)
+        state, why = engineprobe.check(self.settings.engine_url, key, self._probe_hosts())
+        if state != engineprobe.ENFORCED:
+            log.error("engine authentication %s: %s", state, why)
+            return why if state == engineprobe.NOT_ENFORCED else "engine authentication unknown: " + why
+        return ""
+
+    def _prepare_key(self) -> None:
+        """(Under the lock, before the rules of a real apply are generated.) Create the engine key when there is
+        none yet (the first apply; the engine refuses every request without one), and leave out the previous key of
+        a rotation whose grace period is over (the state is removed once the engine loaded the rules). Raises
+        GenerateError for a key file that exists but is not a valid key (never overwritten here)."""
+        self._previous_override = None  # a long-lived Service (the list updater): nothing left from an earlier apply
+        self._dropping_previous = False
+        path = self.settings.engine_key_file
+        if not enginekey.read(path):
+            if os.path.exists(path) and not os.access(path, os.R_OK):
+                raise generator.GenerateError(
+                    f"cannot read the engine key file {path} (permissions: it must be readable by the backend, uid "
+                    "999, and by Traefik) - nothing was changed"
+                )
+            if os.path.exists(path):
+                raise generator.GenerateError(
+                    f"the engine key file {path} is not a valid key (32-128 characters A-Z a-z 0-9 _ -) - fix it, "
+                    "or replace it with `openwaf key --rotate`"
+                )
+            enginekey.create(path)
+            log.warning("engine key created in %s - Traefik reads it with the plugin option engineKeyFile", path)
+        state = enginekey.rotation(self.settings.state_dir)
+        if state and time.time() - state["since"] >= self.settings.key_rotation_grace:
+            self._previous_override = ""
+            self._dropping_previous = True
 
     def _restore_config(self, old_text: str | None) -> None:
         path = self.settings.config_file
@@ -284,6 +392,8 @@ class Service:
                 data = config.to_dict(current)
                 summary = mutate(data)
                 new = config.parse(data)
+                if not self.dry_run:
+                    self._prepare_key()
                 files = self.generate(new)
                 if self.dry_run:
                     return self._preview(current, new, summary, files, config_hash(old_text))
@@ -363,8 +473,16 @@ class Service:
             "lists": self.lists.summary(),
             "lists_auto": self.lists_auto_status(),
             "engine_key": bool(self.engine_key_sha1()),
-            "warnings": self._warnings(),
+            "warnings": self._warnings() + self._key_warnings(),
         }
+        rotation = enginekey.rotation(self.settings.state_dir)
+        if rotation:
+            out["engine_key_rotation"] = {"previous_until": int(rotation["since"] + self.settings.key_rotation_grace)}
+        state, why = self._auth_status()
+        out["engine_auth"] = state
+        if state != engineprobe.ENFORCED:
+            out["engine_auth_reason"] = why
+            out["warnings"].append(f"engine authentication {state}: {why}")
         out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
             str(item["refused"].get("reason", f"{name}: update refused"))
             for name, item in out["lists"].items()
@@ -401,10 +519,67 @@ class Service:
         return out
 
     def engine_key_sha1(self) -> str:
-        """Digest of the engine key ("" = none). The key itself never leaves `engine_key()`."""
+        """Digest of the engine key ("" = none). The key itself never leaves the key file."""
         if self._key_override:
             return enginekey.digest(self._key_override)
         return enginekey.digest(enginekey.read(self.settings.engine_key_file))
+
+    def _auth_status(self) -> engineprobe.Result:
+        """engineprobe against the running engine, at most every AUTH_STATUS_SECONDS (the UI polls status)."""
+        key = enginekey.read(self.settings.engine_key_file)
+        cache_key = (self.settings.engine_url, enginekey.digest(key))
+        with _stats_lock:
+            cached = _auth_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < AUTH_STATUS_SECONDS:
+            return cached[1]
+        result = engineprobe.check(self.settings.engine_url, key, self._probe_hosts(), budget=engineprobe.TIMEOUT)
+        with _stats_lock:
+            _auth_cache.clear()
+            _auth_cache[cache_key] = (time.monotonic(), result)
+        return result
+
+    def engine_key_previous_sha1(self) -> str:
+        """Digest of the previous engine key while a rotation is in progress ("" = none)."""
+        if self._previous_override is not None:
+            return self._previous_override
+        return str(enginekey.rotation(self.settings.state_dir).get("previous_sha1", ""))
+
+    def _key_warnings(self) -> list[str]:
+        """Engine key problems for `status`: no key yet, an invalid key file, an overdue rotation."""
+        path = self.settings.engine_key_file
+        out = []
+        if not self.engine_key_sha1():
+            what = "is not a valid key" if os.path.exists(path) else "does not exist yet"
+            out.append(
+                f"engine key {path} {what}: the engine refuses every request (the plugin answers its errorStatus, "
+                "or lets requests through uninspected with failOpen) - `openwaf apply` creates it"
+            )
+        rotation = enginekey.rotation(self.settings.state_dir)
+        if rotation and time.time() - rotation["since"] >= self.settings.key_rotation_grace:
+            out.append(
+                "engine key rotation: the previous key is still accepted by the engine - `openwaf apply` drops it "
+                "(`openwaf serve` does it on its own)"
+            )
+        return out
+
+    def finish_key_rotation(self) -> bool:
+        """Drop the previous engine key once the rotation's grace period is over (`openwaf serve` calls it every
+        collect round; after a failed apply - engine down, invalid openwaf.yml - it waits ROTATION_RETRY_SECONDS
+        before the next try, so it neither holds the apply lock every round nor fills the audit trail). Returns True
+        when the rules were applied."""
+        global _rotation_retry_at
+        rotation = enginekey.rotation(self.settings.state_dir)
+        now = time.time()
+        if not rotation or now - rotation["since"] < self.settings.key_rotation_grace or now < _rotation_retry_at:
+            return False
+        try:
+            self.apply()
+        except OpError as error:
+            _rotation_retry_at = now + ROTATION_RETRY_SECONDS
+            log.error("dropping the previous engine key failed (next try in %d s): %s", ROTATION_RETRY_SECONDS, error)
+            return False
+        _rotation_retry_at = 0.0
+        return True
 
     def lists_auto_status(self) -> dict[str, Any]:
         """Automatic list updates by `openwaf serve`: schedule, last round, its error."""
@@ -412,22 +587,73 @@ class Service:
         return autoupdate.status(settings.state_dir, settings.lists_update_interval, settings.lists_update_jitter)
 
     def _label_warnings(self, cfg: Config) -> list[str]:
-        """Apps with per-app settings the engine ignores because the engine key is missing or wrong (needs the
-        Traefik API; read-only)."""
-        if not self.settings.traefik_api or not cfg.labels.allowed:
+        """Engine key problems seen in the Traefik API, and apps with per-app settings the engine ignores (needs the
+        Traefik API; read-only; cached)."""
+        if not self.settings.traefik_api:
             return []
+        key = (self.settings.traefik_api, config_hash(config.dumps(cfg)), self.engine_key_sha1())
+        with _stats_lock:
+            cached = _label_cache.get(key)
+        if cached and time.monotonic() - cached[0] < LABEL_WARNINGS_SECONDS:
+            return cached[1]
+        warnings = self._label_warnings_now(cfg)
+        with _stats_lock:
+            _label_cache.clear()  # one entry: the newest
+            _label_cache[key] = (time.monotonic(), warnings)
+        return warnings
+
+    def _label_warnings_now(self, cfg: Config) -> list[str]:
+        out = self._traefik_key_warnings()
+        if not cfg.labels.allowed:
+            return out
         try:
             found = self.sites()["discovered"]
         except (OSError, ValueError, ConfigError, OpError) as error:
             log.info("label check skipped: %s", error)
-            return []
+            return out
         problems: dict[str, set[str]] = {}
         for item in found:
             for ignored in (item.get("labels") or {}).get("ignored") or []:
-                reason = str(ignored.get("reason", ""))
-                if "engine key" in reason or "engineKey" in reason:
-                    problems.setdefault(reason, set()).add(item.get("router", ""))
-        return [f"per-app settings of {', '.join(sorted(routers))}: {reason}" for reason, routers in problems.items()]
+                if ignored.get("kind") == "key":
+                    problems.setdefault(str(ignored.get("reason", "")), set()).add(item.get("router", ""))
+        return out + [
+            f"per-app settings of {', '.join(sorted(routers))}: {reason}" for reason, routers in problems.items()
+        ]
+
+    def _traefik_key_warnings(self) -> list[str]:
+        """What Traefik's API shows about the engine key: the key itself (an inline engineKey, or the key pasted
+        anywhere into the dynamic configuration - readable by every container that reaches the API), inline engineKey
+        options (refused by the plugin), inspecting middlewares without engineKeyFile (the engine refuses their
+        requests). Read-only."""
+        api, auth = self.settings.traefik_api, self.settings.traefik_api_auth
+        out: list[str] = []
+        key = enginekey.read(self.settings.engine_key_file)
+        try:
+            middlewares = discovery.openwaf_middlewares(api, auth)
+            texts = [discovery.http_get_text(f"{api.rstrip('/')}/api/rawdata", auth=auth)]
+            texts += discovery.middleware_pages(api, auth)
+        except (OSError, ValueError) as error:
+            log.info("engine key check in the Traefik API skipped: %s", error)
+            return out
+        if key and any(key in text for text in texts):
+            out.append(
+                "the engine key is visible in Traefik's API (/api/rawdata, /api/http/middlewares): every container "
+                "that reaches the API can read it - remove it from Traefik's dynamic configuration (the plugin reads "
+                "it from engineKeyFile) and replace it: `openwaf key --rotate`"
+            )
+        for name, options in sorted(middlewares.items()):
+            lowered = {str(k).lower(): v for k, v in options.items()}
+            if "enginekey" in lowered:
+                out.append(
+                    f"{name} has an inline engineKey: the plugin refuses it (Traefik shows the key in its API) - use "
+                    "engineKeyFile"
+                )
+            elif not labels._bool(lowered.get("settingsonly")) and not lowered.get("enginekeyfile"):
+                out.append(
+                    f"{name} has no engineKeyFile: the engine refuses its requests (its sites answer errorStatus, or "
+                    "pass uninspected with failOpen)"
+                )
+        return out
 
     def _warnings(self) -> list[str]:
         """Problems worth a look that do not make the status fail."""
@@ -668,8 +894,11 @@ class Service:
         try:
             with self._locked():
                 text = self._read_config_text()
-                files = self.generate(config.loads(text) if text is not None else Config())
-                self._check_expected(text, files)
+                cfg = config.loads(text) if text is not None else Config()
+                self._prepare_key()
+                files = self.generate(cfg)
+                self._check_expected(text, files)  # what was previewed
+                self._save_collections(text, cfg)  # see _load_for_apply
                 outcome = self._apply_files(files)
             result = outcome.as_dict()
             if not outcome.ok:
@@ -877,7 +1106,8 @@ class Service:
             if same and not replace:
                 raise ValueError(f"a rate limit named {rules[same[0]]['name']!r} exists (use replace to change it)")
             if same:
-                rules[same[0]] = rule
+                # the same counter collection: replacing a rule keeps its counters (and running bans)
+                rules[same[0]] = {**rule, "collection": rules[same[0]].get("collection", "")}
                 return {"rule": rule, "index": same[0], "replaced": True}
             rules.append(rule)
             return {"rule": rule, "index": len(rules) - 1, "replaced": False}
@@ -938,44 +1168,79 @@ class Service:
         arguments = {"allowed": allowed, "stricter_only": stricter_only, "exclude_rules": exclude_rules}
         return self._change("labels set", arguments, mutate, apply_now)
 
-    def engine_key(self, new: bool = False) -> tuple[str, dict[str, Any]]:
-        """The engine key for the plugin's `engineKey` (created when missing; `new` replaces it), and the result of
-        re-applying the rules when it was created or replaced. CLI only - no other interface returns the key; the
-        audit trail records the command, never the key.
+    def engine_key(self, new: bool = False) -> dict[str, Any]:
+        """The engine key file: created when missing, replaced with `new` (a rotation). Returns what was done, never
+        the key - nobody needs it: the plugin reads the file (engineKeyFile), the rules hold its digest.
 
-        A new key is stored only after the rules with its digest were applied (under the apply lock): when the
-        engine rejects them, the previous key file and rules stay as they were. A key file that exists but is not a
-        valid key (e.g. a mounted secret) is never overwritten. Raises OpError."""
+        Everything runs under the apply lock (two concurrent calls never create two keys). A new key is written to a
+        temp file next to the key file first, the rules accepting it (and the previous key, during a rotation) are
+        applied, and only then the file is renamed into place: when the engine rejects the rules, nothing changes;
+        when the rename fails, the rules of the previous key are applied again. The previous key stays accepted for
+        OPENWAF_KEY_ROTATION_GRACE seconds (the plugin re-reads the file every 2 s), then the next apply drops it
+        (`openwaf serve` applies on its own). A key file that exists but is not a valid key (e.g. a mounted secret)
+        is never overwritten without `new`. Raises OpError."""
         path = self.settings.engine_key_file
-        if not new:
-            key = enginekey.read(path)
-            if key:
-                return key, {"ok": True, "created": False, "file": path}
-            if os.path.exists(path):
-                raise OpError(f"{path} exists but is not a valid engine key (32-128 characters A-Z a-z 0-9 _ -) - "
-                              "fix or remove it, or replace it with --new", status=409)  # fmt: skip
-        key = enginekey.new_key()
-        result: dict[str, Any] = {"ok": False, "created": True, "file": path}
-        try:
-            with self._locked():
-                self._key_override = key  # generate the rules with the new key's digest
-                try:
-                    outcome = self._apply_files(self.generate(self.load()))
-                finally:
-                    self._key_override = None
-                result["apply"] = outcome.as_dict()
-                if outcome.ok:
-                    enginekey.write(path, key)
-                    result["ok"] = True
-                else:
-                    result["error"] = f"the engine rejected the rules ({outcome.result}): the key was not changed"
-        except (ConfigError, generator.GenerateError, OSError) as error:
-            result["apply"] = {"ok": False, "error": str(error)}
-            result["error"] = f"the key was not changed: {error}"
-        self._audit("labels key", {"new": new}, result)
+        result: dict[str, Any] = {"ok": False, "created": False, "rotated": False, "file": path}
+        with self._locked():
+            current = enginekey.read(path)
+            if not new:
+                if current:
+                    return {**result, "ok": True}
+                if os.path.exists(path):
+                    raise OpError(f"{path} exists but is not a valid engine key (32-128 characters A-Z a-z 0-9 _ -) "
+                                  "- fix or remove it, or replace it with --rotate", status=409)  # fmt: skip
+            key = enginekey.new_key()
+            result.update({"created": not current, "rotated": bool(current)})
+            try:
+                tmp = enginekey.write_temp(path, key)
+            except OSError as error:
+                result["error"] = f"cannot write the engine key next to {path}: {error} - nothing was changed"
+            else:
+                result.update(self._install_key(path, key, tmp, enginekey.digest(current)))
+        self._audit("key", {"rotate": new}, result)
         if not result["ok"]:
             raise OpError(result["error"], result)
-        return key, result
+        return result
+
+    def _install_key(self, path: str, key: str, tmp: str, previous_sha1: str) -> dict[str, Any]:
+        """(Under the lock.) Apply the rules for `key` (and `previous_sha1`), then move its temp file into place."""
+        try:
+            self._key_override = key  # generate the rules with the new key's digest
+            self._previous_override = previous_sha1
+            try:
+                outcome = self._apply_files(self.generate(self._load_for_apply()[1]))
+            finally:
+                self._key_override = None
+                self._previous_override = None
+        except (ConfigError, generator.GenerateError, OSError) as error:
+            os.remove(tmp)
+            return {"apply": {"ok": False, "error": str(error)}, "error": f"the key was not changed: {error}"}
+        if not outcome.ok:
+            os.remove(tmp)
+            return {"apply": outcome.as_dict(),
+                    "error": f"the engine rejected the rules ({outcome.result}): the key was not changed"}  # fmt: skip
+        try:
+            if previous_sha1:
+                enginekey.rotation_start(self.settings.state_dir, previous_sha1)
+            else:
+                enginekey.rotation_end(self.settings.state_dir)
+            os.replace(tmp, path)
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            with contextlib.suppress(OSError):
+                enginekey.rotation_end(self.settings.state_dir)
+            try:
+                restored = self._apply_files(self.generate(self.load())).ok  # the rules of the key file again
+            except (ConfigError, generator.GenerateError, OSError):
+                restored = False
+            again = "the rules of the previous key were applied again" if restored else (
+                "re-applying the rules of the previous key FAILED - run `openwaf apply`")  # fmt: skip
+            return {"apply": outcome.as_dict(), "error": f"cannot store the new key in {path}: {error}; {again}"}
+        out: dict[str, Any] = {"ok": True, "apply": outcome.as_dict()}
+        if previous_sha1:
+            out["previous_until"] = int(time.time() + self.settings.key_rotation_grace)
+        return out
 
     def lists_update(
         self, names: list[str] | None = None, force: bool = False, accept_large_change: bool = False
@@ -995,8 +1260,9 @@ class Service:
                 with self._locked():
                     # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
                     # in the meantime (CLI, MCP, REST API) is not replaced by the rules of the config read before
-                    current = self.load()
+                    current = self._load_for_apply()[1]
                     if lists.needed(current):
+                        self._prepare_key()
                         outcome = self._apply_files(self.generate(current))
                         result["apply"] = outcome.as_dict()
                         result["ok"] = result["ok"] and outcome.ok

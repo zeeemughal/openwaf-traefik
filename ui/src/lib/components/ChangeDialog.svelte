@@ -102,8 +102,8 @@
     <ErrorNote message="This change is not valid: {errorText}" errors={errorList} />
   {:else if phase === 'stale'}
     <Notice tone="warn">
-      openwaf.yml changed since this preview (another tab, the CLI or MCP). Nothing was changed - preview the
-      change again to see what it does now.
+      openwaf.yml or the rules generated from it changed since this preview (another tab, the CLI, MCP, a list
+      update). Nothing was changed - preview the change again to see what it does now.
     </Notice>
   {:else if phase === 'failed'}
     <ErrorNote message="The change failed: {errorText}" errors={errorList} />

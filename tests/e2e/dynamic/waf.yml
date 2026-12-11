@@ -11,4 +11,28 @@ http:
           maxBodyBytes: 10485760
           failOpen: false
           errorStatus: 502
-          engineKey: "@ENGINE_KEY@"   # replaced by lib.sh (stack_up) with the backend's engine key
+          engineKeyFile: /dynamic/openwaf/engine-key   # written by lib.sh (stack_up); the backend rotates it
+    # engine authentication failures (50-engine-auth.sh): no key file, the wrong key, the wrong key with failOpen
+    waf-nokey:
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          errorStatus: 503
+    waf-wrongkey:
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          errorStatus: 503
+          engineKeyFile: /dynamic/wrongkey/engine-key
+    waf-open:   # the right key, failOpen (a relayed 511 must still be a block)
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          failOpen: true
+          engineKeyFile: /dynamic/openwaf/engine-key
+    waf-wrongkey-open:
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          failOpen: true
+          engineKeyFile: /dynamic/wrongkey/engine-key
