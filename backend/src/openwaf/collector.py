@@ -60,6 +60,8 @@ CATEGORY_TAGS = [
     ("openwaf/anon-vpn", "VPN"),
     ("openwaf/anon-datacenter", "Datacenter"),
     ("openwaf/access", "Access rule"),
+    ("openwaf/body-limit", "Body limit"),
+    ("openwaf/too-many-fields", "Too many fields"),
     ("openwaf/not-fully-inspected", "Not fully inspected"),
     ("attack-sqli", "SQL injection"),
     ("attack-xss", "XSS"),
@@ -229,11 +231,22 @@ def suggest_targets(entry: dict[str, Any]) -> list[str]:
     return found[:10]
 
 
-def categorize(messages: list[Message]) -> str:
+# the engine's own answers above its ceilings (no OpenWAF rule ran): a body over SecRequestBodyNoFilesLimit /
+# SecRequestBodyLimit (413, no rule message), more fields than SecArgumentsLimit (the image's 200002, 400)
+NATIVE_BODY_LIMIT_RE = re.compile(r"Request body (?:no files data )?length is larger than the configured limit")
+ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys")
+
+
+def categorize(messages: list[Message], action_message: str = "") -> str:
     tags = [t for m in messages for t in m["tags"]]
     for tag, name in CATEGORY_TAGS:
         if tag in tags:
             return name
+    if NATIVE_BODY_LIMIT_RE.search(action_message):
+        return "Body limit"
+    for message in messages:
+        if message["id"] == "200002" and ARGS_ERROR_RE.search(message["data"]):
+            return "Too many fields"
     for message in messages:
         if message["id"].startswith("92"):
             return "Protocol violation"
@@ -299,7 +312,9 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         top = max(pool, key=rank) if pool else (messages[0] if messages else {"id": "", "msg": "", "tags": []})
     category = categorize([top]) if top.get("tags") else ""  # type: ignore[list-item]
     if not category or category == "Other":
-        category = categorize(pool or messages)
+        category = categorize(pool or messages, action.get("message") or "")
+    if category == "Other":  # the engine's own refusals: 200002 is a summary id (not in pool), a native 413 has none
+        category = categorize(messages, action.get("message") or "")
     if category == "Other" and RATE_REPEAT_RE.search(action.get("message") or ""):
         category = "Rate limit"
     ids: list[str] = []

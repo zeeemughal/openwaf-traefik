@@ -136,6 +136,7 @@ class StatusResult(TypedDict, total=False):
     engine_key_rotation: dict[str, Any]  # rotation in progress: {"previous_until": unix time}
     engine_auth: str  # enforced | not enforced | unknown (checked against the running engine)
     engine_auth_reason: str  # why, when not enforced / unknown
+    limits: dict[str, Any]  # effective request body limits and the engine ceilings (Service.limits_summary)
     warnings: list[str]
 
 
@@ -206,6 +207,41 @@ def traefik_entrypoint_url(traefik_api: str) -> str:
     if not hostname:
         return ""
     return f"http://[{hostname}]" if ":" in hostname else f"http://{hostname}"
+
+
+def limits_summary(cfg: Config, every_site: bool = False) -> dict[str, Any]:
+    """Effective request body limits: global, the engine ceilings (generator.ceilings) and the sites with their own
+    limits or path limits (every_site: all configured sites, with what applies to them)."""
+    ceil_body, ceil_args = generator.ceilings(cfg)
+    out: dict[str, Any] = {
+        "body_bytes": cfg.limits.body_bytes,
+        "args": cfg.limits.args,
+        "ceilings": {"body_bytes": ceil_body, "args": ceil_args},
+        "sites": {},
+    }
+    wildcards = {host: site.limits for host, site in cfg.sites.items() if host.startswith("*.")}
+
+    def effective(host: str, own: config.SiteLimits, name: str) -> tuple[int, str]:
+        if getattr(own, name):
+            return getattr(own, name), "site"
+        for pattern, limits in wildcards.items():  # an exact host inherits a matching wildcard site's limit first
+            if pattern != host and sites.matches(pattern, host) and getattr(limits, name):
+                return getattr(limits, name), pattern
+        return getattr(cfg.limits, name), "global"
+
+    for host, site in sorted(cfg.sites.items()):
+        own = site.limits
+        if not every_site and not (own.body_bytes or own.args or own.paths):
+            continue
+        body, body_from = effective(host, own, "body_bytes")
+        args, args_from = effective(host, own, "args")
+        out["sites"][host] = {
+            "body_bytes": body,
+            "args": args,
+            "from": {"body_bytes": body_from, "args": args_from},
+            "paths": [path.model_dump() for path in own.paths],
+        }
+    return out
 
 
 class Service:
@@ -509,6 +545,7 @@ class Service:
                 },
             }
         )
+        out["limits"] = limits_summary(cfg)
         out["warnings"] += self._label_warnings(cfg)
         try:
             expected = {k: v.encode() for k, v in self.generate(cfg).items()}
@@ -681,6 +718,10 @@ class Service:
     def show_config(self) -> dict[str, Any]:
         """The effective config with all defaults."""
         return config.to_dict(self.load())
+
+    def limits(self) -> dict[str, Any]:
+        """Request body limits: global, the engine ceilings, every site's effective limits and its path limits."""
+        return limits_summary(self.load(), every_site=True)
 
     def sites(self) -> SitesResult:
         """Configured sites plus hosts discovered from the Traefik API (with the mode each one is in)."""
@@ -1143,6 +1184,78 @@ class Service:
             raise ValueError(f"no rate limit named {name!r}")
 
         return self._change("rate remove", {"name": name}, mutate, apply_now)
+
+    # ------------------------------------------------------------------ request body limits
+    def limits_set(
+        self, site: str = "", body_bytes: int | None = None, args: int | None = None, apply_now: bool = True
+    ) -> ChangeResult:
+        """Set the global request body limits (site "") or a site's own (0 = the global limit; creates the site
+        entry): non-file body bytes and fields."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            if body_bytes is None and args is None:
+                raise ValueError("nothing to change: give body_bytes and / or args")
+            if site:
+                name = config.check_host(site)
+                target = data["sites"].setdefault(name, config.to_dict(config.Config(sites={name: {}}))["sites"][name])
+                target = target["limits"]
+            else:
+                name, target = "", data["limits"]
+            if body_bytes is not None:
+                target["body_bytes"] = int(body_bytes)
+            if args is not None:
+                target["args"] = int(args)
+            return {"site": name, "body_bytes": target["body_bytes"], "args": target["args"]}
+
+        arguments = {"site": site, "body_bytes": body_bytes, "args": args}
+        return self._change("limits set", arguments, mutate, apply_now)
+
+    def limit_path_add(
+        self,
+        site: str,
+        path: str,
+        match: str = "prefix",
+        body_bytes: int = 0,
+        args: int = 0,
+        comment: str = "",
+        replace: bool = False,
+        apply_now: bool = True,
+    ) -> ChangeResult:
+        """Add limits for a path of a site (a site is required: a path limit never applies to other sites). replace:
+        change the existing path limit with the same path and match."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            name = config.check_host(site)
+            target = data["sites"].setdefault(name, config.to_dict(config.Config(sites={name: {}}))["sites"][name])
+            paths = target["limits"]["paths"]
+            rule = {"path": path, "match": match, "body_bytes": int(body_bytes), "args": int(args), "comment": comment}
+            same = [i for i, p in enumerate(paths) if p["path"] == path and p["match"] == match]
+            if same and not replace:
+                raise ValueError(f"site {name} already has a path limit for {path} ({match}) - use replace")
+            if same:
+                paths[same[0]] = rule
+            else:
+                paths.append(rule)
+            return {"site": name, **rule, "replaced": bool(same)}
+
+        arguments = {"site": site, "path": path, "match": match, "body_bytes": body_bytes, "args": args,
+                     "comment": comment, "replace": replace}  # fmt: skip
+        return self._change("limits path add", arguments, mutate, apply_now)
+
+    def limit_path_remove(self, site: str, path: str, match: str | None = None, apply_now: bool = True) -> ChangeResult:
+        """Remove a site's path limit (by path; with match only the one with that match type)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            name = config.check_host(site)
+            paths = (data["sites"].get(name) or {}).get("limits", {}).get("paths", [])
+            found = [i for i, p in enumerate(paths) if p["path"] == path and match in (None, p["match"])]
+            if not found:
+                raise ValueError(f"site {name} has no path limit for {path}")
+            if len(found) > 1:
+                raise ValueError(f"site {name} has {len(found)} path limits for {path}: give the match type")
+            return {"site": name, "removed": paths.pop(found[0])}
+
+        return self._change("limits path remove", {"site": site, "path": path, "match": match}, mutate, apply_now)
 
     # ------------------------------------------------------------------ per-app settings (labels)
     def labels_set(

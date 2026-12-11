@@ -31,10 +31,15 @@ from .choices import (
     ACCESS_ACTIONS,
     CATEGORY_MODES,
     COUNTRY_MODES,
+    DEFAULT_ARGS,
+    DEFAULT_BODY_BYTES,
     ENGINE_AUTH_STATUS,
     GEO_DATABASES,
     GLOBAL_MODES,
     MATCH_TYPES,
+    MAX_ARGS,
+    MAX_BODY_BYTES,
+    MIN_BODY_BYTES,
     RATE_ACTIONS,
     RATE_METHODS,
     RATE_WINDOWS,
@@ -457,11 +462,75 @@ def _ip_list(value: Any) -> list[str]:
 IPList = Annotated[list[str], BeforeValidator(_ip_list)]
 
 
+def _body_bytes(value: int) -> int:
+    """0 (inherit) or MIN_BODY_BYTES..MAX_BODY_BYTES."""
+    if value and not MIN_BODY_BYTES <= value <= MAX_BODY_BYTES:
+        raise ValueError(
+            f"body_bytes must be 0 (inherit) or {MIN_BODY_BYTES}-{MAX_BODY_BYTES} (1 MiB is the most this version "
+            "allows: larger bodies cost the engine memory and CPU)"
+        )
+    return value
+
+
+def _args(value: int) -> int:
+    """0 (inherit) or 1..MAX_ARGS."""
+    if value and not 1 <= value <= MAX_ARGS:
+        raise ValueError(f"args must be 0 (inherit) or 1-{MAX_ARGS} (the most this version allows)")
+    return value
+
+
+BodyBytes = Annotated[int, Field(ge=0), AfterValidator(_body_bytes)]
+ArgsCount = Annotated[int, Field(ge=0), AfterValidator(_args)]
+
+
+class Limits(Strict):
+    """Global request body limits: non-file body bytes and fields (query + body arguments, JSON keys). Bodies are
+    inspected fully up to these limits; larger ones are refused (413 / 400), in monitor mode only logged."""
+
+    body_bytes: int = Field(DEFAULT_BODY_BYTES, ge=MIN_BODY_BYTES, le=MAX_BODY_BYTES)
+    args: int = Field(DEFAULT_ARGS, ge=1, le=MAX_ARGS)
+
+
+class PathLimit(Strict):
+    """Limits for one path of a site. A limit above the site's applies only when the raw request path is exactly
+    the configured path (no encoded characters, `;`, backslashes, `//` or dot segments; case-sensitive); a lower
+    limit applies to every spelling of the path."""
+
+    path: str
+    match: Match = "prefix"
+    body_bytes: BodyBytes = 0
+    args: ArgsCount = 0
+    comment: str = ""
+
+    @field_validator("comment")
+    @classmethod
+    def _comment(cls, value: Any) -> Any:
+        if re.search(r"[\r\n]", value) or len(value) > 200:
+            raise ValueError("comment: one line, max 200 characters")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> Any:
+        check_path(self.path, self.match)
+        if not self.body_bytes and not self.args:
+            raise ValueError("a path limit needs body_bytes or args")
+        return self
+
+
+class SiteLimits(Strict):
+    """A site's own limits (0 = the global limit) and its path limits."""
+
+    body_bytes: BodyBytes = 0
+    args: ArgsCount = 0
+    paths: list[PathLimit] = Field(default_factory=list)
+
+
 class SiteConfig(Strict):
     mode: SiteMode = "inherit"
     paranoia: int = Field(0, ge=0, le=4, description="0 = inherit")
     inbound_threshold: int = Field(0, ge=0, le=10000, description="0 = inherit")
     aliases: list[str] = Field(default_factory=list, description="more hosts of the same site")
+    limits: SiteLimits = Field(default_factory=SiteLimits)
 
     @field_validator("aliases")
     @classmethod
@@ -734,6 +803,7 @@ class Config(Strict):
     sites: dict[str, SiteConfig] = Field(default_factory=dict)
     rate_limits: list[RateLimit] = Field(default_factory=list)
     labels: Labels = Field(default_factory=Labels)
+    limits: Limits = Field(default_factory=Limits)
     logs: Logs = Field(default_factory=Logs)
 
     @field_validator("sites", mode="before")
@@ -759,6 +829,8 @@ class Config(Strict):
         if duplicates:
             raise ValueError(f"rate_limits: names must be unique (case-insensitive): {', '.join(duplicates)}")
         _assign_rate_collections(self.rate_limits)
+        paths = [path for site in self.sites.values() for path in site.limits.paths]
+        _limit("limit paths (all sites)", paths, LIMITS["limit_paths"])
         hosts: set[str] = set()
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:
