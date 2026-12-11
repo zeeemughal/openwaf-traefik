@@ -44,10 +44,10 @@ check "no audit log entry for the refused requests" sh -c "! grep -aq '$m' run/l
 check "no event stored under the forged address" test "$(events_from $FORGED)" = 0
 # Apache answers these itself (before ModSecurity): no audit log entry either
 long=$(head -c 10000 /dev/zero | tr '\0' a)
-from_neighbour "/?$m=early" --header "X-Real-Ip: $FORGED_EARLY" --header "X-Long: $long" >/dev/null
+check "a request with an oversized header: Apache refuses it itself (400)" \
+  test "$(from_neighbour "/?$m=early" --header "X-Real-Ip: $FORGED_EARLY" --header "X-Long: $long")" = 400
 sleep 1
-check "a request Apache refuses early (oversized header): no audit log entry" \
-  sh -c "! grep -aq '$FORGED_EARLY' run/logs/audit.log"
+check "... and writes no audit log entry for it" sh -c "! grep -aq '$FORGED_EARLY' run/logs/audit.log"
 # positive control: the same with the engine key (what the plugin does) is trusted - so the checks above can fail.
 # The request through Traefik above was the first counted one (the 14 forged ones were not counted at all)
 codes=""
@@ -69,6 +69,107 @@ engine_healthy() { # the image's healthcheck calls /healthz without a key: it ge
 check "the engine stays healthy (the image's healthcheck has no key)" engine_healthy
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
+check "the key file belongs to the backend (engine-key.sh as root): 999 600" \
+  test "$(dc exec -T backend stat -c '%u %a' /engine-key/engine-key | tr -d '\r')" = "999 600"
+
+echo "== engine authentication in monitor mode and for sites switched off (the refusal is the first rule, always)"
+mode_case() { # NAME OPENWAF_YML_LINES - forged requests under a rate rule with a penalty, in that mode
+  local name=$1 path="/forge-$1/" codes
+  { printf '%s\n' "$2"
+    echo "rate_limits: [{name: forge-$name, limit: 2, window: 60, penalty: 120, site: $A, path: $path}]"
+  } > run/mode.yml
+  backend_config run/mode.yml
+  check "$name: applied" ow apply
+  codes=""
+  for _ in $(seq 1 6); do codes="$codes $(from_neighbour "${path}x" --header "X-Real-Ip: $victim")"; done
+  check "$name: 6 forged requests without the key: all refused (511)" test "$codes" = "$(printf ' 511%.0s' $(seq 1 6))"
+  check "$name: a forged SQLi without the key: refused (511)" \
+    test "$(from_neighbour "/?m$RANDOM=$SQLI" --header "X-Real-Ip: $FORGED")" = 511
+  expect "$name: the victim is not banned through Traefik" 200 $A "$U${path}x"
+}
+forged_entries=$(grep -ac "$FORGED" run/logs/audit.log)
+mode_case global-monitor "mode: monitor"
+codes=""
+for _ in 1 2 3; do codes="$codes $(from_neighbour /forge-global-monitor/x --header "X-Real-Ip: $victim" --header "X-OpenWAF-Key: $ENGINE_KEY")"; done
+check "global-monitor control: with the key the forged address is counted:$codes" test "$codes" = " 200 429 429"
+mode_case site-monitor "$(printf 'mode: block\nsites: {%s: {mode: monitor}}' $A)"
+mode_case site-off "$(printf 'mode: block\nsites: {%s: {mode: \"off\"}}' $A)"
+check "no new audit entry under the forged address in any mode" \
+  test "$(grep -ac "$FORGED" run/logs/audit.log)" = "$forged_entries"
+backend_config openwaf.yml
+check "back to the e2e config (modes)" ow apply
+
+echo "== engine authentication: custom rules cannot switch it off (review of #22 M1, #18)"
+custom_case() { # NAME BODY - the change is refused, the previous rules stay, a request without the key still gets 511
+  local name=$1
+  check "$name: refused" sh -c "! printf '%s\n' '$2' | docker compose exec -T backend openwaf custom-rules set - >/dev/null 2>&1"
+  check "$name: a request without the key still gets 511" test "$(from_neighbour "/?c=$RANDOM")" = 511
+}
+custom_case "M1 reproduction: quoted id" 'SecRuleRemoveById "4108007"'
+custom_case "id range" 'SecRuleRemoveById 4108000-4108010'
+custom_case "wide range" 'SecRuleRemoveById 1-9999999'
+custom_case "several ids" 'SecRuleRemoveById 942100 "4108007"'
+custom_case "continuation line" "$(printf 'SecRuleRemoveById \\\n  4108007')"
+custom_case "update action, quoted" 'SecRuleUpdateActionById "4108007" "pass"'
+custom_case "update target" 'SecRuleUpdateTargetById 4108006 "!REQUEST_HEADERS"'
+custom_case "by tag" 'SecRuleRemoveByTag openwaf'
+custom_case "by msg (any)" 'SecRuleRemoveByMsg .'
+custom_case "ctl:ruleRemoveById" 'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveById=4108007"'
+custom_case "ctl:ruleRemoveByTag" "SecAction \"id:10001,phase:1,pass,nolog,ctl:ruleRemoveByTag=openwaf\""
+custom_case "status 0511" 'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:0511"'
+check "control: a harmless custom rule is accepted" \
+  sh -c "printf '%s\n' 'SecRuleRemoveById 942100' | docker compose exec -T backend openwaf custom-rules set - >/dev/null"
+check "control: ... and a request without the key still gets 511" test "$(from_neighbour "/?c=$RANDOM")" = 511
+# hand-written rule files (engine without the backend) are not linted: the backend's status still finds out, by
+# asking the engine; and SecRuleRemoveByTag / ...ByMsg / ctl:ruleRemove* never reach the refusal (no tag, no msg,
+# it runs first) - verified on the engine itself, bypassing the backend's checks
+reload_after() { # CHECKSUM - wait until the watcher reloaded rules with another checksum
+  local _
+  for _ in $(seq 1 30); do
+    [ "$(jq -r .checksum run/status/reload.json)" != "$1" ] && [ "$(watcher_status)" = reloaded ] && return 0
+    sleep 1
+  done
+  return 1
+}
+hand() { # LINE - append to the engine's rules, wait for the reload
+  local was
+  was=$(jq -r .checksum run/status/reload.json)
+  cp run/rules/openwaf-before.conf run/before.saved
+  printf '%s\n' "$1" >> run/rules/openwaf-before.conf
+  reload_after "$was" && sleep 1
+}
+hand_restore() {
+  local was
+  was=$(jq -r .checksum run/status/reload.json)
+  cp run/before.saved run/rules/openwaf-before.conf && reload_after "$was" && sleep 1
+}
+for line in 'SecRuleRemoveByMsg "."' 'SecRuleRemoveByTag "."' 'SecRuleUpdateTargetByMsg "." "!REQUEST_HEADERS"' \
+  'SecAction "id:10002,phase:1,pass,nolog,ctl:ruleRemoveById=4108007"' \
+  'SecAction "id:10002,phase:1,pass,nolog,ctl:ruleEngine=Off"'; do
+  hand "$line"
+  check "engine, hand-written \`$line\`: a request without the key still gets 511" \
+    test "$(from_neighbour "/?h=$RANDOM")" = 511
+  hand_restore
+done
+direct_ip_keyed() { # status of a keyed request with an IP address as Host (the direct-IP rule, which has a msg)
+  dc exec -T neighbour wget -q -S -T 5 -O /dev/null --header "Host: 192.0.2.9" --header "X-OpenWAF-Key: $ENGINE_KEY" \
+    "http://waf:8080/" 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+hand 'SecRuleRemoveByMsg "."'
+check "control: that SecRuleRemoveByMsg does remove rules with a msg (direct IP: 403 -> 200 with the key)" \
+  test "$(direct_ip_keyed)" = 200
+hand_restore
+check "control: ... and the direct-IP rule is back" \
+  test "$(direct_ip_keyed)" = 403
+hand 'SecRuleRemoveById 4108007'
+check "a hand-written removal of the refusal: requests without the key get through (what the checks prevent)" \
+  test "$(from_neighbour "/?h=$RANDOM")" = 200
+check "openwaf status reports it: engine authentication not enforced" \
+  sh -c "docker compose exec -T backend openwaf status | grep -q 'engine authentication not enforced'"
+check "openwaf apply writes the generated rules again" ow apply
+check "and authentication is enforced again (status)" \
+  sh -c "docker compose exec -T backend openwaf status | grep -q '^engine auth: enforced'"
+check "back to no custom rules" sh -c "printf '' | docker compose exec -T backend openwaf custom-rules set - >/dev/null"
 
 echo "== engine authentication: the key is not in Traefik's API"
 for path in /api/http/middlewares /api/rawdata; do
