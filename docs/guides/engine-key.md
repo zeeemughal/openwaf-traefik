@@ -66,7 +66,7 @@ docker exec openwaf-backend openwaf status
 |---|---|
 | `engine key: set` | The key file exists. `MISSING` = run `openwaf apply`; until then the engine refuses every request. |
 | `engine auth: enforced` | The backend checked the running engine: a request without the key was refused, one with the key was not. |
-| `engine auth: NOT ENFORCED (see WARNING)` | The engine let a request without the key through, or refused the right key. The `WARNING` line says why - usually an old `engine/waf-vhosts.conf` (after a `git pull`, re-create the engine: `docker compose --profile backend up -d`). |
+| `engine auth: NOT ENFORCED (see WARNING)` | The engine let a request without the key through, or refused the right key. The `WARNING` line says why - usually an engine still running an old `engine/waf-vhosts.conf` (after a `git pull`, re-create it: `docker compose --profile backend up -d --force-recreate openwaf-engine`). |
 | `engine auth: UNKNOWN (engine unreachable)` | The backend cannot reach the engine (`OPENWAF_ENGINE_URL`, default `http://openwaf-engine:8080`). |
 
 Every `openwaf apply` runs the same check and **rolls the change back** if the engine does not enforce the key.
@@ -86,7 +86,7 @@ Traefik's log then shows `engine authentication failed`. Typical causes:
 | `engineKeyFile` points to the wrong path | Use the path inside the Traefik container (`docker inspect <traefik> --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`). |
 | Traefik cannot read the folder or file | `chmod 755` on the folder; the file stays `0600`, owned by 999 (Traefik runs as root and reads it). |
 | No `openwaf apply` yet | `docker exec openwaf-backend openwaf apply`. |
-| An old plugin (the catalog plugin **v0.1.0**, or a plugin copied before 0.1.0) | It sends no key. Visitors then see the engine's `511` passed on. Use this repository's plugin or the catalog plugin v0.2.0. |
+| An old plugin (the catalog plugin **v0.1.0**, or a plugin copied before 0.1.0) | It sends no key. Visitors then see the engine's `511` passed on. Use this repository's plugin, or the catalog plugin v0.2.0 once it is listed. |
 | `engineKey: <key>` still in the middleware | The inline option was removed; the plugin refuses the middleware. Replace it with `engineKeyFile`. |
 
 ## Rotate the key

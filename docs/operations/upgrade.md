@@ -11,11 +11,14 @@ configuration come from the Git repository. Read the [changelog](../changelog.md
 cd openwaf-traefik/deploy
 git pull
 docker compose --profile backend up -d             # add --profile ui if you use the web UI
+docker compose --profile backend up -d --force-recreate openwaf-engine   # loads the new engine/*.conf files
 docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
 ```
 
 `docker compose up -d` pulls the images of the new version and re-creates the containers whose image or settings
-changed (also the engine, when `engine/waf-vhosts.conf` changed). Built from source? Add
+changed. The engine's files from the repository (`engine/waf-vhosts.conf`, `engine/watcher.sh`) are mounted one by
+one, and a `git pull` replaces them: only a re-created engine sees the new ones, hence `--force-recreate` (a few
+seconds without the engine - `502`, or uninspected with `failOpen`). Built from source? Add
 `-f docker-compose.yml -f docker-compose.build.yml` and `--build`. Using MCP over HTTP? Add
 `-f docker-compose.mcp.yml` too.
 
@@ -61,15 +64,18 @@ docker exec openwaf-backend openwaf test
 ## Upgrading an install from before 0.1.0
 
 0.1.0 adds [engine authentication](../guides/engine-key.md): the engine refuses every request without the engine
-key. An older install needs these steps, **in this order**, or every site answers `502` (or `511`):
+key. Until the new plugin with `engineKeyFile` is in place, the old plugin's requests are refused and visitors get
+`511`. To avoid that, first take the WAF out of Traefik's path (remove `openwaf@file` from the entrypoints and
+restart Traefik - [how](../getting-started/turn-off.md#remove-the-waf-from-traefik); your sites are unprotected
+meanwhile), do the steps below, and put it back after step 5. In this order:
 
 1. **Make the key folder** in Traefik's dynamic configuration directory and set `OPENWAF_KEY_DIR` in `deploy/.env`
    (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
    [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without it,
    `docker compose` refuses to start the backend.
-2. `git pull`, `docker compose --profile backend up -d` (the released images replace the ones you built; the engine
-   is re-created with the new `engine/waf-vhosts.conf`), `docker exec openwaf-backend openwaf apply` (creates the key
-   and the gate file).
+2. `git pull`, `docker compose --profile backend up -d` (the released images replace the ones you built),
+   `docker compose --profile backend up -d --force-recreate openwaf-engine` (the engine with the key gate),
+   `docker exec openwaf-backend openwaf apply` (creates the key and the gate file).
 3. **In Traefik's dynamic `openwaf.yml`**: remove `engineKey: ...` if you had it (the plugin now refuses a middleware
    with it), and add `engineKeyFile:` with the key's path inside the Traefik container. Check with
    `docker exec <traefik> test -r <that path>`.

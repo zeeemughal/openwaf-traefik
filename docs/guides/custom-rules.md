@@ -32,7 +32,7 @@ ModSecurity. A rule that breaks one of these is refused with a message that name
 | **One directive per line.** A line may not end with a backslash (no continuation lines). | OpenWAF checks exactly the lines the engine loads. |
 | Rule ids: not in **4100000-4199999** (OpenWAF's own rules), 900000-999999 (OWASP CRS), 200000-200099 (the engine image) or 9000000-9999999 (CRS plugins). Use 1-99999 or 1000000-3999999. Removing or changing rules by id may not touch 4100000-4199999 either. | Your rules cannot replace or remove OpenWAF's. |
 | `status:` must be **3 plain digits, 100-599, and not 511**. | 511 is the engine's "no valid engine key" answer, which the plugin treats as "engine down". |
-| `SecRuleRemoveByTag` / `...ByMsg`, `SecRuleUpdateTargetByTag` / `...ByMsg` and the matching `ctl:` actions take **literal text** only (no `[ ] \ ( ) { } \| . * + ? ^ $`), and it must not match a tag or message of OpenWAF's own rules. | A pattern could hit OpenWAF's rules by accident. |
+| `SecRuleRemoveByTag` / `...ByMsg`, `SecRuleUpdateTargetByTag` / `...ByMsg` and the matching `ctl:` actions take **literal text** only (none of `[ ] ( ) { } . * + ? ^ $`, no backslash, no pipe), and it must not match a tag or message of OpenWAF's own rules. | A pattern could hit OpenWAF's rules by accident. |
 | No `exec:`, no piped targets (a target that starts with a pipe), no file operators (`@inspectFile`, `@pmFromFile`, ...), no `setenv:OPENWAF_*`. The rate-limit counters (`resource`, `session`, `user` collections, `setsid`, `setuid`, `setrsc`) are off limits. | Custom rules can be set over the REST API and MCP: they must stay plain rules. |
 
 These checks protect OpenWAF's **other** rules (IP lists, rate limits, labels). The [engine key](engine-key.md) does

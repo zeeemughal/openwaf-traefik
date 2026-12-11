@@ -32,8 +32,8 @@ Both take the same steps:
    (`web`, `websecure`).
 5. **Check it**: a fake attack against a site in block mode must be blocked ([Verify it works](verify.md)).
 
-The plugin is this repository's `plugin/` folder (a local plugin) or the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 does not work with OpenWAF 0.1.0 (it
+The plugin is this repository's `plugin/` folder (a local plugin), or - once it is listed in the Traefik plugin
+catalog - the catalog plugin `github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 does not work with OpenWAF 0.1.0 (it
 sends no engine key).
 
 Then read [Turn it off quickly](turn-off.md) - before you need it.

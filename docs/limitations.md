@@ -57,7 +57,7 @@ requests never reach OpenWAF's logs, rate limits or bans. The engine container's
 ## Also good to know
 
 - **The catalog plugin v0.1.0 does not work with 0.1.0.** It sends no engine key, so the engine refuses all its
-  requests. Use this repository's plugin (the quick starts) or the catalog plugin **v0.2.0**.
+  requests. Use this repository's plugin (the quick starts) or, once it is listed, the catalog plugin **v0.2.0**.
 - **WebSocket messages are not inspected**, only the handshake that opens the connection.
 - **`openwaf.yml` loses its comments** when the CLI, the web UI, MCP or the REST API change it - and
   `openwaf apply` can rewrite it too, to store the counter slot of new [rate limits](guides/rate-limits.md).

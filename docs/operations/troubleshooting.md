@@ -72,7 +72,7 @@ To keep sites online while you fix it: set `failOpen: true` ([how](../getting-st
 
 The plugin sends no engine key, so the engine refuses every request and the old plugin passes the `511` on. This is
 the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use this repository's plugin (copy it
-again: [Upgrade](upgrade.md)) or the catalog plugin v0.2.0
+again: [Upgrade](upgrade.md)) or, once it is listed, the catalog plugin v0.2.0
 ([how](../getting-started/dokploy.md#catalog-plugin-v020)).
 
 ## The logs show Traefik's address, not the visitor's
@@ -96,7 +96,8 @@ Behind Cloudflare or another CDN, `X-Real-Ip` is usually the CDN's address. This
 
 Dokploy re-creates `dokploy-traefik` when you change its settings. The copied plugin is gone and every site answers
 404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). The
-[catalog plugin v0.2.0](../getting-started/dokploy.md#catalog-plugin-v020) avoids this (Traefik downloads it).
+[catalog plugin v0.2.0](../getting-started/dokploy.md#catalog-plugin-v020) will avoid this once it is listed
+(Traefik downloads it).
 
 ## A normal request gets 403
 

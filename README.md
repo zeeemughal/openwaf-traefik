@@ -31,8 +31,9 @@ Visitor -> Traefik -> OpenWAF plugin -> OpenWAF engine (OWASP CRS) -> allowed? -
 
 What you install: the engine (the official `owasp/modsecurity-crs` image, pinned), the backend and the optional web
 UI (`ghcr.io/zeeemughal/openwaf-backend:0.1.0`, `ghcr.io/zeeemughal/openwaf-ui:0.1.0`; `deploy/docker-compose.build.yml`
-builds them from source instead), and the Traefik plugin - this repository's `plugin/` or the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0** (v0.1.0 sends no engine key and does not work with 0.1.0).
+builds them from source instead), and the Traefik plugin - this repository's `plugin/`, or the catalog plugin
+`github.com/zeeemughal/traefik-openwaf` **v0.2.0** once it is listed (v0.1.0 sends no engine key and does not work
+with 0.1.0).
 
 The same pages are in [`docs/`](docs/) in this repository.
 

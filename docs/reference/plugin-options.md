@@ -8,7 +8,7 @@ The plugin inspects every HTTP request, including WebSocket handshakes; once a W
 messages that follow are passed on without inspection.
 
 Plugin versions: this repository's `plugin/` (local plugin), or the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 sends no engine key and does not work
+`github.com/zeeemughal/traefik-openwaf` **v0.2.0** (once it is listed in the catalog). The catalog plugin v0.1.0 sends no engine key and does not work
 with OpenWAF 0.1.0.
 
 ```yaml title="deploy/dynamic/openwaf.yml"
@@ -52,7 +52,9 @@ request (in the request context, invisible to clients and apps); later instances
   entrypoint instance inspects with the site's settings from `openwaf.yml`, and the app's instance is skipped (one
   engine call; the plugin logs once that the app's settings were not applied, `openwaf sites` shows it). Per-app
   tuning for apps behind an entrypoint middleware goes into `openwaf.yml` (`sites:`, `exclusions:`).
-- A single inspecting instance on the router (`wafUrl` + settings) works too.
+- A single inspecting instance on the router (`wafUrl` + settings) works too - as a file-provider middleware with
+  `engineKeyFile`. Defined with Docker labels it has no key (the plugin refuses `engineKeyFile` there), so the engine
+  refuses its requests and the app answers `errorStatus`.
 
 ## `failOpen` and `skipStaticFiles` from a settings instance
 

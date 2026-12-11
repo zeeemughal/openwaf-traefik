@@ -11,8 +11,8 @@ Run everything below on the Dokploy server, as a user that may run `docker` (and
     With the local plugin, the plugin is copied **into** the Traefik container (step 6). When Dokploy
     re-creates `dokploy-traefik` (for example when you change its web-server settings), the copy is gone. Traefik
     then cannot load the plugin, and **every router answers 404 - all your sites are down.**
-    Keep the [recovery commands](#recovery-all-sites-404) at hand. The [catalog plugin](#catalog-plugin-v020)
-    v0.2.0, which Traefik downloads itself, avoids this.
+    Keep the [recovery commands](#recovery-all-sites-404) at hand, and switch to the
+    [catalog plugin v0.2.0](#catalog-plugin-v020), which Traefik downloads itself, as soon as it is listed.
 
 !!! warning "Before you start"
     Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
@@ -146,7 +146,7 @@ docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-
 ```
 
 Do this **before** step 7: once `traefik.yml` uses the middleware, a missing plugin means 404 on every site.
-(Using the [catalog plugin v0.2.0](#catalog-plugin-v020) instead? Skip this step.)
+(Once the [catalog plugin v0.2.0](#catalog-plugin-v020) is listed, you can use it instead and skip this step.)
 
 ## 7. Turn it on (static configuration)
 
@@ -258,12 +258,14 @@ The plugin is also published for the Traefik plugin catalog as `github.com/zeeem
 downloads a catalog plugin at start, so a re-created container keeps working (Traefik needs outbound access to the
 catalog when it starts).
 
-!!! warning "Use v0.2.0 - v0.1.0 does not work with OpenWAF 0.1.0"
-    **v0.2.0** is the first catalog release that sends the engine key (`engineKeyFile`). The older v0.1.0 sends no
-    key: the engine refuses all its requests and every site answers `511`. v0.1.0 also does not remove `X-OpenWAF-*`
-    headers sent by clients and has a weaker `skipStaticFiles`.
+!!! warning "Only v0.2.0, once it is listed - v0.1.0 does not work with OpenWAF 0.1.0"
+    **v0.2.0** is the first catalog release that sends the engine key (`engineKeyFile`). Check that it is listed in
+    the [Traefik plugin catalog](https://plugins.traefik.io/) before you switch: if Traefik cannot download the
+    version you name, it cannot load the plugin and every site answers 404. Until then, use the local plugin
+    (steps 6 and 7). The older v0.1.0 sends no key: the engine refuses all its requests and every site answers
+    `511`. It also does not remove `X-OpenWAF-*` headers sent by clients and has a weaker `skipStaticFiles`.
 
-Replace the `localPlugins` block in `traefik.yml` with:
+Once v0.2.0 is listed, replace the `localPlugins` block in `traefik.yml` with:
 
 ```yaml
 experimental:

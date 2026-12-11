@@ -16,7 +16,7 @@ A request is inspected **once**. Traefik runs entrypoint middlewares before an a
 |---|---|
 | OpenWAF on the entrypoint (quick starts, Dokploy) | **Ignored.** The entrypoint instance inspects with the site's settings from `openwaf.yml`. The plugin logs it once; `openwaf sites` shows them as ignored. |
 | No OpenWAF on the entrypoint; the router has a settings-only instance, then the inspecting one | **Applied** (one engine call with the app's settings). |
-| A single inspecting instance on the router with settings | **Applied.** |
+| A single inspecting instance on the router with settings, defined in Traefik's dynamic configuration (file provider, with `engineKeyFile`) | **Applied.** An inspecting instance from Docker labels cannot carry `engineKeyFile`: the engine refuses its requests and the app answers `errorStatus`. |
 
 ## 1. The inspecting middleware
 
