@@ -12,7 +12,8 @@
 ## 1. Large request bodies are refused, even in monitor mode
 
 The engine (the official ModSecurity image) has limits for request bodies. They are enforced before any rule
-runs, so **monitor mode does not relax them**:
+runs, so **monitor mode does not relax them**. A site switched `off`
+(`openwaf site set <host> --mode off`) is not affected by them - but it is not inspected at all either:
 
 | Request | Limit (default) | Answer |
 |---|---|---|
@@ -51,13 +52,13 @@ at hand.
 
 The engine refuses every request without the [engine key](guides/engine-key.md) before any rule sees it, so refused
 requests never reach OpenWAF's logs, rate limits or bans. The engine container's own Apache access log
-(`docker logs openwaf-engine`), however, still lists them - with whatever visitor address the sender put into
+(`docker compose logs openwaf-engine` in `deploy/`), however, still lists them - with whatever visitor address the sender put into
 `X-Real-Ip`. Do not use that log to find out who attacked you; use `openwaf logs`.
 
 ## Also good to know
 
 - **The catalog plugin v0.1.0 does not work with 0.1.0.** It sends no engine key, so the engine refuses all its
-  requests. Use this repository's plugin (the quick starts) or, once it is listed, the catalog plugin **v0.2.0**.
+  requests. Use the catalog plugin **v0.2.0** (the Dokploy quick start) or this repository's plugin.
 - **WebSocket messages are not inspected**, only the handshake that opens the connection.
 - **`openwaf.yml` loses its comments** when the CLI, the web UI, MCP or the REST API change it - and
   `openwaf apply` can rewrite it too, to store the counter slot of new [rate limits](guides/rate-limits.md).

@@ -4,8 +4,8 @@ Read this before you need it. From gentle to complete:
 
 | Goal | Command | Effect |
 |---|---|---|
-| Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**. |
-| One site only | `docker exec openwaf-backend openwaf site set shop.example.com --mode off` | No OWASP rules, IP block list, country, network rules or rate limits for that host. The global allow list, access rules and the direct-IP block still apply. Other sites stay protected. |
+| Stop blocking, keep logging | `docker exec openwaf-backend openwaf mode set monitor` | Attacks are logged, not blocked. Your IP lists, access rules, country rules and rate limits **still apply**, and so do the engine's body limits (bodies without files over 128 KiB: `413`, more than 1000 fields: `400` - [Known limitations](../limitations.md)). |
+| One site only | `docker exec openwaf-backend openwaf site set shop.example.com --mode off` | No OWASP rules, IP block list, country, network rules, rate limits or body limits for that host. The global allow list, access rules and the direct-IP block still apply. Other sites stay protected. |
 | Keep sites up if the engine dies | `failOpen: true` in the middleware | If the engine is unreachable (or refuses the engine key), requests pass **unprotected** instead of `502`. |
 | WAF completely off | remove `openwaf@file` from the entrypoints, restart Traefik | No request goes through the WAF any more. The plugin stays loaded (`localPlugins`); remove that block too for a full removal - [see below](#remove-the-waf-from-traefik). |
 
@@ -65,10 +65,10 @@ http:
     cd /opt/traefik && docker compose up -d
     ```
 
-Restarting Traefik takes the sites offline for a few seconds. This keeps the plugin settings (`localPlugins`) in
-place, so you can turn the WAF on again quickly. **On Dokploy**, remove the `localPlugins` block too if you want the
-WAF gone for good: once Dokploy re-creates Traefik, the copied plugin folder is missing, Traefik logs "Plugins are
-disabled" and **every** plugin middleware stops working, not only OpenWAF. For a complete removal, also delete the
+Restarting Traefik takes the sites offline for a few seconds. This keeps the plugin settings (`plugins` or
+`localPlugins`) in place, so you can turn the WAF on again quickly. Remove that block too if you want the WAF gone for
+good. **With the local plugin on Dokploy** this matters: once Dokploy re-creates Traefik, the copied plugin folder is
+missing, Traefik logs "Plugins are disabled" and **every** plugin middleware stops working, not only OpenWAF. For a complete removal, also delete the
 dynamic `openwaf.yml`.
 
 To remove OpenWAF completely after that: `cd openwaf-traefik/deploy && docker compose --profile backend --profile ui down`.

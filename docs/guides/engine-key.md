@@ -86,7 +86,7 @@ Traefik's log then shows `engine authentication failed`. Typical causes:
 | `engineKeyFile` points to the wrong path | Use the path inside the Traefik container (`docker inspect <traefik> --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`). |
 | Traefik cannot read the folder or file | `chmod 755` on the folder; the file stays `0600`, owned by 999 (Traefik runs as root and reads it). |
 | No `openwaf apply` yet | `docker exec openwaf-backend openwaf apply`. |
-| An old plugin (the catalog plugin **v0.1.0**, or a plugin copied before 0.1.0) | It sends no key. Visitors then see the engine's `511` passed on. Use this repository's plugin, or the catalog plugin v0.2.0 once it is listed. |
+| An old plugin (the catalog plugin **v0.1.0**, or a plugin copied before 0.1.0) | It sends no key. Visitors then see the engine's `511` passed on. Use the catalog plugin v0.2.0 or this repository's plugin. |
 | `engineKey: <key>` still in the middleware | The inline option was removed; the plugin refuses the middleware. Replace it with `engineKeyFile`. |
 
 ## Rotate the key

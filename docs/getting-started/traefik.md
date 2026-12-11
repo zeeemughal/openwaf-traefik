@@ -19,7 +19,7 @@ Trying it on a laptop? Use folders in your home directory instead - see [Try it 
 ## 1. Get the files
 
 ```sh
-sudo git clone https://github.com/zeeemughal/openwaf-traefik.git /opt/openwaf-traefik
+sudo git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git /opt/openwaf-traefik
 sudo chown -R "$USER" /opt/openwaf-traefik
 cd /opt/openwaf-traefik/deploy
 ```
@@ -143,7 +143,7 @@ What each part does:
 | Line | Why |
 |---|---|
 | `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
-| `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. |
+| `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. Prefer the plugin catalog? See the tip below. |
 | `--entrypoints.web.http.middlewares=openwaf@file` | Turns the WAF on for **every** router on `web`. |
 | `networks: [traefik]` | Only if Traefik is not on that network yet. If Traefik is on several networks, you may also need `--providers.docker.network=traefik` so it reaches your apps on the right one. |
 
@@ -151,7 +151,14 @@ What each part does:
     If you have a `websecure` entrypoint, protect it too:
     `--entrypoints.websecure.http.middlewares=openwaf@file`. HTTP-to-HTTPS redirect routers live on `web`, so keep
     both. Using a `traefik.yml` file instead of flags? Merge in
-    [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml).
+    [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/traefik-static.yml).
+
+!!! tip "Or: the catalog plugin"
+    Instead of the `localplugins` flag and the `plugin` volume, Traefik can download the plugin from the plugin
+    catalog at start (it needs outbound access then):
+    `--experimental.plugins.openwaf.modulename=github.com/zeeemughal/traefik-openwaf` and
+    `--experimental.plugins.openwaf.version=v0.2.0`. Use v0.2.0: the catalog plugin v0.1.0 sends no engine key and
+    does not work with OpenWAF 0.1.0. The middleware file stays the same.
 
 Re-create Traefik so it picks up the new flags and volumes. This restarts Traefik: a few seconds without traffic,
 and **if the plugin cannot be loaded, every site answers 404** - keep the undo below at hand.
@@ -183,14 +190,14 @@ The test attack must be blocked, so it needs a site in **block** mode.
     Put one site you can test with (a staging site, or the `whoami` app below) in block mode, then test it:
 
     ```sh
-    docker exec openwaf-backend openwaf site set test.example.com --mode block
-    docker exec openwaf-backend openwaf test --url http://traefik --host test.example.com
+    docker exec openwaf-backend openwaf site set shop.example.com --mode block
+    docker exec openwaf-backend openwaf test --url http://traefik --host shop.example.com
     ```
 
-Expected:
+Expected (with your host):
 
 ```
-PASS: attack blocked - protection is on (http://traefik with Host test.example.com (from argument))
+PASS: attack blocked - protection is on (http://traefik with Host shop.example.com (from argument, mode block))
 ```
 
 `--url` is Traefik as the backend reaches it (the service name). With `OPENWAF_TRAEFIK_API` set, both are optional.
@@ -207,7 +214,7 @@ Docker Desktop (Mac, Windows) only shares your home folder with containers by de
 with "mounts denied". Use home folders instead:
 
 ```sh
-git clone https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
+git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
 mkdir -p ~/traefik/dynamic/openwaf
 cd ~/openwaf-traefik/deploy
 ```
@@ -220,7 +227,7 @@ data`: the engine and the backend run as uid 999. Add a test app to the Traefik 
 
 ```yaml
   whoami:
-    image: traefik/whoami
+    image: traefik/whoami:v1.12.0
     labels:
       - traefik.enable=true
       - traefik.http.routers.whoami.rule=Host(`whoami.localhost`)
@@ -234,3 +241,5 @@ Most systems resolve `*.localhost` to your machine:
 curl -s -o /dev/null -w '%{http_code}\n' "http://whoami.localhost/"                      # 200
 curl -s -o /dev/null -w '%{http_code}\n' "http://whoami.localhost/?id=1'%20OR%20'1'='1"  # 403 (block mode)
 ```
+
+For the canary in step 7 use this host: `openwaf test --url http://traefik --host whoami.localhost`.

@@ -8,7 +8,7 @@ The plugin inspects every HTTP request, including WebSocket handshakes; once a W
 messages that follow are passed on without inspection.
 
 Plugin versions: this repository's `plugin/` (local plugin), or the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0** (once it is listed in the catalog). The catalog plugin v0.1.0 sends no engine key and does not work
+`github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 sends no engine key and does not work
 with OpenWAF 0.1.0.
 
 ```yaml title="deploy/dynamic/openwaf.yml"

@@ -85,9 +85,16 @@ Before a new list is used, OpenWAF checks it:
     ```
 
     (One or more list names; in the UI: **Accept new list…**; REST / MCP: `accept_large_change`.) This downloads the
-    list again and applies it **only if it is exactly the content that was refused** (same SHA-256) - so you accept
-    what you looked at, never something newer. If the source changed in the meantime, the new download is refused
-    and kept for review instead; check that one. Even when accepting, a list may not grow by more than four `/8`s
+    list again and applies it only if it matches the refused list **currently** in `<name>.refused.txt` (same
+    SHA-256); a different download is refused and stored there instead.
+
+    !!! warning "Re-check the file right before you accept"
+        The automatic update keeps running. If it refuses a newer download while you review, it **replaces**
+        `<name>.refused.txt` (and its SHA-256), and accepting then applies that newer content, not the one you looked
+        at. Look at `<name>.refused.txt` again right before you accept. Binding the acceptance to the reviewed
+        content is [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17).
+
+    Even when accepting, a list may not grow by more than four `/8`s
     (IPv4) or a `/20` (IPv6) at once. A refused country database is accepted only for the same version.
 3. `--force` is something else: it only downloads again even when the source says nothing changed. It never
    accepts a refused update.

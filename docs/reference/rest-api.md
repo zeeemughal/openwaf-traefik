@@ -39,7 +39,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
 | `DELETE /api/rate-limits/{name}` | - |
 | `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
-| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused - only the exact content that was refused, see [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads)) |
+| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused - the content currently in `lists/<name>.refused.txt`, which a later automatic round can replace: re-check it right before accepting ([issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17); see [Countries and networks](../guides/countries-networks.md#a-refused-update))) |
 
 ## Dry run and preview binding
 

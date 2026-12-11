@@ -3,13 +3,15 @@
 The backend and the web UI are released as images on GHCR (`ghcr.io/zeeemughal/openwaf-backend`,
 `ghcr.io/zeeemughal/openwaf-ui`); `deploy/docker-compose.yml` names the version that belongs to your checkout. The
 engine is the official ModSecurity image, pinned by digest in the same file. The plugin and the engine's
-configuration come from the Git repository. Read the [changelog](../changelog.md) first - it marks breaking changes.
+configuration come from the Git repository: use the release tag, so they match the images. Read the
+[changelog](../changelog.md) first - it marks breaking changes.
 
 ## Steps
 
 ```sh
 cd openwaf-traefik/deploy
-git pull
+git fetch --tags
+git checkout v0.1.0                                # the new release tag (see the changelog)
 docker compose --profile backend up -d             # add --profile ui if you use the web UI
 docker compose --profile backend up -d --force-recreate openwaf-engine   # loads the new engine/*.conf files
 docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
@@ -17,8 +19,8 @@ docker exec openwaf-backend openwaf apply          # regenerate the rules with t
 
 `docker compose up -d` pulls the images of the new version and re-creates the containers whose image or settings
 changed. The engine's files from the repository (`engine/waf-vhosts.conf`, `engine/watcher.sh`) are mounted one by
-one, and a `git pull` replaces them: only a re-created engine sees the new ones, hence `--force-recreate` (a few
-seconds without the engine - `502`, or uninspected with `failOpen`). Built from source? Add
+one, and `git checkout` replaces them: only a re-created engine sees the new ones, hence `--force-recreate` (a few
+seconds without the engine - sites answer `502` or `504`, or pass uninspected with `failOpen`). Built from source? Add
 `-f docker-compose.yml -f docker-compose.build.yml` and `--build`. Using MCP over HTTP? Add
 `-f docker-compose.mcp.yml` too.
 
@@ -30,7 +32,12 @@ Then update the plugin in Traefik. Restarting Traefik takes all sites offline fo
 plugin cannot be loaded, every site answers 404**: then [roll back](#roll-back), or remove `openwaf@file` from the
 entrypoints ([Turn it off quickly](../getting-started/turn-off.md#remove-the-waf-from-traefik)).
 
-=== "Dokploy"
+=== "Catalog plugin (Dokploy default)"
+
+    Change `version:` under `experimental.plugins.openwaf` in `traefik.yml` to the plugin release the changelog
+    names, then `docker restart dokploy-traefik`.
+
+=== "Local plugin on Dokploy"
 
     The plugin is a copy inside the container. Replace it (removing the old folder first, so files deleted
     upstream do not stay behind) and restart Traefik:
@@ -43,16 +50,12 @@ entrypoints ([Turn it off quickly](../getting-started/turn-off.md#remove-the-waf
 
 === "Plain Traefik"
 
-    The plugin folder is mounted from the repository, so `git pull` already updated it. Traefik loads plugins only
+    The plugin folder is mounted from the repository, so `git checkout` already updated it. Traefik loads plugins only
     at start:
 
     ```sh
     cd /opt/traefik && docker compose restart traefik
     ```
-
-=== "Catalog plugin"
-
-    Change `version:` in Traefik's static configuration to the release the changelog names, then restart Traefik.
 
 Check:
 
@@ -73,13 +76,15 @@ meanwhile), do the steps below, and put it back after step 5. In this order:
    (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
    [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without it,
    `docker compose` refuses to start the backend.
-2. `git pull`, `docker compose --profile backend up -d` (the released images replace the ones you built),
+2. `git fetch --tags && git checkout v0.1.0`, `docker compose --profile backend up -d` (the released images replace the ones you built),
    `docker compose --profile backend up -d --force-recreate openwaf-engine` (the engine with the key gate),
    `docker exec openwaf-backend openwaf apply` (creates the key and the gate file).
 3. **In Traefik's dynamic `openwaf.yml`**: remove `engineKey: ...` if you had it (the plugin now refuses a middleware
    with it), and add `engineKeyFile:` with the key's path inside the Traefik container. Check with
    `docker exec <traefik> test -r <that path>`.
-4. **Update the plugin** (above). The old plugin sends no key; until it is replaced, visitors get the engine's `511`.
+4. **Update the plugin** (above): the local plugin of this checkout, or the catalog plugin **v0.2.0** (on Dokploy
+   the default now - [step 6](../getting-started/dokploy.md#6-turn-it-on-static-configuration); the catalog v0.1.0
+   does not work). The old plugin sends no key; until it is replaced, visitors get the engine's `511`.
 5. `openwaf status` must show `engine auth: enforced`.
 
 Other changes in 0.1.0:
@@ -100,13 +105,15 @@ Other changes in 0.1.0:
 
 ```sh
 cd openwaf-traefik
-git log --oneline -5                 # pick the commit you ran before
-git checkout <commit>
+git tag                              # pick the release you ran before
+git checkout <previous tag or commit>
 cd deploy && docker compose --profile backend up -d
+docker compose --profile backend up -d --force-recreate openwaf-engine   # back to the older engine/*.conf
 docker exec openwaf-backend openwaf apply
 ```
 
-The compose file of that commit names its own image version (commits before 0.1.0 had no released images: add
-`--build`). Then copy (Dokploy) or restart (plain Traefik) the plugin as above. Restore `data/backend` from your
+The compose file of that tag names its own image version (commits before 0.1.0 had no released images: add
+`--build`). Re-creating the engine takes it away for a few seconds (`502` or `504`, or uninspected with
+`failOpen`). Then copy (Dokploy) or restart (plain Traefik) the plugin as above. Restore `data/backend` from your
 [backup](backup-restore.md) if the newer version changed `openwaf.yml` in a way the older one does not accept
 (`openwaf validate` tells you).

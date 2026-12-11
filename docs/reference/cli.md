@@ -84,8 +84,8 @@ openwaf collect                      # read new audit log entries into the datab
 
 ```
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
-                                     # --force: download again; --accept-large-change NAME: apply the list the
-                                     # safety check refused - exactly the refused content (check it first)
+                                     # --force: download again; --accept-large-change NAME: apply the refused
+                                     # list currently in lists/NAME.refused.txt (re-check it right before)
 openwaf lists status                 # state, sources and credits of the downloaded lists
 ```
 

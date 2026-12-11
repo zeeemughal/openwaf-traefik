@@ -7,12 +7,13 @@ mounts two things into Traefik: its static configuration `traefik.yml` and the d
 
 Run everything below on the Dokploy server, as a user that may run `docker` (and `sudo`).
 
-!!! danger "Read this first: a re-created Traefik container means 404 on every site"
-    With the local plugin, the plugin is copied **into** the Traefik container (step 6). When Dokploy
-    re-creates `dokploy-traefik` (for example when you change its web-server settings), the copy is gone. Traefik
-    then cannot load the plugin, and **every router answers 404 - all your sites are down.**
-    Keep the [recovery commands](#recovery-all-sites-404) at hand, and switch to the
-    [catalog plugin v0.2.0](#catalog-plugin-v020), which Traefik downloads itself, as soon as it is listed.
+!!! danger "Read this first: if Traefik cannot load the plugin, every site answers 404"
+    Once the entrypoints use the OpenWAF middleware (step 6), a plugin Traefik cannot load makes **every router
+    answer 404 - all your sites are down.** With the catalog plugin (the default below) that happens when Traefik
+    cannot download it at start (no outbound access, a wrong version). With the
+    [local plugin](#fallback-local-plugin) it happens whenever Dokploy re-creates `dokploy-traefik` (for example when
+    you change its web-server settings): the copy inside the container is gone. Keep the
+    [recovery commands](#recovery-all-sites-404) at hand.
 
 !!! warning "Before you start"
     Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
@@ -21,7 +22,7 @@ Run everything below on the Dokploy server, as a user that may run `docker` (and
 ## 1. Get the files and detect the network
 
 ```sh
-git clone https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
+git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
 ./detect-network.sh dokploy-network
 ```
 
@@ -137,27 +138,21 @@ path in `engineKeyFile` instead.
 This only defines the middleware. Nothing uses it yet. `failOpen: false` (the default) answers `502` while the engine
 is down or refuses the key; `true` keeps the sites online, unprotected.
 
-## 6. Copy the plugin into the Traefik container
+## 6. Turn it on (static configuration)
 
-```sh
-docker exec dokploy-traefik mkdir -p /plugins-local/src/github.com/zeeemughal/openwaf-traefik
-docker cp ../plugin dokploy-traefik:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
-docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin   # openwaf.go ...
-```
+Traefik downloads the plugin from the Traefik plugin catalog (`github.com/zeeemughal/traefik-openwaf`, version
+**v0.2.0** - the catalog plugin v0.1.0 sends no engine key and does not work with OpenWAF 0.1.0). Nothing is copied
+into the container, so a re-created `dokploy-traefik` keeps working; Traefik needs outbound access to the catalog
+when it starts.
 
-Do this **before** step 7: once `traefik.yml` uses the middleware, a missing plugin means 404 on every site.
-(Once the [catalog plugin v0.2.0](#catalog-plugin-v020) is listed, you can use it instead and skip this step.)
-
-## 7. Turn it on (static configuration)
-
-Edit `/etc/dokploy/traefik/traefik.yml` on the host and merge in
-[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/main/deploy/traefik-static.yml):
+Edit `/etc/dokploy/traefik/traefik.yml` on the host and merge in:
 
 ```yaml
 experimental:
-  localPlugins:
+  plugins:
     openwaf:
-      moduleName: github.com/zeeemughal/openwaf-traefik/plugin
+      moduleName: github.com/zeeemughal/traefik-openwaf
+      version: v0.2.0
 entryPoints:
   web:
     # address etc. stay as they are
@@ -173,7 +168,8 @@ entryPoints:
 
 Add the middleware to **both** `web` and `websecure`: Dokploy apps can be HTTP-only (no certificate), and an app with
 HTTPS still has an HTTP router (the redirect). If `entryPoints.<name>.http` already has other keys, add `middlewares`
-next to them. Then restart Traefik once. This takes all sites offline for a few seconds, and **if the plugin cannot
+next to them. The middleware in the dynamic `openwaf.yml` (step 5) is `plugin: openwaf:` for both the catalog and the
+local plugin. Then restart Traefik once. This takes all sites offline for a few seconds, and **if the plugin cannot
 be loaded, every site answers 404** - keep the undo below at hand:
 
 ```sh
@@ -183,10 +179,9 @@ docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no pl
 
 !!! tip "Undo"
     Remove the two `- openwaf@file` lines and restart Traefik: your sites are back without the WAF. To remove it
-    completely, also delete the `localPlugins` block and the dynamic `openwaf.yml` - a `localPlugins` entry whose
-    folder is missing (after Dokploy re-creates Traefik) disables **all** Traefik plugins.
+    completely, also delete the `plugins` block and the dynamic `openwaf.yml`.
 
-## 8. Verify
+## 7. Verify
 
 The test attack must be blocked, so it needs a site in **block** mode. In monitor mode (step 4), put one app you can
 test with (a staging app) in block mode first:
@@ -232,13 +227,40 @@ Label settings work only when an app's router has a settings-only instance in fr
 entrypoint has no OpenWAF middleware, and the inspecting middleware is `openwaf@file` (labels cannot carry
 `engineKeyFile`). See [Per-app settings](../guides/per-app-labels.md).
 
+## Fallback: local plugin
+
+If the server cannot reach the plugin catalog, load the plugin from this repository instead. Copy it **into** the
+Traefik container before you change `traefik.yml`:
+
+```sh
+docker exec dokploy-traefik mkdir -p /plugins-local/src/github.com/zeeemughal/openwaf-traefik
+docker cp ../plugin dokploy-traefik:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin
+docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin   # openwaf.go ...
+```
+
+In step 6 use this block instead of `experimental.plugins` (see
+[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/traefik-static.yml)):
+
+```yaml
+experimental:
+  localPlugins:
+    openwaf:
+      moduleName: github.com/zeeemughal/openwaf-traefik/plugin
+```
+
+!!! warning "The copy is lost when Dokploy re-creates Traefik"
+    Dokploy re-creates `dokploy-traefik` for example when you change its web-server settings. The copied folder is
+    then gone, Traefik disables **all** plugins, and every site answers 404 - see the recovery below. To remove the
+    WAF for good, delete the `localPlugins` block too: an entry whose folder is missing disables every plugin.
+
 ## Recovery: all sites 404
 
-**Symptom:** after Dokploy re-created Traefik, every site answers 404, and `docker logs dokploy-traefik` shows
-`Plugins are disabled because an error has occurred ... failed to open the plugin manifest
-plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
+**Catalog plugin:** `docker logs dokploy-traefik` shows that the plugin could not be downloaded. Check the server's
+outbound access and the `moduleName` / `version` in `traefik.yml`, then `docker restart dokploy-traefik`.
 
-Copy the plugin back and restart:
+**Local plugin:** after Dokploy re-created Traefik, every site answers 404, and `docker logs dokploy-traefik` shows
+`Plugins are disabled because an error has occurred ... failed to open the plugin manifest
+plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`. Copy the plugin back and restart:
 
 ```sh
 cd openwaf-traefik/deploy
@@ -248,32 +270,5 @@ docker restart dokploy-traefik
 docker exec openwaf-backend openwaf test
 ```
 
-**Emergency without the plugin:** remove the two `- openwaf@file` lines **and** the `localPlugins` block from
-`traefik.yml` and restart Traefik. The sites are back online, **unprotected**. (With only the middleware lines
-removed, Traefik still cannot load the missing plugin and disables all plugins, so other plugin middlewares fail.)
-
-## Catalog plugin v0.2.0
-
-The plugin is also published for the Traefik plugin catalog as `github.com/zeeemughal/traefik-openwaf`. Traefik
-downloads a catalog plugin at start, so a re-created container keeps working (Traefik needs outbound access to the
-catalog when it starts).
-
-!!! warning "Only v0.2.0, once it is listed - v0.1.0 does not work with OpenWAF 0.1.0"
-    **v0.2.0** is the first catalog release that sends the engine key (`engineKeyFile`). Check that it is listed in
-    the [Traefik plugin catalog](https://plugins.traefik.io/) before you switch: if Traefik cannot download the
-    version you name, it cannot load the plugin and every site answers 404. Until then, use the local plugin
-    (steps 6 and 7). The older v0.1.0 sends no key: the engine refuses all its requests and every site answers
-    `511`. It also does not remove `X-OpenWAF-*` headers sent by clients and has a weaker `skipStaticFiles`.
-
-Once v0.2.0 is listed, replace the `localPlugins` block in `traefik.yml` with:
-
-```yaml
-experimental:
-  plugins:
-    openwaf:
-      moduleName: github.com/zeeemughal/traefik-openwaf
-      version: v0.2.0
-```
-
-The entrypoints and the dynamic configuration stay the same (the middleware is still `plugin: openwaf:`). Restart
-Traefik and run `openwaf test` again. The copied folder in `/plugins-local` is then no longer needed.
+**Emergency without the plugin:** remove the two `- openwaf@file` lines **and** the `plugins` (or `localPlugins`)
+block from `traefik.yml` and restart Traefik. The sites are back online, **unprotected**.

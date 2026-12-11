@@ -32,7 +32,9 @@ docker logs --tail 100 <traefik container> 2>&1 | grep -i plugin
 Typical message: `Plugins are disabled because an error has occurred ... failed to open the plugin manifest
 plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
 
-- **The plugin folder is missing** in the container: on Dokploy, [copy it back](../getting-started/dokploy.md#recovery-all-sites-404).
+- **Catalog plugin not downloaded**: Traefik needs outbound access to the plugin catalog when it starts, and
+  `moduleName: github.com/zeeemughal/traefik-openwaf` with `version: v0.2.0` under `experimental.plugins.openwaf`.
+- **The plugin folder is missing** (local plugin) in the container: on Dokploy, [copy it back](../getting-started/dokploy.md#recovery-all-sites-404).
   On plain Traefik, check the volume path (`.../openwaf-traefik/plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin`).
 - **The module name does not match**: `moduleName` must be `github.com/zeeemughal/openwaf-traefik/plugin` for the
   local plugin.
@@ -65,15 +67,16 @@ docker compose logs --tail 50 openwaf-engine
   `openwaf-*.conf` files owned by `999`. Fix: `sudo cp -n ../engine/rules/*.conf data/rules/ && sudo chown -R 999:999 data`
   (`-n` keeps the files the backend generated), then `docker compose up -d` and `docker exec openwaf-backend openwaf apply`.
 - **Slow engine:** the plugin waits `timeoutMillis` (2 s) and then answers `502`.
+- **While the engine is being re-created** (`--force-recreate`, an upgrade) sites answer `502` or `504` for a few
+  seconds.
 
 To keep sites online while you fix it: set `failOpen: true` ([how](../getting-started/turn-off.md#engine-down-502-or-unprotected)).
 
 ## Every site answers 511
 
 The plugin sends no engine key, so the engine refuses every request and the old plugin passes the `511` on. This is
-the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use this repository's plugin (copy it
-again: [Upgrade](upgrade.md)) or, once it is listed, the catalog plugin v0.2.0
-([how](../getting-started/dokploy.md#catalog-plugin-v020)).
+the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use the catalog plugin v0.2.0
+([how](../getting-started/dokploy.md#6-turn-it-on-static-configuration)) or this repository's plugin (copy it again: [Upgrade](upgrade.md)).
 
 ## The logs show Traefik's address, not the visitor's
 
@@ -94,10 +97,9 @@ Behind Cloudflare or another CDN, `X-Real-Ip` is usually the CDN's address. This
 
 ## Dokploy re-created Traefik
 
-Dokploy re-creates `dokploy-traefik` when you change its settings. The copied plugin is gone and every site answers
-404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404). The
-[catalog plugin v0.2.0](../getting-started/dokploy.md#catalog-plugin-v020) will avoid this once it is listed
-(Traefik downloads it).
+Dokploy re-creates `dokploy-traefik` when you change its settings. With the local plugin, the copied plugin is gone
+and every site answers 404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404).
+The [catalog plugin v0.2.0](../getting-started/dokploy.md#6-turn-it-on-static-configuration) (the default in the Dokploy quick start) avoids this: Traefik downloads it.
 
 ## A normal request gets 403
 
