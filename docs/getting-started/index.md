@@ -5,7 +5,7 @@ This takes about 10 minutes. At the end, every site behind your Traefik is check
 !!! warning "Early development - read the known limitations first"
     Try it on a **test server** first. A mistake in Traefik's configuration can take all sites behind it offline
     (each step below says how to undo it). Request bodies over 128 KiB are refused even in monitor mode, so **do not
-    put 0.1.0 in front of a WordPress site you edit**: [Known limitations in 0.1.0](../limitations.md).
+    put OpenWAF in front of a WordPress site you edit**: [Known limitations](../limitations.md).
 
 ## What you need
 
@@ -27,7 +27,7 @@ Both take the same steps:
 
 1. **Make a folder for the [engine key](../guides/engine-key.md)** inside Traefik's dynamic configuration directory.
 2. **Start the engine and the backend** next to Traefik (`deploy/docker-compose.yml`, released images
-   `ghcr.io/zeeemughal/openwaf-backend:0.1.0` and `openwaf-ui:0.1.0`), then `openwaf apply` creates the key.
+   `ghcr.io/zeeemughal/openwaf-backend:0.1.1` and `openwaf-ui:0.1.1`), then `openwaf apply` creates the key.
 3. **Switch to monitor mode** if the server has real visitors: attacks are logged, not blocked.
 4. **Give Traefik the plugin and the middleware** (with `engineKeyFile`), and turn it on for the entrypoints
    (`web`, `websecure`).
@@ -35,7 +35,7 @@ Both take the same steps:
 
 The plugin is the catalog plugin `github.com/zeeemughal/traefik-openwaf` **v0.2.0** (Traefik downloads it; the
 default on Dokploy) or this repository's `plugin/` folder (a local plugin; the default for plain Traefik). The catalog
-plugin v0.1.0 does not work with OpenWAF 0.1.0 (it sends no engine key).
+plugin v0.1.0 does not work with OpenWAF 0.1.0 and later (it sends no engine key).
 
 Then read [Turn it off quickly](turn-off.md) - before you need it.
 

@@ -29,7 +29,7 @@ where they run and how you install them.
 | CRS category on / off switches | Yes | No (use exclusions with `tag:...`) |
 | Response inspection (data leakage) | Yes | No - the engine never sees your app's response |
 | Per-app settings from Docker labels | - | Yes (only stricter by default) |
-| Large request bodies (page builders) | - | **Refused over 128 KiB / 1000 fields**, also in monitor mode - WordPress editing is blocked at the 0.1.0 defaults ([known limitations](limitations.md)) |
+| Large request bodies (page builders) | - | **Refused over 128 KiB / 1000 fields**, also in monitor mode - WordPress editing is blocked at the current defaults ([known limitations](limitations.md)) |
 | AI assistants (MCP), REST API | - | Yes |
 | Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | With the catalog plugin v0.2.0 (the Dokploy default), Traefik downloads it again. With the local plugin, a re-created Traefik needs it copied back (Dokploy) |
 

@@ -183,7 +183,7 @@ apply - like monitor mode.
 
 ## Example
 
-A commented example with every section ([`deploy/openwaf.example.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/openwaf.example.yml)):
+A commented example with every section ([`deploy/openwaf.example.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/openwaf.example.yml)):
 
 ```yaml
 --8<-- "deploy/openwaf.example.yml"

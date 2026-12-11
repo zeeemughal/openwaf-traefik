@@ -13,10 +13,10 @@ Documented and tested with Traefik in Docker Compose and on [Dokploy](https://do
 Traefik v3 setups that can load a local plugin should work too.
 Sister project: [OpenWAF for aaPanel](https://github.com/zeeemughal/openwaf-aapanel) (same engine and rules).
 
-!!! warning "Status: early development - version 0.1.0"
+!!! warning "Status: early development - version 0.1.1"
     OpenWAF for Traefik is **not ready for production yet**. Try it on a test server first, in monitor mode.
     Request bodies over 128 KiB (or with more than 1000 fields) are refused even in monitor mode, so **do not put
-    0.1.0 in front of a WordPress site you edit**. Read [Known limitations in 0.1.0](limitations.md) before you
+    OpenWAF in front of a WordPress site you edit**. Read [Known limitations](limitations.md) before you
     install. The [roadmap](roadmap.md) lists what is left before we recommend it for production.
 
 [Get started in 10 minutes](getting-started/index.md){ .md-button .md-button--primary }
@@ -59,8 +59,8 @@ unprotected - [your choice](getting-started/turn-off.md). The plugin proves itse
 |---|---|---|
 | **Plugin** | A small Traefik middleware (Go, standard library only). Sends each request to the engine. | Yes |
 | **Engine** | The official `owasp/modsecurity-crs` image (ModSecurity 2.9 + CRS 4), plus a tiny helper that reloads rules safely. | Yes |
-| **Backend** | One container (`ghcr.io/zeeemughal/openwaf-backend:0.1.0`) with a command line (`openwaf`), logs, IP and country lists, rate limits, the engine key, an MCP server for AI assistants and a REST API. | Recommended |
-| **Web UI** | A separate container (`ghcr.io/zeeemughal/openwaf-ui:0.1.0`): charts, logs with explanations, one-click exclusions. | Optional |
+| **Backend** | One container (`ghcr.io/zeeemughal/openwaf-backend:0.1.1`) with a command line (`openwaf`), logs, IP and country lists, rate limits, the engine key, an MCP server for AI assistants and a REST API. | Recommended |
+| **Web UI** | A separate container (`ghcr.io/zeeemughal/openwaf-ui:0.1.1`): charts, logs with explanations, one-click exclusions. | Optional |
 
 ## Screenshots
 
