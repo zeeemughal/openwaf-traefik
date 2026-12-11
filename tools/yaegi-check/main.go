@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/traefik/yaegi/interp"
 	"github.com/traefik/yaegi/stdlib"
@@ -154,17 +155,57 @@ func main() {
 	code = run(chain, "/?q=attack")
 	check("inspector -> inspector: blocked", code == 403, fmt.Sprintf("code=%d", code))
 
-	// the engine key goes to the engine with the app's settings; a client's forged key does not
+	// the engine key comes from engineKeyFile (os.Stat / os.Open in Yaegi), goes to the engine with the app's
+	// settings, and a rewritten file is picked up; a client's forged key never reaches the engine
 	eng.take()
+	dir, err := os.MkdirTemp("", "yaegi-key")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	keyFile := dir + "/engine-key"
+	writeKey := func(key string, stamp time.Time) {
+		if err := os.WriteFile(keyFile+".tmp", []byte(key+"\n"), 0o600); err != nil {
+			panic(err)
+		}
+		if err := os.Chtimes(keyFile+".tmp", stamp, stamp); err != nil {
+			panic(err)
+		}
+		if err := os.Rename(keyFile+".tmp", keyFile); err != nil {
+			panic(err)
+		}
+	}
 	key := "yaegi-check-engine-key-0123456789abcdef"
-	chain = mk(wrap(mk(app, map[string]interface{}{"WafURL": eng.srv.URL, "EngineKey": key})), settings)
+	writeKey(key, time.Now().Add(-time.Hour))
+	keyed := map[string]interface{}{"WafURL": eng.srv.URL, "EngineKeyFile": keyFile}
+	chain = mk(wrap(mk(app, keyed)), settings)
 	code = run(chain, "/")
 	eng.mu.Lock()
 	keys := eng.keys
 	eng.mu.Unlock()
 	calls, modes = eng.take()
-	check("engineKey sent with the app's settings", code == 200 && calls == 1 && modes[0] == "monitor" &&
+	check("engineKeyFile: key sent with the app's settings", code == 200 && calls == 1 && modes[0] == "monitor" &&
 		len(keys) == 1 && keys[0] == key, fmt.Sprintf("code=%d calls=%d modes=%v keys=%d", code, calls, modes, len(keys)))
+	key2 := "yaegi-check-rotated-key-0123456789abcdef"
+	writeKey(key2, time.Now().Add(-time.Minute))
+	time.Sleep(2100 * time.Millisecond) // the plugin's check interval
+	code = run(chain, "/")
+	eng.mu.Lock()
+	keys = eng.keys
+	eng.mu.Unlock()
+	eng.take()
+	check("engineKeyFile: a rotated key is picked up", code == 200 && len(keys) == 1 && keys[0] == key2,
+		fmt.Sprintf("code=%d keys=%d", code, len(keys)))
+
+	// the engine refuses the key (511): errorStatus, or passed on with failOpen - never the engine's answer
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNetworkAuthenticationRequired)
+	}))
+	defer refusing.Close()
+	code = run(mk(app, map[string]interface{}{"WafURL": refusing.URL, "ErrorStatus": 503}), "/")
+	check("engine refused the key: errorStatus", code == 503, fmt.Sprintf("code=%d", code))
+	code = run(mk(app, map[string]interface{}{"WafURL": refusing.URL, "FailOpen": true}), "/")
+	check("engine refused the key: failOpen passes", code == 200, fmt.Sprintf("code=%d", code))
 
 	// fail open marks the request: the next inspecting instance neither asks the engine again nor answers 502
 	down := map[string]interface{}{"WafURL": "http://127.0.0.1:1", "FailOpen": true}
@@ -172,7 +213,7 @@ func main() {
 	code = run(chain, "/")
 	check("fail open, then another inspecting instance: passed on", code == 200, fmt.Sprintf("code=%d", code))
 
-	check("app reached by every allowed request", reached == 6, fmt.Sprintf("reached=%d", reached))
+	check("app reached by every allowed request", reached == 8, fmt.Sprintf("reached=%d", reached))
 	if failed > 0 {
 		os.Exit(1)
 	}
