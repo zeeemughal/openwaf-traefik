@@ -26,7 +26,13 @@ EOF
 
 # 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.0)
 docker compose --profile backend --profile ui up -d
+
+# 4. check: the API answers 401 without the token (the page itself, /, is the sign-in form and answers 200)
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/api/status    # 401
 ```
+
+On a laptop with Docker Desktop, run step 1 without `sudo` and skip the `chown` (`chmod 600` is enough: the backend
+can still read the file).
 
 To build the UI from this checkout instead: `docker compose -f docker-compose.yml -f docker-compose.build.yml
 --profile backend --profile ui up -d --build`. An AI assistant can use the same tunnel:

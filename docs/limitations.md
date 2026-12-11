@@ -61,6 +61,14 @@ docker compose exec openwaf-engine grep ' 511 ' /var/log/apache2/access.log
 ```
 Do not use that log to find out who attacked you; use `openwaf logs`.
 
+## 5. Some rules are skipped for very large text in one field
+
+From about 49 KB of text in a single argument (one form field, JSON value or query parameter), some OWASP CRS rules
+(941200, 941350, 942190, 942230, 942240, 933210) exceed ModSecurity's PCRE match limit and are skipped for that
+request. An attack hidden after large, regex-heavy content may therefore not be detected by those rules (the other
+rules still run). A fix is planned for the next release:
+[issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30).
+
 ## Also good to know
 
 - **The catalog plugin v0.1.0 does not work with 0.1.0.** It sends no engine key, so the engine refuses all its

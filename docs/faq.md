@@ -55,6 +55,14 @@ Not yet: today there is one engine container. Running several copies at once is 
 later - it mainly helps multi-node Traefik setups. Planned sooner: an engine health check with automatic restart and
 a documented engine upgrade path.
 
+## Can I run two installs on one Docker host?
+
+Yes, but **first** give the second one its own compose project name (`COMPOSE_PROJECT_NAME=openwaf-test` in its
+`deploy/.env`): both checkouts run compose in `deploy/`, so without it the second install's `docker compose up -d`
+takes over the first install's containers and its sites answer `502`. Then give it other container names, its own
+UI port, key folder and Traefik network: see
+[A second install on the same Docker host](operations/troubleshooting.md#a-second-install-on-the-same-docker-host).
+
 ## Kubernetes? Coolify? Swarm?
 
 Docker Compose and Dokploy (Swarm) are documented. Any Traefik v3 that can load a local plugin and reach the engine
