@@ -130,7 +130,7 @@ only for the path that needs it, only as far as the logged size, and read the co
 docker exec openwaf-backend openwaf limits path-add <host> <path> --match exact --body-bytes <size>
 ```
 
-In monitor mode these requests are only logged. **0.1.0** refused them in monitor mode too, and its limits are the
+In monitor mode these requests are only logged. **0.1.1 and earlier** refused them in monitor mode too, and its limits are the
 engine's: `MODSEC_REQ_BODY_NOFILES_LIMIT` and `MODSEC_ARGUMENTS_LIMIT` in `deploy/.env`, then re-create the engine with
 `docker compose --profile backend up -d` ([Known limitations](../limitations.md)).
 

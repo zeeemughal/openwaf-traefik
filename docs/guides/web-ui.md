@@ -24,7 +24,7 @@ OPENWAF_LISTEN_HOST=openwaf-api
 OPENWAF_API_TOKEN_FILE=/data/api-token
 EOF
 
-# 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.0)
+# 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.1)
 docker compose --profile backend --profile ui up -d
 
 # 4. check: the API answers 401 without the token (the page itself, /, is the sign-in form and answers 200)
@@ -46,6 +46,8 @@ ssh -N -L 8090:127.0.0.1:8090 user@your-server
 ```
 
 Sign in with the token (`sudo cat data/backend/api-token`). `OPENWAF_UI_PORT` in `.env` changes the port.
+`/mcp` on the UI answers `502` unless MCP over HTTP is on ([MCP guide](mcp.md#over-http-through-the-web-ui-tunnel)) -
+expected.
 
 **Rotate the token:** write a new one to `data/backend/api-token` and run `docker compose restart openwaf-backend`.
 Open sessions get a 401 and return to the sign-in form.

@@ -23,10 +23,19 @@ wafc ps                                                               # check: y
 
 The function lasts until you close the shell; define it again in a new one.
 
+If the checkout belongs to root (for example cloned with `sudo git clone` into `/opt`), run the `git` commands with
+`sudo`, and if your user is not in the `docker` group, put `sudo` in the function too:
+`wafc() { sudo docker compose --profile backend "$@"; }`.
+
 !!! warning "Explicit `-f` files and `docker-compose.override.yml`"
     Without `-f`, compose reads `docker-compose.yml` **and** `docker-compose.override.yml`. As soon as you name one
     file with `-f`, it reads only the files you name: add `-f docker-compose.override.yml` yourself, or its settings
     silently disappear. With the build file, add `--build` to `up -d` (or run `wafc build` first).
+
+!!! note "Building from source replaces your copy of the released image"
+    `docker-compose.build.yml` keeps the released image names, so a build is tagged like the release
+    (`ghcr.io/zeeemughal/openwaf-backend:<version>`) and replaces your local copy of that image. To go back to the
+    released image, run `docker compose pull` with the same files **without** the build file.
 
 A profile left out (for example `--profile ui` when the UI runs) can make compose stop half-way, with the engine
 stopped - every site `502` until you fix it ([stuck containers](#stuck-containers-after-a-failed-up)).
@@ -35,23 +44,29 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.0
-wafc pull                                            # or `wafc build` when you build from source
-wafc up -d                                           # add --build when you build from source
-wafc up -d --force-recreate openwaf-engine           # loads the new engine/*.conf files
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.1
+wafc pull                                          # or `wafc build` when you build from source
+wafc up -d                                         # built from source: wafc up -d --build
+wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
 docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
 ```
 
-`docker compose up -d` re-creates the containers whose image or settings changed. The engine's files from the
-repository (`engine/waf-vhosts.conf`, `engine/watcher.sh`) are mounted one by one, and `git checkout` replaces them:
-only a re-created engine sees the new ones, hence `--force-recreate` (a few seconds without the engine - sites
+Following a branch instead of release tags (not recommended)? After `git checkout <branch>`, run
+`git pull --ff-only` to get its latest commits.
+
+`docker compose up -d` re-creates the containers whose image or settings changed - also the engine, when its
+settings in the compose file changed (0.1.1 does that). The engine's files from the repository
+(`engine/waf-vhosts.conf`, `engine/watcher.sh`) are mounted one by one, and `git checkout` replaces them: only a
+re-created engine sees the new ones. So if `up -d` did **not** re-create the engine, run the `--force-recreate` line;
+if it did (`...openwaf-engine-1 Recreated`), skip it - each re-create means a few seconds without the engine (sites
 answer `502` or `504`, or pass uninspected with `failOpen`).
 
 `openwaf apply` rewrites the rule files in `data/rules` with the new backend. Running the engine **without** the
 backend (rule files written by hand)? Compare your files with `engine/rules/*.conf`, and run
 `deploy/engine-key.sh` ([Engine key](../guides/engine-key.md#engine-without-the-backend)).
 
-Then update the plugin in Traefik. Restarting Traefik takes all sites offline for a few seconds, and **if the new
+Then update the plugin in Traefik - **only if the changelog names a new plugin release** (or, with the local
+plugin, says the plugin changed). Otherwise skip this: no Traefik restart is needed. Restarting Traefik takes all sites offline for a few seconds, and **if the new
 plugin cannot be loaded, every site answers 404**: then [roll back](#roll-back), or take the middleware off the
 entrypoints ([exact edit](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints)).
 
@@ -90,7 +105,7 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
-## Upgrading from 0.1.0 to the next release
+## Upgrading from 0.1.1 to the next release
 
 - **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself
   ([`limits`](../reference/configuration.md#limits-request-body-limits)); with the backend,
@@ -101,9 +116,9 @@ start (its internal router starts before the file provider has loaded); ignore t
   fields") before switching a site to block.
 - `engine/waf-vhosts.conf` changed (the gate judges the raw request path): the `--force-recreate openwaf-engine` step
   below loads it. With the old file no path limit is raised (the site's limit applies).
-- **Rolling back to 0.1.0:** 0.1.0 refuses an `openwaf.yml` with `limits:` (unknown keys are errors), and every change
+- **Rolling back to 0.1.1:** 0.1.1 refuses an `openwaf.yml` with `limits:` (unknown keys are errors), and every change
   made with the new version writes `limits:` for the global settings and every site. Remove those keys (or restore
-  your copy of the file) before you start the 0.1.0 backend.
+  your copy of the file) before you start the 0.1.1 backend.
 
 ## Upgrading an install from before 0.1.0
 
@@ -117,7 +132,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.0`, then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.1` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
@@ -150,7 +165,7 @@ Other changes in 0.1.0:
 
 ## Roll back
 
-Rolling back from 0.1.0 to an older version brings back an engine without the key gate and a plugin that ignores
+Rolling back from 0.1.x to a version before 0.1.0 brings back an engine without the key gate and a plugin that ignores
 `engineKeyFile`; rolling forward again has the same `511` window as the upgrade. As for the upgrade, take the WAF
 out of Traefik's path first if you cannot accept that window.
 
@@ -159,13 +174,17 @@ cd openwaf-traefik
 git tag                              # pick the release you ran before
 git checkout <previous tag>          # or a commit
 cd deploy
-wafc up -d                             # the SAME files and profiles as the running install (see the top of this page)
-wafc up -d --force-recreate openwaf-engine   # back to the older engine/*.conf
+wafc pull                            # released images of that tag; built from source: skip, use --build below
+wafc up -d                           # the SAME files and profiles as the install; built from source: wafc up -d --build
+wafc up -d --force-recreate openwaf-engine   # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
 docker exec openwaf-backend openwaf apply
+docker inspect openwaf-backend --format '{{.Image}}'   # check: another image ID than before the rollback
 ```
 
 The compose file of that tag names its own image version (commits before 0.1.0 had no released images: build them,
-with `--build`). Re-creating the engine takes it away for a few seconds (`502` or `504`, or uninspected with
+with `--build`). **Built from source:** without `--build`, `up -d` keeps the newer backend you built, because the
+build is tagged with the release name - a mixed state that `docker inspect` above reveals. Back on released images
+later? `wafc pull` without the build file brings the released ones back. Re-creating the engine takes it away for a few seconds (`502` or `504`, or uninspected with
 `failOpen`). Then copy (Dokploy) or restart (plain Traefik) the plugin as above. Restore `data/backend` from your
 [backup](backup-restore.md) if the newer version changed `openwaf.yml` in a way the older one does not accept
 (`openwaf validate` tells you).

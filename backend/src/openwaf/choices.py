@@ -52,8 +52,8 @@ RATE_PRESETS: dict[str, dict[str, object]] = {
 }
 
 # request body limits (openwaf.yml `limits:`, per site and per path). The defaults are the engine image's own limits
-# (0.1.0 behaviour); the engine ceilings follow the highest configured limit, never above the hard caps of this
-# version (raising them costs engine memory and CPU, see the body limits guide).
+# (the behaviour up to 0.1.1); the engine ceilings follow the highest configured limit, never above the hard caps of
+# this version (raising them costs engine memory and CPU, see the body limits guide).
 DEFAULT_BODY_BYTES = 131072  # 128 KiB of non-file body data (JSON, form fields, text)
 DEFAULT_ARGS = 1000  # fields (query + body arguments, JSON keys)
 MIN_BODY_BYTES = 1024

@@ -1,8 +1,8 @@
 # OpenWAF for Traefik
 
-**Status: early development – not ready for production yet.** Version 0.1.0. Read the
+**Status: early development – not ready for production yet.** Version 0.1.1. Read the
 [known limitations](https://zeeemughal.github.io/openwaf-traefik/limitations/) first: request bodies over 128 KiB
-are refused even in monitor mode, so do not put 0.1.0 in front of a WordPress site you edit.
+are refused even in monitor mode, so do not put OpenWAF in front of a WordPress site you edit.
 
 A free, open-source web application firewall for [Traefik](https://traefik.io) v3 – plain Docker / Compose,
 Docker Swarm, Dokploy and other Traefik-based platforms. One middleware sends every request to the **official OWASP
@@ -30,9 +30,9 @@ Visitor -> Traefik -> OpenWAF plugin -> OpenWAF engine (OWASP CRS) -> allowed? -
   [Turn it off quickly](https://zeeemughal.github.io/openwaf-traefik/getting-started/turn-off/)
 
 What you install: the engine (the official `owasp/modsecurity-crs` image, pinned), the backend and the optional web
-UI (`ghcr.io/zeeemughal/openwaf-backend:0.1.0`, `ghcr.io/zeeemughal/openwaf-ui:0.1.0`; `deploy/docker-compose.build.yml`
+UI (`ghcr.io/zeeemughal/openwaf-backend:0.1.1`, `ghcr.io/zeeemughal/openwaf-ui:0.1.1`; `deploy/docker-compose.build.yml`
 builds them from source instead), and the Traefik plugin - the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0** (v0.1.0 sends no engine key and does not work with 0.1.0) or this
+`github.com/zeeemughal/traefik-openwaf` **v0.2.0** (v0.1.0 sends no engine key and does not work with 0.1.0 and later) or this
 repository's `plugin/`.
 
 The same pages are in [`docs/`](docs/) in this repository.

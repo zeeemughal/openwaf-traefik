@@ -16,13 +16,13 @@ Run everything below on the Dokploy server, as a user that may run `docker` (and
     [recovery commands](#recovery-all-sites-404) at hand.
 
 !!! warning "Before you start"
-    Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
-    monitor mode, so **do not put 0.1.0 in front of a WordPress site you edit**.
+    Read [Known limitations](../limitations.md). In short: request bodies over 128 KiB are refused even in
+    monitor mode, so **do not put OpenWAF in front of a WordPress site you edit**.
 
 ## 1. Get the files and detect the network
 
 ```sh
-git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
+git clone --branch v0.1.1 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
 ./detect-network.sh dokploy-network
 ```
 
@@ -80,7 +80,7 @@ API or the Dokploy dashboard.
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.1
 docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600 (-rw-------)
@@ -121,7 +121,7 @@ docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Dest
 ```
 
 Usually it is `/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic` (the same path inside Traefik). Copy
-[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/dynamic/openwaf.yml)
+[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/dynamic/openwaf.yml)
 there, point `engineKeyFile` to the key as Traefik sees it, and check that Traefik can read it:
 
 ```sh
@@ -141,7 +141,7 @@ is down or refuses the key; `true` keeps the sites online, unprotected.
 ## 6. Turn it on (static configuration)
 
 Traefik downloads the plugin from the Traefik plugin catalog (`github.com/zeeemughal/traefik-openwaf`, version
-**v0.2.0** - the catalog plugin v0.1.0 sends no engine key and does not work with OpenWAF 0.1.0). Nothing is copied
+**v0.2.0** - the catalog plugin v0.1.0 sends no engine key and does not work with OpenWAF 0.1.0 and later). Nothing is copied
 into the container, so a re-created `dokploy-traefik` keeps working; Traefik needs outbound access to the catalog
 when it starts.
 
@@ -175,7 +175,10 @@ be loaded, every site answers 404** - keep the undo below at hand:
 ```sh
 docker restart dokploy-traefik
 docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors (see below)
+docker exec dokploy-traefik cat /plugins-storage/archives/state.json      # names traefik-openwaf v0.2.0
 ```
+
+Coming from the local plugin? See [Switch from the local plugin to the catalog](#switch-from-the-local-plugin-to-the-catalog).
 
 One `ERR` line is expected at every Traefik start and harmless: `middleware "openwaf@file" does not exist` for
 `routerName=acme-http@internal` (Traefik's internal router starts before the file provider has loaded). Anything
@@ -245,7 +248,7 @@ docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-
 ```
 
 In step 6 use this block instead of `experimental.plugins` (see
-[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/traefik-static.yml)):
+[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/traefik-static.yml)):
 
 ```yaml
 experimental:
@@ -258,6 +261,26 @@ experimental:
     Dokploy re-creates `dokploy-traefik` for example when you change its web-server settings. The copied folder is
     then gone, Traefik disables **all** plugins, and every site answers 404 - see the recovery below. To remove the
     WAF for good, delete the `localPlugins` block too: an entry whose folder is missing disables every plugin.
+
+## Switch from the local plugin to the catalog
+
+An install that uses the [local plugin](#fallback-local-plugin) moves to the catalog plugin v0.2.0 like this:
+
+1. Check that the server can reach the catalog (Traefik downloads the plugin when it starts).
+2. In `/etc/dokploy/traefik/traefik.yml`, **replace** the `localPlugins` block with the `plugins` block of
+   [step 6](#6-turn-it-on-static-configuration) - do not keep both. The entrypoints and the dynamic `openwaf.yml`
+   stay as they are.
+3. Restart and check:
+
+    ```sh
+    docker restart dokploy-traefik
+    docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # only the harmless acme-http line
+    docker exec dokploy-traefik cat /plugins-storage/archives/state.json      # names traefik-openwaf v0.2.0
+    docker exec openwaf-backend openwaf test
+    ```
+
+4. Remove the copied folder, which is no longer used:
+   `docker exec dokploy-traefik rm -rf /plugins-local/src/github.com/zeeemughal/openwaf-traefik`.
 
 ## Recovery: all sites 404
 

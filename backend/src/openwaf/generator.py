@@ -476,7 +476,7 @@ ARGS_ERROR_RX = r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys"
 
 def ceilings(cfg: Config) -> tuple[int, int]:
     """The engine's (non-file body bytes, fields) ceilings: the highest configured limit, never below the image's
-    defaults (0.1.0 behaviour when nothing is raised). Config validation caps every limit (1 MiB, 5000)."""
+    defaults (the behaviour up to 0.1.1 when nothing is raised). Config validation caps every limit (1 MiB, 5000)."""
     bodies = [DEFAULT_BODY_BYTES, cfg.limits.body_bytes]
     args = [DEFAULT_ARGS, cfg.limits.args]
     for site in cfg.sites.values():

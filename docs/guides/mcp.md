@@ -58,7 +58,7 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend --profile ui up -d
     ```
 
-    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/docker-compose.mcp.yml)
+    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/docker-compose.mcp.yml)
     turns MCP over HTTP on, makes it listen on the UI network only (`openwaf-api`), and accepts only the Host the
     tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the backend.
 
@@ -83,6 +83,8 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     ```
 
 !!! note
+    `/mcp` answers `502` through the UI when MCP over HTTP is off (the compose command was run without
+    `docker-compose.mcp.yml`): the UI passes the request on to a port nothing listens on. Start it with the MCP file.
     Changed `OPENWAF_UI_PORT`? The URL and the accepted Host follow it (`127.0.0.1:<port>`). The Host check is
     protection against DNS rebinding in a browser, not access control: the token and the tunnel are. Run the
     `docker compose` command above with the same `-f` files for every later `up -d`, or MCP over HTTP is off again.

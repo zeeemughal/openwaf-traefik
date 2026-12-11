@@ -13,13 +13,13 @@ The example uses these folders. Change the paths if yours differ:
 Trying it on a laptop? Use folders in your home directory instead - see [Try it on a laptop](#try-it-on-a-laptop).
 
 !!! warning "Before you start"
-    Read [Known limitations in 0.1.0](../limitations.md). In short: request bodies over 128 KiB are refused even in
-    monitor mode, so **do not put 0.1.0 in front of a WordPress site you edit**.
+    Read [Known limitations](../limitations.md). In short: request bodies over 128 KiB are refused even in
+    monitor mode, so **do not put OpenWAF in front of a WordPress site you edit**.
 
 ## 1. Get the files
 
 ```sh
-sudo git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git /opt/openwaf-traefik
+sudo git clone --branch v0.1.1 https://github.com/zeeemughal/openwaf-traefik.git /opt/openwaf-traefik
 sudo chown -R "$USER" /opt/openwaf-traefik
 cd /opt/openwaf-traefik/deploy
 ```
@@ -71,7 +71,7 @@ The backend mounts only this subfolder. Traefik loads only `.yml` / `.yaml` / `.
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.0
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.1
 docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /opt/traefik/dynamic/openwaf             # engine-key, owned by 999, mode 0600 (-rw-------)
@@ -142,7 +142,7 @@ What each part does:
 
 | Line | Why |
 |---|---|
-| `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
+| `--providers.file.directory=/dynamic` + the `/opt/traefik/dynamic` volume | Loads the middleware `openwaf` from your copy of [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/dynamic/openwaf.yml). If you already have a dynamic directory, copy the file there instead. |
 | `--experimental.localplugins...` + the `plugin` volume | Loads the plugin from disk. Traefik never downloads it, so it works offline. Prefer the plugin catalog? See the tip below. |
 | `--entrypoints.web.http.middlewares=openwaf@file` | Turns the WAF on for **every** router on `web`. |
 | `networks: [traefik]` | Only if Traefik is not on that network yet. If Traefik is on several networks, you may also need `--providers.docker.network=traefik` so it reaches your apps on the right one. |
@@ -151,14 +151,14 @@ What each part does:
     If you have a `websecure` entrypoint, protect it too:
     `--entrypoints.websecure.http.middlewares=openwaf@file`. HTTP-to-HTTPS redirect routers live on `web`, so keep
     both. Using a `traefik.yml` file instead of flags? Merge in
-    [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.0/deploy/traefik-static.yml).
+    [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/traefik-static.yml).
 
 !!! tip "Or: the catalog plugin"
     Instead of the `localplugins` flag and the `plugin` volume, Traefik can download the plugin from the plugin
     catalog at start (it needs outbound access then):
     `--experimental.plugins.openwaf.modulename=github.com/zeeemughal/traefik-openwaf` and
     `--experimental.plugins.openwaf.version=v0.2.0`. Use v0.2.0: the catalog plugin v0.1.0 sends no engine key and
-    does not work with OpenWAF 0.1.0. The middleware file stays the same. After the restart below, check that
+    does not work with OpenWAF 0.1.0 and later. The middleware file stays the same. After the restart below, check that
     Traefik downloaded it:
 
     ```sh
@@ -224,7 +224,7 @@ Docker Desktop (Mac, Windows) only shares your home folder with containers by de
 with "mounts denied". Use home folders instead:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
+git clone --branch v0.1.1 https://github.com/zeeemughal/openwaf-traefik.git ~/openwaf-traefik
 mkdir -p ~/traefik/dynamic/openwaf
 cd ~/openwaf-traefik/deploy
 ```

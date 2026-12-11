@@ -9,7 +9,7 @@ is refused - it is never let through half-inspected. You set the limits globally
 | `body_bytes` | 128 KiB (`131072`) | Non-file body data: a JSON, form, XML or text body, or the parts of a multipart body that are not files. File uploads do not count (they are limited by the plugin's `maxBodyBytes`, 10 MiB). | `413`, log category **Body limit** |
 | `args` | `1000` | Fields: query-string arguments plus body arguments (form fields, JSON keys). | `400`, log category **Too many fields** |
 
-The defaults are the limits the engine image has always had (0.1.0 behaviour). One difference: a request with
+The defaults are the limits the engine image has always had (the behaviour up to 0.1.1). One difference: a request with
 exactly 1000 fields is now accepted (the image's rule refused 1000 or more).
 
 ## See the limits

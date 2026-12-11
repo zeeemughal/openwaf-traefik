@@ -3,7 +3,7 @@
 ## Is it ready for production?
 
 No. It is in early development. Try it on a test server, then in monitor mode on a real one. Read the
-[known limitations in 0.1.0](limitations.md) first (WordPress editing is blocked at the defaults). The
+[known limitations](limitations.md) first (WordPress editing is blocked at the defaults). The
 [roadmap](roadmap.md) lists what is left.
 
 ## Does it slow my sites down?

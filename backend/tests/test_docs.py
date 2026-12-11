@@ -166,7 +166,7 @@ def test_every_plugin_option_is_documented():
 
 
 def test_known_limitations_are_prominent():
-    """The 0.1.0 limitations page is in the nav, linked from the home page and both quick starts, and its body limits
+    """The known-limitations page is in the nav, linked from the home page and both quick starts, and its body limits
     are the ones deploy/docker-compose.yml gives the engine."""
     assert "limitations.md" in (ROOT / "mkdocs.yml").read_text()
     limits = (DOCS / "limitations.md").read_text()

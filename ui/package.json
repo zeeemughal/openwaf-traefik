@@ -1,6 +1,6 @@
 {
   "name": "openwaf-ui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Optional web UI for OpenWAF for Traefik (talks to the backend's REST API)",
   "license": "Apache-2.0",

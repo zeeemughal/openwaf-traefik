@@ -26,7 +26,7 @@ docker exec openwaf-backend openwaf site set new.example.com --mode monitor
 !!! note
     Monitor mode only affects the OWASP rules. Rules you set on purpose still apply: IP block lists, access rules,
     countries and networks set to `block`, rate limits, and the block on requests to the bare IP address. Requests
-    over the [body size and field limits](body-limits.md) are only logged (0.1.0 refused them in monitor mode too:
+    over the [body size and field limits](body-limits.md) are only logged (0.1.1 and earlier refused them in monitor mode too:
     [Known limitations](../limitations.md)).
 
 ## 2. Watch the logs for a few days
