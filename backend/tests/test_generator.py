@@ -237,3 +237,16 @@ def test_engine_rules_without_backend_block_not_fully_inspected_requests():
     assert len(rules) == 1
     assert 'TX:MSC_PCRE_LIMITS_EXCEEDED "@eq 1" "id:4100005,phase:2,t:none,deny,status:403,' in rules[0]
     assert "tag:'openwaf/not-fully-inspected'" in rules[0]
+
+
+@pytest.mark.parametrize("text", ["", "mode: monitor"])
+def test_monitor_mode_removes_the_images_msc_rule(text):
+    # the image's 200005 (TX:/^MSC_/ -> deny, phase 2 before the CRS) blocks phase-1 PCRE limit hits; monitor mode
+    # only logs: removed per request once the monitor flag is final (after per-site and label settings)
+    before = gen(text)["openwaf-before.conf"].splitlines()
+    rule = next(i for i, x in enumerate(before) if "id:4100007," in x)
+    threshold = next(i for i, x in enumerate(before) if "id:4100002," in x)
+    assert rule == threshold + 1
+    assert before[rule] == (
+        'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:4100007,phase:1,t:none,pass,nolog,ctl:ruleRemoveById=200005"'
+    )

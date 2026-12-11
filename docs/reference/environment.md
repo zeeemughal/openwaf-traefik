@@ -81,8 +81,10 @@ needs more matching steps than the limit on one value is **skipped** for that va
 as **not fully inspected**:
 
 - in block mode it is blocked with the deny status (`403` by default), log category **Not fully inspected**
-  (rule `4100005`);
-- in monitor mode it is only logged (rule `4100006`).
+  (rule `4100005`; when the skipped rule inspects the request headers, the image's own rule `200005` blocks it
+  earlier, with `403` - same category);
+- in monitor mode it is only logged (rule `4100006`); OpenWAF switches the image's rule `200005` off for such
+  requests (rule `4100007`).
 
 | Variable | Default | Meaning |
 |---|---|---|

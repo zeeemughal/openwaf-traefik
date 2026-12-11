@@ -179,3 +179,23 @@ def test_not_fully_inspected_category():
     entry["audit_data"]["messages"].insert(0, PCRE_ERROR_MSG)
     act, cat, rid, *_ = collector.classify(entry, MODES)
     assert (act, cat, rid) == ("monitored", "Not fully inspected", "4100006")
+
+
+# recorded from the engine (tests/e2e/60-pcre-limits.sh): a phase-1 rule hit the PCRE limit, the image's 200005 blocks
+MSC_200005_MSG = (
+    'Access denied with code 403 (phase 2). Match of "streq 0" against "TX:MSC_PCRE_LIMITS_EXCEEDED" required. '
+    '[file "/etc/modsecurity.d/modsecurity.conf"] [line "68"] [id "200005"] '
+    '[msg "ModSecurity internal error flagged: TX:MSC_PCRE_LIMITS_EXCEEDED"]'
+)
+CT_920420_MSG = (
+    'Warning. Match of "within %{tx.allowed_request_content_type}" against "TX:content_type" required. [file "/etc/'
+    'modsecurity.d/owasp-crs/rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf"] [line "1"] [id "920420"] '
+    '[msg "Request content type is not allowed by policy"] [severity "CRITICAL"] [tag "attack-protocol"]'
+)
+
+
+def test_phase_one_pcre_limit_block_is_not_fully_inspected():
+    entry = rate_entry(CT_920420_MSG, 403, True)
+    entry["audit_data"]["messages"] += [PCRE_ERROR_MSG, MSC_200005_MSG]
+    act, cat, rid, *_ = collector.classify(entry, MODES)
+    assert (act, cat, rid) == ("blocked", "Not fully inspected", "200005")

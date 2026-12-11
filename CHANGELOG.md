@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format is based on
   - A new rule after the CRS rules denies a request with `TX:MSC_PCRE_LIMITS_EXCEEDED` in block mode (deny status,
     log category **Not fully inspected**, rule `4100005`) and logs it in monitor mode (rule `4100006`). The
     engine's initial rules (`engine/rules/openwaf-after.conf`, before the first `openwaf apply`) block too.
+  - Monitor mode now only logs such requests also when a rule on the request headers hit the limit: the image's rule
+    `200005` (`TX:/^MSC_/` -> deny, also in monitor mode) is removed for monitor-mode requests (`4100007`). In
+    block mode it still blocks; its events are categorised "Not fully inspected" too.
   - **Upgrade note:** if you raised `MODSEC_REQ_BODY_NOFILES_LIMIT`, text fields from about 350 KB now get `403`
     "Not fully inspected" in block mode. A higher `MODSEC_PCRE_MATCH_LIMIT` lets them through, but the worst case per
     request grows steeply with it - see the environment variables reference.

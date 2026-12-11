@@ -40,6 +40,7 @@ HOST_NORMALISER = 4100004  # TX:openwaf_host
 # a request the CRS could not fully inspect (TX:MSC_PCRE_LIMITS_EXCEEDED): blocked in block mode, logged in monitor mode
 NOT_INSPECTED = 4100005
 NOT_INSPECTED_MONITOR = 4100006
+MONITOR_NO_200005 = 4100007  # monitor mode: the image's 200005 (TX:/^MSC_/ -> deny) must not block; 4100006 logs
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)

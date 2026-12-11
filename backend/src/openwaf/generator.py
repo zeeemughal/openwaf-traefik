@@ -421,6 +421,13 @@ def site_rules(build: _Build) -> list[str]:
         f"setvar:tx.inbound_anomaly_score_threshold={MONITOR_THRESHOLD},"
         f'setvar:tx.outbound_anomaly_score_threshold={MONITOR_THRESHOLD}"'
     )
+    # the image's rule 200005 (modsecurity.conf, phase 2 before the CRS: TX:/^MSC_/ -> deny) blocks a request whose
+    # phase-1 rules hit the PCRE limit - also in monitor mode. Monitor mode only logs: remove it for this request
+    # (4100006 logs it after the CRS rules); block mode keeps it (and 4100005 covers the phase-2 rules).
+    out.append(
+        f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.MONITOR_NO_200005},phase:1,t:none,pass,nolog,'
+        'ctl:ruleRemoveById=200005"'
+    )
     return out
 
 

@@ -86,3 +86,19 @@ check "over the PCRE limit, monitor mode: 4100005 not involved" not_matched "$e"
 sleep 2
 cat=$(ow --json logs --site $A --limit 50 | jq -r '[.[] | select(.rule_id == "4100005")][0].category // ""')
 check "logs: category 'Not fully inspected' ($cat)" test "$cat" = "Not fully inspected"
+
+# a phase-1 rule over the limit (a very long Content-Type header, CRS 921421): the image's own rule 200005
+# (TX:/^MSC_/, before the CRS phase-2 rules) blocks it in block mode; monitor mode only logs (OpenWAF removes 200005
+# per request, 4100006 logs)
+CT="x; $(printf 'application/%.0s' $(seq 1 600))"
+m="ph1-$RANDOM"
+expect "phase-1 rule over the PCRE limit, block mode: blocked" 403 $A -H "Content-Type: $CT" "$U/pcre/$m"
+e=$(audit_entry "$m")
+check "phase-1 rule over the PCRE limit: the limit was hit" test "$(limit_errors "$e")" -gt 0
+check "phase-1 rule over the PCRE limit, block mode: blocked by 200005" test "$(blocked_by "$e")" = 200005
+m="ph1mon-$RANDOM"
+expect "phase-1 rule over the PCRE limit, monitor mode: let through" 200 $MON -H "Content-Type: $CT" "$U/pcre/$m"
+e=$(audit_entry "$m")
+check "phase-1 rule over the PCRE limit, monitor mode: the limit was hit" test "$(limit_errors "$e")" -gt 0
+check "phase-1 rule over the PCRE limit, monitor mode: logged by 4100006" matched "$e" 4100006
+check "phase-1 rule over the PCRE limit, monitor mode: 200005 removed" not_matched "$e" 200005

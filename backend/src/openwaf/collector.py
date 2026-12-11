@@ -239,6 +239,8 @@ def categorize(messages: list[Message]) -> str:
             return "Protocol violation"
         if message["id"].startswith("913"):
             return "Scanner"
+        if message["id"] == "200005":  # the image's TX:/^MSC_/ rule: a phase-1 rule hit the PCRE limit
+            return "Not fully inspected"
     return "Other"
 
 
@@ -286,7 +288,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         # describe a blocked request by the rule that blocked it: an OpenWAF rule (41xxxxx) or, for the CRS anomaly
         # block, the strongest CRS rule
         blocker = next((m["id"] for m in messages if m["match"].startswith("Access denied")), "")
-        if intercepted and blocker.startswith("41"):
+        if intercepted and (blocker.startswith("41") or blocker == "200005"):
             pool = [m for m in real if m["id"] == blocker] or real
         elif intercepted and blocker in ("949110", "959100"):
             pool = [m for m in real if not m["id"].startswith("41")] or real
