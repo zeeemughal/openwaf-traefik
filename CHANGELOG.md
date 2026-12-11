@@ -31,9 +31,10 @@ First release.
   container (no 429, no event), the key not in `/api/rawdata` / `/api/http/middlewares`, wrong / missing key, key
   rotation under load with 0 failed requests. **Every apply proves engine authentication** against the running
   engine (`OPENWAF_ENGINE_URL`): a request without the key must get 511, one with it must not - otherwise the apply is
-  rolled back and `openwaf status` reports `engine authentication not enforced`. Custom rules are checked like Apache
-  parses them (quoted ids, lists, ranges, continuation lines, `ctl:ruleRemove*`; tag / msg patterns against the
-  generated rules), so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
+  rolled back and `openwaf status` reports `engine authentication not enforced`. Custom rules: continuation lines are
+  refused (the lines checked are the lines loaded), ids are parsed like Apache does (quoted ids, lists, ranges,
+  `ctl:ruleRemove*`), a `status` must be 3 plain digits and not 511, tag / msg selectors must be literal text not
+  found in the generated rules - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
   engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
   Docs: [configuration](docs/configuration.md#engine-key),
   [Dokploy](docs/dokploy.md).

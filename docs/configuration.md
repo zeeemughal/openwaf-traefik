@@ -308,19 +308,25 @@ address. So:
   the previous key is still accepted after the grace period. Verified in the e2e suite under load: no failed request.
   If the engine rejects the new rules, nothing changes; a key file that is not a valid key stops `openwaf apply` (it
   is never overwritten without `--rotate`).
-- **Every apply proves it.** Once the engine has loaded new rules, the backend asks it (`OPENWAF_ENGINE_URL`): a
-  request without the key must get 511, one with the backend's key must not. Anything else rolls the apply back
-  (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the reason - whatever the cause: a
+- **Every apply checks it (a safety net, not the primary control).** Once the engine has loaded new rules, the
+  backend asks it (`OPENWAF_ENGINE_URL`): requests without the key - for a random host name, every configured site
+  (up to three) and the canary host, each with a random path and a random `X-Real-Ip`, like a forged request - must
+  get 511, one with the backend's key must not. The check takes at most 15 s. Anything else rolls the apply back
+  (`unverified`), and `openwaf status` shows `engine auth: NOT ENFORCED` with the reason (`UNKNOWN` when the engine
+  cannot be reached) - whatever the cause: a
   custom rule nobody foresaw, `MODSEC_RULE_ENGINE` other than `On` (`DetectionOnly` logs the refusal but does not
   enforce it - keep it `On`; OpenWAF's monitor mode does not use it), hand-edited rule files, a digest that does not
   match the key file. The status check runs at most every 30 s.
-- **Custom rules cannot touch it.** They are checked like Apache reads them (continuation lines joined, arguments
-  quoted or bare): `SecRuleRemoveById`, `SecRuleUpdateActionById`, `SecRuleUpdateTargetById` and
+- **Custom rules cannot touch it.** Every line is one directive: a line ending in a backslash (Apache would join it
+  with the next one, without a space: `41080\` + `07` is 4108007) is refused, so the lines checked are exactly the
+  lines the engine loads. Arguments are split like Apache does (quoted or bare): `SecRuleRemoveById`, `SecRuleUpdateActionById`, `SecRuleUpdateTargetById` and
   `ctl:ruleRemoveById` / `ctl:ruleRemoveTargetById` may not name any id in OpenWAF's block 4100000-4199999 (in any
   argument, list or range - `1-9999999` included). Directives and `ctl:` actions that select rules by tag or msg
-  (`SecRuleRemoveByTag/ByMsg`, `SecRuleUpdateTargetByTag/ByMsg`, `ctl:ruleRemove*ByTag/ByMsg`) take a regex: it is
-  checked against the tags and msgs of the rules actually generated, and refused if it matches one (e.g.
-  `SecRuleRemoveByMsg .`) or cannot be checked. The authentication rules have no tag and no msg, so no such pattern
+  (`SecRuleRemoveByTag/ByMsg`, `SecRuleUpdateTargetByTag/ByMsg`, `ctl:ruleRemove*ByTag/ByMsg`) take a regex: only
+  literal text is accepted (no `[ ] \ ( ) { } | . * + ? ^ $` - Python and the engine's PCRE do not read every regex
+  the same way, e.g. `[[:alpha:]]`), and it is refused if it occurs in a tag or msg of the rules actually generated.
+  A `status:` must be three plain digits (100-599) and not 511 - ModSecurity reads the leading digits, so
+  `status:511abc` would be 511. The authentication rules have no tag and no msg, so no such pattern
   reaches them - verified in the engine: `SecRuleRemoveByMsg "."` and `SecRuleRemoveByTag "."` remove other rules but
   a request without the key still gets 511; `ctl:ruleRemoveById=4108007` and `ctl:ruleEngine=Off` in a custom rule run
   after the refusal and cannot undo it (e2e section 50).

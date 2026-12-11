@@ -222,10 +222,14 @@ Made while building the backend (simplest secure option where the spec left a ch
     before that, comment continuations), so after every apply the backend asks the engine itself - keyless must get
     511, keyed must not - and rolls back otherwise (`apply.apply_files(verify=...)`, result `unverified`); `status`
     repeats it (cached 30 s). That covers bypasses nobody listed (DetectionOnly, hand-edited files, a wrong digest).
-    The lint still refuses what it can see, now by parsing like Apache (`config.conf_args`: continuation lines
-    joined, quoted / bare arguments, every id and range of every id argument and of `ctl:ruleRemove*ById`), and
-    by-tag / by-msg regexes are matched against the tags / msgs of the generated rules (`generator.
-    custom_rule_conflicts`). Verified in the engine: the auth rules (no tag, no msg) survive `SecRuleRemoveByMsg "."`
+    The check is not predictable (random host under `.invalid`, random path, random `X-Real-Ip`, plus real site
+    hosts) and bounded to 15 s; an unreachable engine is `unknown`, not "not enforced". The lint still refuses what
+    it can see, without a second parser to keep in step with Apache: continuation lines are refused (Apache joins
+    them without a space - round 2 of the review split an id that way), so each checked line is a loaded line;
+    arguments are split like `ap_getword_conf`; every id and range of every id argument and of `ctl:ruleRemove*ById`
+    is checked; `status` must be 3 plain digits (ModSecurity reads leading digits); by-tag / by-msg selectors must be
+    literal text (Python's `re` and PCRE disagree on e.g. `[[:alpha:]]`) and are substring-matched against the
+    generated tags / msgs (`generator.custom_rule_conflicts`). Verified in the engine: the auth rules (no tag, no msg) survive `SecRuleRemoveByMsg "."`
     / `ByTag "."`; `ctl:ruleRemoveById` / `ctl:ruleEngine=Off` in later rules cannot undo a phase-1 deny that already
     ran; OpenWAF's monitor mode (threshold) and site `off` (rules after the refusal) keep the refusal.
   - **One key** for authentication and per-app settings. The CLI never prints it (nobody needs it: the plugin
