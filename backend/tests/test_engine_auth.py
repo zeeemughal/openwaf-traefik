@@ -306,7 +306,14 @@ def test_engine_key_script_writes_the_generated_rule(tmp_path):
         "SecRuleRemoveById 942100 4108007",  # the second argument
         'SecRuleRemoveById "942100 4108007"',  # a list inside one argument
         "SecRuleRemoveById 942100,4108007",
-        "SecRuleRemoveById \\\n    4108007",  # a continuation line
+        "SecRuleRemoveById \\\n    4108007",  # a continuation line (refused outright)
+        "SecRuleRemoveById 41080\\\n07",  # review of #22 round 2, M2: Apache joins this to 4108007
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,\\\nstatus:511"',
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:511abc"',  # ModSecurity reads the leading digits
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:abc"',
+        'SecRuleUpdateActionById 949110 "status:511"',
+        'SecRuleRemoveByMsg "[[:alpha:]]"',  # round 2, L6: a PCRE class Python reads differently
+        'SecRuleRemoveByMsg "^D"',
         'SecRuleUpdateTargetById 4108007:1 "!ARGS"',
         'SecRuleUpdateTargetById "4104011" "!ARGS:x"',
         'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveById=4108007"',
@@ -328,10 +335,10 @@ def test_custom_rules_by_id_are_parsed_like_apache(body):
     [
         "SecRuleRemoveById 942100",
         "SecRuleRemoveById 942100-942199 920350",
-        'SecRuleUpdateActionById 942100 "status:4108007"',  # digits in an action string are no id
+        "SecRuleUpdateActionById 942100 \"msg:'4108007'\"",  # digits in an action string are no id
         "SecAction \"id:10001,phase:1,pass,nolog,msg:'remove 4108007, really'\"",
         'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveById=942100"',
-        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:5110"',
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:503"',
     ],
 )
 def test_custom_rules_that_do_not_touch_openwaf_are_fine(body):
@@ -353,10 +360,28 @@ def test_custom_rules_that_do_not_touch_openwaf_are_fine(body):
     ],
 )
 def test_custom_rules_by_tag_or_msg_are_checked_against_the_generated_rules(body, refused):
-    cfg = config.loads(KITCHEN.replace("custom_rules:", "x_custom:").replace("x_custom: ", "# ") +
-                       f"custom_rules: {json.dumps(body)}\n")  # fmt: skip
+    """Regex characters are refused at once (config); literal text is matched against the generated rules."""
+    text = KITCHEN.replace("custom_rules:", "# ") + f"custom_rules: {json.dumps(body)}\n"
+    try:
+        cfg = config.loads(text)
+    except ConfigError:
+        assert refused
+        return
     files = generator.generate(cfg, generator.Context(engine_key_sha1=enginekey.digest(KEY)))
     assert bool(generator.custom_rule_conflicts(files, cfg.custom_rules)) == refused
+
+
+@pytest.mark.parametrize("value", ["511", "511abc", "0511", "+511", " 511", "5110", "abc", "51", "", "99", "600"])
+def test_status_values_are_plain_digits_without_511(value):
+    """Structural, independent of the CUSTOM_FORBIDDEN_RE pattern: ModSecurity takes the leading digits."""
+    with pytest.raises(ValueError, match="3 plain digits"):
+        config._check_actions(1, f'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:\'{value}\'"')
+    config._check_actions(1, 'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:403"')
+
+
+def test_actions_are_split_like_modsecurity():
+    actions = config.rule_actions(config.conf_args('SecRule A "@rx x" "id:1,msg:\'a\\\\\',b\',status:403"'))
+    assert actions[1][0] == "msg" and ("status", "403") in actions
 
 
 def test_the_engine_auth_rules_have_no_tag_or_msg():
@@ -379,7 +404,8 @@ def test_a_conflicting_custom_rule_stops_the_apply(basic_config, watcher):
 def test_apply_proves_the_engine_refuses_requests_without_the_key(basic_config, watcher, engine_auth_enforced):
     svc(basic_config).apply()
     key = enginekey.read(basic_config.engine_key_file)
-    assert engine_auth_enforced.calls[-1] == (basic_config.engine_url, key)  # keyless + keyed, with the file's key
+    url, used, hosts = engine_auth_enforced.calls[-1]  # keyless + keyed, with the file's key, also for real sites
+    assert (url, used) == (basic_config.engine_url, key) and "app.example.com" in hosts
     assert svc(basic_config).status()["engine_auth"] == "enforced"
 
 
@@ -392,7 +418,8 @@ def test_an_apply_the_engine_does_not_enforce_is_rolled_back(basic_config, watch
     assert rules_text(basic_config) == good  # previous rules back
     assert "mode: block" in open(basic_config.config_file).read()  # and openwaf.yml
     status = svc(basic_config).status()
-    assert status["engine_auth"].startswith("a request without the engine key got 200")
+    assert status["engine_auth"] == "not enforced"
+    assert status["engine_auth_reason"].startswith("a request without the engine key got 200")
     assert any(w.startswith("engine authentication not enforced") for w in status["warnings"])
     with pytest.raises(OpError, match="got 200"):  # nothing changed, but not enforced: reported, not "ok"
         svc(basic_config).apply()
@@ -436,18 +463,31 @@ def test_an_unreadable_key_file_is_reported_as_such(basic_config, watcher):
         os.chmod(basic_config.engine_key_file, 0o600)
 
 
+REAL_BUDGET = __import__("openwaf.engineprobe", fromlist=["BUDGET"]).BUDGET  # before the fixture shortens it
+
+
+def test_the_check_is_bounded_for_the_apply_lock():
+    assert REAL_BUDGET <= 15
+
+
 def test_engineprobe_against_a_real_http_server():
-    """check_once itself (the fixture replaces it elsewhere): 511 without the key, anything else with it."""
+    """check_once itself (the fixture replaces it elsewhere): 511 without the key for a random host, a random path and
+    every site host; anything else with the key. Not predictable: a server that refuses only "the check's" host or
+    path is caught."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    mode = {"enforced": True}
+    from openwaf import engineprobe
+
+    mode = {"enforced": True, "only_host": ""}
+    seen: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            seen.append((self.headers.get("Host"), self.path))
             keyed = self.headers.get("X-OpenWAF-Key") == KEY
-            code = 200 if keyed or not mode["enforced"] else 511
-            self.send_response(code)
+            refuse = mode["enforced"] and (not mode["only_host"] or self.headers.get("Host") == mode["only_host"])
+            self.send_response(200 if keyed or not refuse else 511)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -458,11 +498,29 @@ def test_engineprobe_against_a_real_http_server():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     try:
-        assert _real_check_once(url, KEY) == ""
-        assert "refuses the backend's own engine key" in _real_check_once(url, OLD)
-        mode["enforced"] = False
-        assert "got 200 from the engine, not 511" in _real_check_once(url, KEY)
+        assert _real_check_once(url, KEY, ["app.example.com"]) == (engineprobe.ENFORCED, "")
+        hosts = [h for h, _ in seen]
+        assert "app.example.com" in hosts and len(set(hosts)) == 3 and len({p for _, p in seen}) == 3  # random
+        state, why = _real_check_once(url, OLD, [])
+        assert state == engineprobe.NOT_ENFORCED and "refuses the backend's own engine key" in why
+        mode["only_host"] = "openwaf-auth-check.invalid"  # a rule that answers only a fixed check host
+        assert _real_check_once(url, KEY, ["app.example.com"])[0] == engineprobe.NOT_ENFORCED
+        mode["only_host"], mode["enforced"] = "", False
+        state, why = _real_check_once(url, KEY, [])
+        assert state == engineprobe.NOT_ENFORCED and "got 200 from the engine, not 511" in why
     finally:
         server.shutdown()
         server.server_close()
-    assert "cannot reach the engine" in _real_check_once(url, KEY, timeout=1.0)
+    assert _real_check_once(url, KEY, [], timeout=1.0)[0] == engineprobe.UNKNOWN
+
+
+def test_an_unreachable_engine_is_unknown_and_the_check_is_bounded(basic_config, watcher, engine_auth_enforced):
+    from openwaf import engineprobe
+
+    engine_auth_enforced.problem = "unknown: cannot reach the engine at http://openwaf-engine:8080"
+    status = svc(basic_config).status()
+    assert status["engine_auth"] == "unknown"
+    assert any(w.startswith("engine authentication unknown") for w in status["warnings"])
+    start = time.monotonic()
+    result = engineprobe.check("http://x", KEY, [], budget=1.0)
+    assert result[0] == engineprobe.UNKNOWN and time.monotonic() - start < 2.5  # retried, within its budget

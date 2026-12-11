@@ -87,7 +87,8 @@ def render_status(status: dict[str, Any]) -> str:
         lines.append("engine key: set")
     auth = status.get("engine_auth")
     if auth:
-        lines.append("engine auth: enforced" if auth == "enforced" else "engine auth: NOT ENFORCED (see WARNING)")
+        lines.append({"enforced": "engine auth: enforced", "unknown": "engine auth: UNKNOWN (engine unreachable)"}.get(
+            auth, "engine auth: NOT ENFORCED (see WARNING)"))  # fmt: skip
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 

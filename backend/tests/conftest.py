@@ -31,16 +31,21 @@ def engine_auth_enforced(monkeypatch):
 
     class Probe:
         def __init__(self):
-            self.problem = ""
-            self.calls: list[tuple[str, str]] = []
+            self.problem = ""  # "" = enforced; "unknown: ..." = unreachable; anything else = not enforced
+            self.calls: list[tuple[str, str, list[str]]] = []
 
-        def __call__(self, url, key, timeout=3.0):
-            self.calls.append((url, key))
-            return self.problem
+        def __call__(self, url, key, hosts, timeout=3.0):
+            self.calls.append((url, key, hosts))
+            if not self.problem:
+                return engineprobe.ENFORCED, ""
+            if self.problem.startswith("unknown: "):
+                return engineprobe.UNKNOWN, self.problem.removeprefix("unknown: ")
+            return engineprobe.NOT_ENFORCED, self.problem
 
     probe = Probe()
     monkeypatch.setattr(engineprobe, "check_once", probe)
-    monkeypatch.setattr(engineprobe, "PAUSE", 0.0)
+    monkeypatch.setattr(engineprobe, "PAUSE", 0.01)
+    monkeypatch.setattr(engineprobe, "BUDGET", 0.05)
     service._auth_cache.clear()
     return probe
 

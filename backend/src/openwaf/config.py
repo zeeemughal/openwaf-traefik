@@ -79,7 +79,7 @@ CUSTOM_FORBIDDEN_RE = re.compile(
     r"\bexec\s*:|@inspectFile|FromFile\b|@pmf\b|@ipMatchF\b|@gsbLookup|\bSecRuleScript\b"
     # 511 is the engine's "no valid engine key" answer: the plugin handles it like an unreachable engine (errorStatus,
     # or the request passes with failOpen), so a rule denying with it would let attacks through with failOpen
-    r"|\bstatus\s*:\s*\+?0*511\b|\bsetenv\s*:\s*!?\s*OPENWAF_"
+    r"|\bstatus\s*:\s*\+?0*511|\bsetenv\s*:\s*!?\s*OPENWAF_"
     # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys; written by
     # one, they would change OpenWAF's counters (checked with quotes removed: initcol:'resource=x' is the same)
     r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid|rsc)\s*:"
@@ -233,6 +233,15 @@ def check_custom_rules(body: str) -> str:
     """
     if len(body) > CUSTOM_MAX:
         raise ValueError("custom rules are too large (max 256 KB)")
+    for no, line in enumerate(body.split("\n"), 1):
+        # Apache joins a line ending in a backslash with the next one, without a space (`41080\` + `07` = 4108007):
+        # refused, so every physical line is one directive and the text checked here is the text the engine loads
+        # (written to the rules file unchanged) - no second parser to keep in step with Apache (review of #22, M2)
+        if line.rstrip().endswith("\\"):
+            raise ValueError(
+                f"custom rules line {no}: ends with a backslash (a continuation line) - put each directive on one "
+                "line: OpenWAF checks exactly the lines the engine loads"
+            )
     forbidden = CUSTOM_FORBIDDEN_RE.search(body.replace("'", "").replace('"', ""))
     if forbidden:
         raise ValueError(f"custom rules: {forbidden.group(0).strip()!r} is not allowed")
@@ -261,6 +270,7 @@ def check_custom_rules(body: str) -> str:
                 f"(allowed: {', '.join(sorted(CUSTOM_DIRECTIVES))})"
             )
         _check_by_id(no, text)
+        _check_actions(no, text)
         for found in re.finditer(r"\bid\s*:\s*'?([0-9]+)", text):
             rule_id = int(found.group(1))
             for low, high in RESERVED_ID_RANGES:
@@ -301,14 +311,25 @@ def conf_args(line: str) -> list[str]:
         out.append("".join(word))
 
 
+ACTION_ARG = {"secrule": 3, "secaction": 1, "secruleupdateactionbyid": 2}  # argument index of the action list
+
+
 def rule_actions(args: list[str]) -> list[tuple[str, str]]:
-    """(name lower-cased, value) of the actions of a SecRule (third argument) / SecAction (first). Actions are split
-    on commas outside single quotes; a value in single quotes is unquoted."""
-    directive = args[0].lower() if args else ""
-    text = args[3] if directive == "secrule" and len(args) > 3 else args[1] if directive == "secaction" and len(
-        args) > 1 else ""  # fmt: skip
-    out, part, quoted = [], "", False
+    """(name lower-cased, value) of the actions of a SecRule (third argument), SecAction (first) or
+    SecRuleUpdateActionById (second). Split like ModSecurity's action parser: on commas outside single quotes; inside
+    them a backslash escapes the next character; a value in single quotes is unquoted."""
+    index = ACTION_ARG.get(args[0].lower(), 0) if args else 0
+    text = args[index] if index and len(args) > index else ""
+    out, part, quoted, escaped = [], "", False, False
     for char in text + ",":
+        if escaped:
+            escaped = False
+            part += char
+            continue
+        if quoted and char == "\\":
+            escaped = True
+            part += char
+            continue
         if char == "'":
             quoted = not quoted
         if char == "," and not quoted:
@@ -344,6 +365,31 @@ def _check_ranges(no: int, what: str, ranges: list[tuple[int, int]]) -> None:
             raise ValueError(
                 f"custom rules line {no}: {what} {low}{f'-{high}' if high != low else ''} would change OpenWAF's own "
                 f"rules ({OPENWAF_IDS[0]}-{OPENWAF_IDS[1]}) - configure them in openwaf.yml"
+            )
+
+
+STATUS_RE = re.compile(r"\A[1-5][0-9]{2}\Z")
+LITERAL_RE = re.compile(r"\A[^\[\]\\(){}|.*+?^$]+\Z")  # no regex metacharacter: PCRE and Python agree on it
+
+
+def _check_actions(no: int, line: str) -> None:
+    """status: plain digits 100-599, never the engine authentication's 511 - ModSecurity reads the leading digits
+    (`511abc` is 511), so anything but digits is refused (review of #22, M2). Tag / msg selectors (directives and
+    ctl:) must be literal text, matched exactly against the generated rules (generator.custom_rule_conflicts):
+    Python's re and the engine's PCRE disagree on some syntax (`[[:alpha:]]`), so no regex is accepted (L6)."""
+    args = conf_args(line)
+    for name, value in rule_actions(args):
+        if name == "status" and (not STATUS_RE.match(value) or int(value) == ENGINE_AUTH_STATUS):
+            raise ValueError(
+                f"custom rules line {no}: status:{value} - a status must be 3 plain digits (100-599), and "
+                f"{ENGINE_AUTH_STATUS} is reserved for engine authentication"
+            )
+    for pno, what, _kind, pattern in custom_rule_patterns(line):
+        if not LITERAL_RE.match(pattern):
+            raise ValueError(
+                f"custom rules line {no + pno - 1}: {what} {pattern!r} - only literal text (no regex characters "
+                "[ ] \\ ( ) { } | . * + ? ^ $) is accepted here: it is matched exactly against OpenWAF's own rules, "
+                "which a regex could also hit"
             )
 
 

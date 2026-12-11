@@ -134,7 +134,8 @@ class StatusResult(TypedDict, total=False):
     rules_in_sync: bool
     engine_key: bool  # an engine key is set (the engine refuses every request without one); never the key itself
     engine_key_rotation: dict[str, Any]  # rotation in progress: {"previous_until": unix time}
-    engine_auth: str  # "enforced" or why not (checked against the running engine)
+    engine_auth: str  # enforced | not enforced | unknown (checked against the running engine)
+    engine_auth_reason: str  # why, when not enforced / unknown
     warnings: list[str]
 
 
@@ -191,7 +192,7 @@ _stats_lock = threading.Lock()  # REST handlers run in a thread pool
 LABEL_WARNINGS_SECONDS = 60.0  # `status` (polled by the UI) asks the Traefik API for the label check at most this often
 _label_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
 AUTH_STATUS_SECONDS = 30.0  # `status` checks engine authentication against the engine at most this often
-_auth_cache: dict[tuple[str, str], tuple[float, str]] = {}
+_auth_cache: dict[tuple[str, str], tuple[float, engineprobe.Result]] = {}
 ROTATION_RETRY_SECONDS = 300  # finish_key_rotation: wait this long after a failed apply
 _rotation_retry_at = 0.0
 
@@ -312,14 +313,29 @@ class Service:
             log.info("engine key rotation finished: the previous key is no longer accepted")
         return outcome
 
+    def _probe_hosts(self) -> list[str]:
+        """Real site hosts for the authentication check (besides its random host): up to three configured sites (a
+        wildcard gets a random label) and the canary host - a rule scoped to the check's host cannot pass it."""
+        hosts: list[str] = []
+        try:
+            names = list(self.load().sites)
+        except ConfigError:
+            names = []
+        for name in [*names[:3], self.settings.test_host]:
+            if name:
+                hosts.append(name.replace("*", engineprobe.random_host().split(".", 1)[0]))
+        return list(dict.fromkeys(hosts))
+
     def _verify_auth(self) -> str:
-        """After the engine loaded new rules: prove it refuses a request without the engine key and accepts the key
-        the plugin reads (engineprobe). "" = enforced; otherwise the apply is rolled back."""
+        """After the engine loaded new rules: check it refuses requests without the engine key and accepts the key the
+        plugin reads (engineprobe; a safety net behind the refusal rule and the custom-rule checks). "" = enforced;
+        otherwise the apply is rolled back."""
         key = self._key_override or enginekey.read(self.settings.engine_key_file)
-        problem = engineprobe.check(self.settings.engine_url, key)
-        if problem:
-            log.error("engine authentication not enforced: %s", problem)
-        return problem
+        state, why = engineprobe.check(self.settings.engine_url, key, self._probe_hosts())
+        if state != engineprobe.ENFORCED:
+            log.error("engine authentication %s: %s", state, why)
+            return why if state == engineprobe.NOT_ENFORCED else "engine authentication unknown: " + why
+        return ""
 
     def _prepare_key(self) -> None:
         """(Under the lock, before the rules of a real apply are generated.) Create the engine key when there is
@@ -459,10 +475,11 @@ class Service:
         rotation = enginekey.rotation(self.settings.state_dir)
         if rotation:
             out["engine_key_rotation"] = {"previous_until": int(rotation["since"] + self.settings.key_rotation_grace)}
-        problem = self._auth_status()
-        out["engine_auth"] = problem or "enforced"
-        if problem:
-            out["warnings"].append("engine authentication not enforced: " + problem)
+        state, why = self._auth_status()
+        out["engine_auth"] = state
+        if state != engineprobe.ENFORCED:
+            out["engine_auth_reason"] = why
+            out["warnings"].append(f"engine authentication {state}: {why}")
         out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
             str(item["refused"].get("reason", f"{name}: update refused"))
             for name, item in out["lists"].items()
@@ -504,7 +521,7 @@ class Service:
             return enginekey.digest(self._key_override)
         return enginekey.digest(enginekey.read(self.settings.engine_key_file))
 
-    def _auth_status(self) -> str:
+    def _auth_status(self) -> engineprobe.Result:
         """engineprobe against the running engine, at most every AUTH_STATUS_SECONDS (the UI polls status)."""
         key = enginekey.read(self.settings.engine_key_file)
         cache_key = (self.settings.engine_url, enginekey.digest(key))
@@ -512,11 +529,11 @@ class Service:
             cached = _auth_cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < AUTH_STATUS_SECONDS:
             return cached[1]
-        problem = engineprobe.check(self.settings.engine_url, key, attempts=1)
+        result = engineprobe.check(self.settings.engine_url, key, self._probe_hosts(), budget=engineprobe.TIMEOUT)
         with _stats_lock:
             _auth_cache.clear()
-            _auth_cache[cache_key] = (time.monotonic(), problem)
-        return problem
+            _auth_cache[cache_key] = (time.monotonic(), result)
+        return result
 
     def engine_key_previous_sha1(self) -> str:
         """Digest of the previous engine key while a rotation is in progress ("" = none)."""
