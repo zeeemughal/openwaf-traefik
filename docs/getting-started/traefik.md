@@ -158,16 +158,26 @@ What each part does:
     catalog at start (it needs outbound access then):
     `--experimental.plugins.openwaf.modulename=github.com/zeeemughal/traefik-openwaf` and
     `--experimental.plugins.openwaf.version=v0.2.0`. Use v0.2.0: the catalog plugin v0.1.0 sends no engine key and
-    does not work with OpenWAF 0.1.0. The middleware file stays the same.
+    does not work with OpenWAF 0.1.0. The middleware file stays the same. After the restart below, check that
+    Traefik downloaded it:
+
+    ```sh
+    docker compose exec traefik ls /plugins-storage/archives/github.com/zeeemughal/traefik-openwaf   # v0.2.0.zip
+    ```
 
 Re-create Traefik so it picks up the new flags and volumes. This restarts Traefik: a few seconds without traffic,
 and **if the plugin cannot be loaded, every site answers 404** - keep the undo below at hand.
 
 ```sh
 cd /opt/traefik && docker compose up -d
-docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors
+docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error'   # empty output is good
 docker compose exec traefik test -r /dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
+
+The `grep` printing nothing is the good result: Traefik logs nothing when the plugin loads. With ACME (Let's
+Encrypt) you may also see one harmless line at start, `ERR middleware "openwaf@file" does not exist` for
+`routerName=acme-http@internal` ([why](../operations/troubleshooting.md#every-site-answers-404)). The real proof is the
+test attack in step 7.
 
 If the last command does not print `Traefik can read the key`, every site answers `502` (the engine refuses requests
 without the key): check the folder's owner and mode (step 3) and the `engineKeyFile` path.
@@ -222,7 +232,8 @@ cd ~/openwaf-traefik/deploy
 Then follow steps 2-7 with `~/openwaf-traefik` instead of `/opt/openwaf-traefik` and `~/traefik` instead of
 `/opt/traefik` (`OPENWAF_KEY_DIR=$HOME/traefik/dynamic/openwaf` with your real home path; in the compose file:
 `${HOME}/openwaf-traefik/plugin:...` and `${HOME}/traefik/dynamic:/dynamic:ro`).
-On Docker Desktop (Mac, Windows) skip the `chown` and `sudo` (and use `sed -i ''` on a Mac). On Linux with Docker Engine keep `sudo chown -R 999:999
+On Docker Desktop (Mac, Windows) skip the `chown` and `sudo` (and use `sed -i ''` on a Mac); `ls -l` then shows
+your own user as the owner of `engine-key` - the mode `0600` is what matters. On Linux with Docker Engine keep `sudo chown -R 999:999
 data`: the engine and the backend run as uid 999. Add a test app to the Traefik compose file:
 
 ```yaml
@@ -234,6 +245,10 @@ data`: the engine and the backend run as uid 999. Add a test app to the Traefik 
       - traefik.http.routers.whoami.entrypoints=web
     networks: [traefik]
 ```
+
+Traefik's Docker provider sees every container on the machine. If another stack already has a router named `whoami`
+or the host `whoami.localhost`, Traefik reports the router as "defined multiple times" or sends the request to the
+other stack (`504`): use a unique router name and host (for example `waftest` and `waftest.localhost`).
 
 Most systems resolve `*.localhost` to your machine:
 

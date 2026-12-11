@@ -151,6 +151,39 @@ docker compose --profile backend up -d
   in `deploy/.env` ([how](../reference/environment.md#set-backend-variables)).
 - **`no target host`**: set `OPENWAF_TRAEFIK_API` (site discovery), or pass `--host`.
 
+## A second install on the same Docker host
+
+!!! danger "First give the second install its own compose project name"
+    Every checkout runs compose in a folder named `deploy/`, so both installs get the same compose project name
+    (`deploy`). Then `docker compose up -d` in the second checkout **takes over the first install's containers**:
+    it re-creates the first engine and backend with the second install's files, and the first install's sites
+    answer `502`. Before any `docker compose` command in the second checkout, put a unique project name into its
+    `deploy/.env`:
+
+    ```sh
+    echo 'COMPOSE_PROJECT_NAME=openwaf-test' | sudo tee -a .env    # in the second checkout's deploy/
+    ```
+
+    Already happened? Run `docker compose --profile backend up -d` (with the profiles and `-f` files you use) in
+    the **first** install's `deploy/` to get its containers back, then set the name in the second one.
+
+`deploy/docker-compose.yml` also names two containers itself: `openwaf-backend` and `openwaf-ui`. A second install
+cannot start them (`container name ... is already in use`), and `docker exec openwaf-backend ...` would reach the
+other install. Give the second install other names in a `docker-compose.override.yml` next to its
+`docker-compose.yml`, and use those names in `docker exec`:
+
+```yaml title="deploy/docker-compose.override.yml (second install)"
+services:
+  openwaf-backend:
+    container_name: test-openwaf-backend
+  openwaf-ui:
+    container_name: test-openwaf-ui
+```
+
+In its `deploy/.env`, also give it its own UI port (`OPENWAF_UI_PORT=8091`), its own key folder (`OPENWAF_KEY_DIR`)
+and **its own Traefik network** (`TRAEFIK_NETWORK`, a second Traefik): two engines on one network share the name
+`openwaf-engine`, so a Traefik could reach the wrong one (which refuses its key: `502`).
+
 ## Other messages
 
 | Message | Fix |

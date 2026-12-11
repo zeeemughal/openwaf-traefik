@@ -9,7 +9,8 @@ This takes about 10 minutes. At the end, every site behind your Traefik is check
 
 ## What you need
 
-- A Linux server with **Docker** and **Docker Compose v2** (`docker compose version`).
+- A Linux server with **Docker** and **Docker Compose v2** (`docker compose version`). Just trying it on a Mac or
+  Windows laptop with Docker Desktop? See [Try it on a laptop](traefik.md#try-it-on-a-laptop).
 - **Traefik v3**, running in Docker. On Dokploy it is already there.
 - `git` (for the compose files, the engine's rule files and the plugin), and a user that may run `docker` and
   `sudo`.

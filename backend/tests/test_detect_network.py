@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "detect-network.sh"
 # fake docker: `docker network inspect NAME [--format ...]` prints the subnets of a few known networks
 FAKE_DOCKER = """#!/bin/sh
+# `docker ps ...`: the working_dir label of an existing engine container (FAKE_ENGINE_DIR), or none
+if [ "$1" = ps ]; then [ -n "${FAKE_ENGINE_DIR:-}" ] && echo "$FAKE_ENGINE_DIR"; exit 0; fi
 [ "$1 $2" = "network inspect" ] || { echo "unexpected: $*" >&2; exit 64; }
 echo "$3" >> "$(dirname "$0")/calls"
 case "$3" in
@@ -111,3 +113,25 @@ def test_compose_takes_the_range_from_env():
     assert "REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-172.16.0.0/12}" in compose
     assert "OPENWAF_REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-" in compose  # the backend's status check
     assert "name: ${TRAEFIK_NETWORK:-traefik}" in compose
+
+
+NEXT_HINT = "next: docker compose up -d"
+
+
+def test_recreate_hint_only_when_this_projects_engine_exists(run, tmp_path):
+    result, _env = run("traefik")
+    assert NEXT_HINT not in result.stdout  # nothing started yet (step 2 of the quick start)
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    result, _env = run("traefik", FAKE_ENGINE_DIR=str(other))
+    assert NEXT_HINT not in result.stdout  # another install's engine
+    result, _env = run("traefik", FAKE_ENGINE_DIR=str(SCRIPT.parent))
+    assert NEXT_HINT in result.stdout
+
+
+def test_recreate_hint_follows_symlinks(run, tmp_path):
+    """compose records the path it was run from: /tmp/x and /private/tmp/x (macOS) are the same directory."""
+    link = tmp_path / "deploy-link"
+    link.symlink_to(SCRIPT.parent, target_is_directory=True)
+    result, _env = run("traefik", FAKE_ENGINE_DIR=str(link))
+    assert NEXT_HINT in result.stdout
