@@ -134,6 +134,7 @@ services:
       - OPENWAF_COLLECT_INTERVAL=3
       - OPENWAF_ENGINE_KEY_FILE=/engine-key/engine-key   # = engineKeyFile of waf@file, as Traefik sees it (lib.sh)
       - OPENWAF_KEY_ROTATION_GRACE=10
+      - OPENWAF_ENGINE_URL=http://waf:8080   # the authentication check after every apply
     volumes:
       - backend-data:/data
       - ./run/dynamic/openwaf:/engine-key   # only the key's subdirectory of Traefik's dynamic configuration dir

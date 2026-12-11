@@ -15,6 +15,7 @@ from conftest import FakeWatcher, write_audit_log
 from openwaf import collector, config, discovery, enginekey, generator, ruleids
 from openwaf.choices import ENGINE_AUTH_STATUS
 from openwaf.config import ConfigError
+from openwaf.engineprobe import check_once as _real_check_once  # imported before the fixture replaces it
 from openwaf.service import OpError, Service, config_hash
 from openwaf.settings import Settings
 
@@ -291,3 +292,177 @@ def test_engine_key_script_writes_the_generated_rule(tmp_path):
     subprocess.run(["sh", script, str(tmp_path / "openwaf"), str(rules)], capture_output=True, check=True)
     assert enginekey.read(str(tmp_path / "openwaf" / "engine-key")) == key  # kept
     assert rules_of((rules / "openwaf-before.conf").read_text()) == written
+
+
+# ---------------------------------------------------------------- custom rules cannot touch OpenWAF's rules (#18)
+@pytest.mark.parametrize(
+    "body",
+    [
+        'SecRuleRemoveById "4108007"',  # review of #22, M1 (verified: the engine then answered 200 without a key)
+        "SecRuleRemoveById '4108007'",
+        'SecRuleUpdateActionById "4108007" "pass"',
+        'SecRuleUpdateActionById "4108000-4108010" "pass"',
+        "SecRuleRemoveById 1-9999999",  # a wide range
+        "SecRuleRemoveById 942100 4108007",  # the second argument
+        'SecRuleRemoveById "942100 4108007"',  # a list inside one argument
+        "SecRuleRemoveById 942100,4108007",
+        "SecRuleRemoveById \\\n    4108007",  # a continuation line
+        'SecRuleUpdateTargetById 4108007:1 "!ARGS"',
+        'SecRuleUpdateTargetById "4104011" "!ARGS:x"',
+        'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveById=4108007"',
+        "SecAction \"id:10001,phase:1,pass,nolog,ctl:ruleRemoveById='4104000-4104999'\"",
+        'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveTargetById=4100000-4100010;ARGS:x"',
+        'SecRule ARGS "@rx x" "id:10001,phase:1,pass,nolog,\\\n    ctl:ruleRemoveById=4108007"',
+        "SecRuleRemoveById abc",  # not an id: cannot be checked, refused
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:0511"',  # review of #22, L1
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:+511"',
+    ],
+)
+def test_custom_rules_by_id_are_parsed_like_apache(body):
+    with pytest.raises(ConfigError):
+        config.loads(f"custom_rules: {json.dumps(body)}")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "SecRuleRemoveById 942100",
+        "SecRuleRemoveById 942100-942199 920350",
+        'SecRuleUpdateActionById 942100 "status:4108007"',  # digits in an action string are no id
+        "SecAction \"id:10001,phase:1,pass,nolog,msg:'remove 4108007, really'\"",
+        'SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveById=942100"',
+        'SecRule ARGS "@rx x" "id:10001,phase:1,deny,status:5110"',
+    ],
+)
+def test_custom_rules_that_do_not_touch_openwaf_are_fine(body):
+    config.loads(f"custom_rules: {json.dumps(body)}")
+
+
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        ('SecRuleRemoveByMsg "."', True),  # every rule with a msg
+        ("SecRuleRemoveByMsg Rate", True),
+        ("SecRuleRemoveByTag openwaf", True),
+        ('SecRuleUpdateTargetByTag "openwaf/ratelimit" "!ARGS"', True),
+        ("SecAction \"id:10001,phase:1,pass,nolog,ctl:ruleRemoveByTag='open.*'\"", True),
+        ('SecAction "id:10001,phase:1,pass,nolog,ctl:ruleRemoveByMsg=Direct"', True),
+        ('SecRuleRemoveByTag "("', True),  # cannot be checked
+        ("SecRuleRemoveByTag attack-sqli", False),  # CRS tags only
+        ('SecRuleRemoveByMsg "SQL Injection"', False),
+    ],
+)
+def test_custom_rules_by_tag_or_msg_are_checked_against_the_generated_rules(body, refused):
+    cfg = config.loads(KITCHEN.replace("custom_rules:", "x_custom:").replace("x_custom: ", "# ") +
+                       f"custom_rules: {json.dumps(body)}\n")  # fmt: skip
+    files = generator.generate(cfg, generator.Context(engine_key_sha1=enginekey.digest(KEY)))
+    assert bool(generator.custom_rule_conflicts(files, cfg.custom_rules)) == refused
+
+
+def test_the_engine_auth_rules_have_no_tag_or_msg():
+    """No SecRuleRemoveByTag / ...ByMsg pattern can reach them (verified in the engine: `SecRuleRemoveByMsg "."`
+    removes the direct-IP rule, a request without the key still gets 511)."""
+    for rule in generator.engine_auth_rules([enginekey.digest(KEY), enginekey.digest(OLD)]):
+        assert "tag:" not in rule and "msg:" not in rule
+
+
+def test_a_conflicting_custom_rule_stops_the_apply(basic_config, watcher):
+    before_text = rules_text(basic_config)
+    with open(basic_config.config_file, "a") as f:
+        f.write('custom_rules: "SecRuleRemoveByMsg Direct"\n')
+    with pytest.raises(OpError, match="would also match OpenWAF's own rules"):
+        svc(basic_config).apply()
+    assert rules_text(basic_config) == before_text
+
+
+# ---------------------------------------------------------------- every apply proves authentication is enforced
+def test_apply_proves_the_engine_refuses_requests_without_the_key(basic_config, watcher, engine_auth_enforced):
+    svc(basic_config).apply()
+    key = enginekey.read(basic_config.engine_key_file)
+    assert engine_auth_enforced.calls[-1] == (basic_config.engine_url, key)  # keyless + keyed, with the file's key
+    assert svc(basic_config).status()["engine_auth"] == "enforced"
+
+
+def test_an_apply_the_engine_does_not_enforce_is_rolled_back(basic_config, watcher, engine_auth_enforced):
+    svc(basic_config).apply()
+    good = rules_text(basic_config)
+    engine_auth_enforced.problem = "a request without the engine key got 200 from the engine, not 511"
+    with pytest.raises(OpError, match="engine loaded the new rules, but a request without the engine key got 200"):
+        svc(basic_config).set_mode("monitor")
+    assert rules_text(basic_config) == good  # previous rules back
+    assert "mode: block" in open(basic_config.config_file).read()  # and openwaf.yml
+    status = svc(basic_config).status()
+    assert status["engine_auth"].startswith("a request without the engine key got 200")
+    assert any(w.startswith("engine authentication not enforced") for w in status["warnings"])
+    with pytest.raises(OpError, match="got 200"):  # nothing changed, but not enforced: reported, not "ok"
+        svc(basic_config).apply()
+
+
+def test_a_long_lived_service_forgets_an_earlier_failed_apply(basic_config, monkeypatch):
+    """Review of #22, L2: _prepare_key's flags from a failed apply must not drop a later rotation's previous key."""
+    from openwaf import service
+
+    monkeypatch.setattr(service, "_rotation_retry_at", 0.0)
+    watcher = FakeWatcher(basic_config)
+    watcher.t.start()
+    try:
+        long_lived = svc(basic_config)
+        first, second = "a" * 40, "b" * 40  # digests of earlier keys
+        enginekey.rotation_start(basic_config.state_dir, first, now=time.time())  # a rotation, not due yet
+        long_lived.apply()
+        assert first in rules_text(basic_config)
+        enginekey.rotation_start(basic_config.state_dir, first, now=time.time() - 1000)  # now due
+        watcher.broken = True
+        with pytest.raises(OpError):
+            long_lived.apply()  # would drop the previous key, fails
+        watcher.broken = False
+        enginekey.rotation_start(basic_config.state_dir, second, now=time.time())  # a new rotation, not due
+        long_lived.apply()
+        assert second in rules_text(basic_config)  # accepted: the earlier failed apply's flags are gone
+        assert enginekey.rotation(basic_config.state_dir)["previous_sha1"] == second
+    finally:
+        watcher.stop.set()
+        watcher.t.join(2)
+
+
+def test_an_unreadable_key_file_is_reported_as_such(basic_config, watcher):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    os.chmod(basic_config.engine_key_file, 0)
+    try:
+        with pytest.raises(OpError, match="cannot read the engine key file"):
+            svc(basic_config).apply()
+    finally:
+        os.chmod(basic_config.engine_key_file, 0o600)
+
+
+def test_engineprobe_against_a_real_http_server():
+    """check_once itself (the fixture replaces it elsewhere): 511 without the key, anything else with it."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    mode = {"enforced": True}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            keyed = self.headers.get("X-OpenWAF-Key") == KEY
+            code = 200 if keyed or not mode["enforced"] else 511
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        assert _real_check_once(url, KEY) == ""
+        assert "refuses the backend's own engine key" in _real_check_once(url, OLD)
+        mode["enforced"] = False
+        assert "got 200 from the engine, not 511" in _real_check_once(url, KEY)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "cannot reach the engine" in _real_check_once(url, KEY, timeout=1.0)

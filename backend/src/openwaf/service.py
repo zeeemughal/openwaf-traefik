@@ -44,6 +44,7 @@ from . import (
     config,
     discovery,
     enginekey,
+    engineprobe,
     generator,
     labels,
     lists,
@@ -133,6 +134,7 @@ class StatusResult(TypedDict, total=False):
     rules_in_sync: bool
     engine_key: bool  # an engine key is set (the engine refuses every request without one); never the key itself
     engine_key_rotation: dict[str, Any]  # rotation in progress: {"previous_until": unix time}
+    engine_auth: str  # "enforced" or why not (checked against the running engine)
     warnings: list[str]
 
 
@@ -188,6 +190,8 @@ _stats_cache: dict[tuple[str, float], tuple[float, collector.Stats]] = {}
 _stats_lock = threading.Lock()  # REST handlers run in a thread pool
 LABEL_WARNINGS_SECONDS = 60.0  # `status` (polled by the UI) asks the Traefik API for the label check at most this often
 _label_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
+AUTH_STATUS_SECONDS = 30.0  # `status` checks engine authentication against the engine at most this often
+_auth_cache: dict[tuple[str, str], tuple[float, str]] = {}
 ROTATION_RETRY_SECONDS = 300  # finish_key_rotation: wait this long after a failed apply
 _rotation_retry_at = 0.0
 
@@ -242,6 +246,9 @@ class Service:
         problems = lint(generator.without_custom_rules(files))
         if problems:
             raise ConfigError(["generator produced invalid rules (please report this bug):", *problems])
+        conflicts = generator.custom_rule_conflicts(files, cfg.custom_rules)
+        if conflicts:
+            raise ConfigError(conflicts)
         return files
 
     def _audit(self, command: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
@@ -295,20 +302,39 @@ class Service:
             self.settings.engine_rules_dir,
             self.settings.status_file,
             self.settings.reload_timeout,
+            verify=self._verify_auth,
         )
+        with _stats_lock:
+            _auth_cache.clear()  # the next status checks the rules now loaded
         if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
             enginekey.rotation_end(self.settings.state_dir)
             self._dropping_previous = False
             log.info("engine key rotation finished: the previous key is no longer accepted")
         return outcome
 
+    def _verify_auth(self) -> str:
+        """After the engine loaded new rules: prove it refuses a request without the engine key and accepts the key
+        the plugin reads (engineprobe). "" = enforced; otherwise the apply is rolled back."""
+        key = self._key_override or enginekey.read(self.settings.engine_key_file)
+        problem = engineprobe.check(self.settings.engine_url, key)
+        if problem:
+            log.error("engine authentication not enforced: %s", problem)
+        return problem
+
     def _prepare_key(self) -> None:
         """(Under the lock, before the rules of a real apply are generated.) Create the engine key when there is
         none yet (the first apply; the engine refuses every request without one), and leave out the previous key of
         a rotation whose grace period is over (the state is removed once the engine loaded the rules). Raises
         GenerateError for a key file that exists but is not a valid key (never overwritten here)."""
+        self._previous_override = None  # a long-lived Service (the list updater): nothing left from an earlier apply
+        self._dropping_previous = False
         path = self.settings.engine_key_file
         if not enginekey.read(path):
+            if os.path.exists(path) and not os.access(path, os.R_OK):
+                raise generator.GenerateError(
+                    f"cannot read the engine key file {path} (permissions: it must be readable by the backend, uid "
+                    "999, and by Traefik) - nothing was changed"
+                )
             if os.path.exists(path):
                 raise generator.GenerateError(
                     f"the engine key file {path} is not a valid key (32-128 characters A-Z a-z 0-9 _ -) - fix it, "
@@ -433,6 +459,10 @@ class Service:
         rotation = enginekey.rotation(self.settings.state_dir)
         if rotation:
             out["engine_key_rotation"] = {"previous_until": int(rotation["since"] + self.settings.key_rotation_grace)}
+        problem = self._auth_status()
+        out["engine_auth"] = problem or "enforced"
+        if problem:
+            out["warnings"].append("engine authentication not enforced: " + problem)
         out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
             str(item["refused"].get("reason", f"{name}: update refused"))
             for name, item in out["lists"].items()
@@ -473,6 +503,20 @@ class Service:
         if self._key_override:
             return enginekey.digest(self._key_override)
         return enginekey.digest(enginekey.read(self.settings.engine_key_file))
+
+    def _auth_status(self) -> str:
+        """engineprobe against the running engine, at most every AUTH_STATUS_SECONDS (the UI polls status)."""
+        key = enginekey.read(self.settings.engine_key_file)
+        cache_key = (self.settings.engine_url, enginekey.digest(key))
+        with _stats_lock:
+            cached = _auth_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < AUTH_STATUS_SECONDS:
+            return cached[1]
+        problem = engineprobe.check(self.settings.engine_url, key, attempts=1)
+        with _stats_lock:
+            _auth_cache.clear()
+            _auth_cache[cache_key] = (time.monotonic(), problem)
+        return problem
 
     def engine_key_previous_sha1(self) -> str:
         """Digest of the previous engine key while a rotation is in progress ("" = none)."""

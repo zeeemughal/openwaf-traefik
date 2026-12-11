@@ -85,6 +85,9 @@ def render_status(status: dict[str, Any]) -> str:
         lines.append(f"engine key: set; rotation in progress - the previous key is accepted until {until}")
     else:
         lines.append("engine key: set")
+    auth = status.get("engine_auth")
+    if auth:
+        lines.append("engine auth: enforced" if auth == "enforced" else "engine auth: NOT ENFORCED (see WARNING)")
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
 

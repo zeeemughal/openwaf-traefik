@@ -85,6 +85,8 @@ services:
       - OPENWAF_LOG_LEVEL=${OPENWAF_LOG_LEVEL:-}
       # the engine key file, inside the container (the directory below); Traefik reads the same file (engineKeyFile)
       - OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}
+      # every apply proves the engine refuses requests without the key (and rolls back if not): the engine's address
+      - OPENWAF_ENGINE_URL=${OPENWAF_ENGINE_URL:-}        # default http://openwaf-engine:8080
       - OPENWAF_KEY_ROTATION_GRACE=${OPENWAF_KEY_ROTATION_GRACE:-}   # seconds the previous key stays accepted (300)
       # paths inside the container: they must match the volumes below (leave them empty unless you change those)
       - OPENWAF_DATA=${OPENWAF_DATA:-}

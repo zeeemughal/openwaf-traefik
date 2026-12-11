@@ -23,6 +23,28 @@ def events():
         return json.load(f)
 
 
+@pytest.fixture(autouse=True)
+def engine_auth_enforced(monkeypatch):
+    """Tests have no engine: its authentication check (openwaf.engineprobe) answers "enforced" unless a test says
+    otherwise (set `.problem`)."""
+    from openwaf import engineprobe, service
+
+    class Probe:
+        def __init__(self):
+            self.problem = ""
+            self.calls: list[tuple[str, str]] = []
+
+        def __call__(self, url, key, timeout=3.0):
+            self.calls.append((url, key))
+            return self.problem
+
+    probe = Probe()
+    monkeypatch.setattr(engineprobe, "check_once", probe)
+    monkeypatch.setattr(engineprobe, "PAUSE", 0.0)
+    service._auth_cache.clear()
+    return probe
+
+
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     s = Settings(

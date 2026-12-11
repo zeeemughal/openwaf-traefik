@@ -18,12 +18,14 @@ matched URL-decoded and normalised. Rule ids come from the named blocks in rulei
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import countries, ruleids
 from .choices import ENGINE_AUTH_STATUS
 from .config import HOST_RE, AccessRule, Config, Exclusion, RateLimit
+from .config import custom_rule_patterns as config_patterns
 from .ruleids import BLOCKS
 from .sites import domains_for, site_hosts
 from .util import esc, rx_escape
@@ -714,6 +716,39 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"
     return build.files
+
+
+OWN_TAG_RE = re.compile(r"\btag:'([^']*)'")
+OWN_MSG_RE = re.compile(r"\bmsg:'([^']*)'")
+
+
+def custom_rule_conflicts(files: dict[str, str], custom_rules: str) -> list[str]:
+    """Custom rules that address rules by tag or msg (SecRuleRemoveByTag / ...ByMsg, SecRuleUpdateTargetByTag /
+    ...ByMsg, ctl:ruleRemove*ByTag / ...ByMsg) take a regex; one that matches a tag or msg of OpenWAF's generated rules
+    would remove or change them (e.g. `SecRuleRemoveByMsg .` removes every rule with a msg). Checked against the
+    rules actually generated, so it holds for any pattern; a pattern Python cannot compile is refused (it cannot be
+    checked). The engine authentication rules have neither tag nor msg, so no pattern reaches them (verified in the
+    engine; the apply also proves authentication against the running engine)."""
+    own = without_custom_rules(files)
+    values: dict[str, set[str]] = {"tag": set(), "msg": set()}
+    for name, text in own.items():
+        if name.endswith(".conf"):
+            values["tag"].update(OWN_TAG_RE.findall(text))
+            values["msg"].update(OWN_MSG_RE.findall(text))
+    problems = []
+    for no, what, kind, pattern in config_patterns(custom_rules):
+        try:
+            rx = re.compile(pattern)
+        except re.error as error:
+            problems.append(f"custom rules line {no}: {what} {pattern!r} cannot be checked ({error}) - not allowed")
+            continue
+        hits = sorted(value for value in values[kind] if rx.search(value))
+        if hits:
+            problems.append(
+                f"custom rules line {no}: {what} {pattern!r} would also match OpenWAF's own rules ({kind} "
+                f"{hits[0]!r}) - narrow the pattern, or configure OpenWAF's rules in openwaf.yml"
+            )
+    return problems
 
 
 def without_custom_rules(files: dict[str, str]) -> dict[str, str]:
