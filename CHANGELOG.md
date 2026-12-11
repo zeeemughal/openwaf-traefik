@@ -5,7 +5,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-## [0.1.0] - YYYY-MM-DD
+### Documentation
+- **Documentation website** (MkDocs + Material for MkDocs, https://zeeemughal.github.io/openwaf-traefik/): quick
+  starts for Dokploy and plain Traefik, task guides, reference, operations (upgrade, backup, troubleshooting,
+  performance), architecture and security model. Built strictly with a link check on every pull request and
+  published to GitHub Pages from `main`. The long README moved into the site; `docs/configuration.md`,
+  `docs/dokploy.md`, `docs/ui.md` and `docs/DESIGN.md` are now under `docs/reference/`, `docs/getting-started/`,
+  `docs/guides/` and `docs/architecture/`.
+
+## [0.1.0] - 2026-12-11
 
 First release.
 
@@ -39,18 +47,20 @@ First release.
   `ctl:ruleRemove*`), a `status` must be 3 plain digits and not 511, tag / msg selectors must be literal text not
   found in the generated rules (protecting OpenWAF's other rules; authentication no longer depends on it) - so they can no longer remove or rewrite OpenWAF's rules (`SecRuleRemoveById "4108007"` switched
   engine authentication off). `deploy/engine-key.sh` run with sudo leaves the key to the backend (999:999, 0600).
-  Docs: [configuration](docs/configuration.md#engine-key),
-  [Dokploy](docs/dokploy.md).
+  Docs: [engine key](https://zeeemughal.github.io/openwaf-traefik/guides/engine-key/),
+  [Dokploy](https://zeeemughal.github.io/openwaf-traefik/getting-started/dokploy/).
 - Images on GHCR, built for linux/amd64 and linux/arm64 by the `v*` tag: `ghcr.io/zeeemughal/openwaf-backend:0.1.0`
   and `ghcr.io/zeeemughal/openwaf-ui:0.1.0`. `deploy/docker-compose.yml` uses them; `deploy/docker-compose.build.yml`
   builds both from the source tree instead. The engine and `openwaf-allow` stay the official images, pinned by
-  digest. The Traefik plugin: this repository's `plugin/` (local plugin) - the catalog repo `traefik-openwaf` needs
-  the plugin of this release for per-app settings that relax protection.
+  digest. The Traefik plugin: this repository's `plugin/` (local plugin), or the catalog plugin `traefik-openwaf`
+  **v0.2.0** (the first catalog release with `engineKeyFile`; v0.1.0 sends no engine key and does not work with
+  this release).
 - `deploy/docker-compose.yml` passes every backend setting on from `.env` (`OPENWAF_TEST_URL`, `OPENWAF_MCP_*`,
   `OPENWAF_LISTS_UPDATE_*`, `OPENWAF_API_ACTOR_HEADER`, ...; empty = the default - an empty variable now means the
-  default everywhere). `deploy/docker-compose.mcp.yml` enables MCP over HTTP for an AI client through an SSH tunnel
-  (published on 127.0.0.1:8091, only that Host accepted). MCP over HTTP needs a token of at least 16 characters,
-  like the REST API.
+  default everywhere). `deploy/docker-compose.mcp.yml` enables MCP over HTTP for an AI client through the web UI's
+  SSH tunnel: MCP listens on the UI network only (`openwaf-api`, like the REST API), the UI container passes `/mcp`
+  on, and the client uses `http://127.0.0.1:8090/mcp` (only that Host accepted). MCP over HTTP needs a token of at
+  least 16 characters, like the REST API.
 - The engine's request body limits can be set in `.env` (advanced; the defaults are the image's own):
   `MODSEC_REQ_BODY_NOFILES_LIMIT` (128 KiB), `MODSEC_REQ_BODY_LIMIT` (12.5 MiB), `MODSEC_ARGUMENTS_LIMIT` (1000).
   **Known limitation:** a body without files (JSON, form, text) larger than 128 KiB gets 413 from the engine, and
@@ -83,7 +93,7 @@ First release.
   engine key (`openwaf labels key`, then plugin option `engineKey` - replaced by `engineKeyFile`, see engine
   authentication above); without a key file no label rule is generated. The
   engine masks the key in its audit log, the collector never stores it, no REST / MCP answer contains it. Needs the
-  plugin from this repository (or the first catalog release with `engineKey`, after v0.1.0). New setting
+  plugin from this repository (or the catalog plugin v0.2.0). New setting
   `OPENWAF_ENGINE_KEY_FILE`. `openwaf sites` reports a missing or wrong `engineKey`; `openwaf status` whether a key
   is set. Copy the new `engine/rules/openwaf-before.conf` into `data/rules` on existing installs (it masks the key
   before the backend's first apply; the backend's own rules do it too).
