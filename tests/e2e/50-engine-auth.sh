@@ -174,20 +174,72 @@ check "control: that SecRuleRemoveByMsg does remove rules with a msg (direct IP:
 hand_restore
 check "control: ... and the direct-IP rule is back" \
   test "$(direct_ip_keyed)" = 403
-check "hand-written removal + a 511 only for the check's host suffix: in the rules and reloaded" hand "$(printf '%s\n' \
-  'SecRuleRemoveById 4108007' \
-  'SecRule REQUEST_HEADERS:Host "@endsWith .openwaf-check.invalid" "id:10003,phase:1,deny,status:511"')"
-check "the check is not fooled: it also asks for a real site (status: not enforced)" sh -c \
-  "docker compose exec -T backend openwaf status | grep -q 'engine authentication not enforced: a request without the engine key (Host app.localhost)'"
+# the worst case, written into the inner rules by hand (no backend check): remove every rule by id (also with an id
+# that ModSecurity's atoi wraps to 4108007), and the review's H1 rules - relay a 511 from another server for requests
+# without the key unless they carry a marker header. The gate is outside ModSecurity: none of it matters
+worst_case() {
+  printf '%s\n' 'SecRuleRemoveById 1-2147483647' 'SecRuleRemoveById 4299075303' \
+    'SecRule &REQUEST_HEADERS:X-OpenWAF-Key "@eq 0" "id:10031,phase:1,t:none,nolog,proxy:http://relay511/,chain"' \
+    'SecRule &REQUEST_HEADERS:X-Bypass "@eq 0" "t:none"' \
+    "SecAction \"id:10050,phase:1,pass,log,auditlog,msg:'inner-seen'\""
+}
+check "worst-case inner rules: in the rules and reloaded" hand "$(worst_case)"
+m="worst-$RANDOM"
+gate_answer() { # URL [HEADER=VALUE...] - "<status> <X-OpenWAF-Engine-Auth or ->" of a request straight to the engine
+  # (from the backend container: busybox wget shows no headers of an error answer)
+  dc exec -T backend python -c '
+import http.client, ssl, sys, urllib.parse
+url = urllib.parse.urlsplit(sys.argv[1])
+headers = {"Host": "app.localhost", **dict(h.split("=", 1) for h in sys.argv[2:])}
+if url.scheme == "https":
+    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=5, context=ssl._create_unverified_context())
+else:
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+conn.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""), headers=headers)
+r = conn.getresponse()
+print(r.status, r.getheader("X-OpenWAF-Engine-Auth") or "-")' "$@" | tr -d '\r'
+}
+check "worst case: keyless + X-Bypass + forged X-Real-Ip + SQLi: the gate's 511 (refused)" \
+  test "$(gate_answer "http://waf:8080/?$m=$SQLI" "X-Bypass=1" "X-Real-Ip=$FORGED_EARLY")" = "511 refused"
+check "worst case: keyless: the gate's 511" test "$(gate_answer "http://waf:8080/?$m-2=1")" = "511 refused"
+sleep 1
+check "worst case: no audit entry - ModSecurity never saw them (0 rows, also not under the forged address)" \
+  sh -c "! grep -aq '$m' run/logs/audit.log && ! grep -aq '$FORGED_EARLY' run/logs/audit.log"
+check "control: a keyed request reaches the inner rules (the inner-seen rule writes an entry)" \
+  sh -c "docker compose exec -T neighbour wget -q -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $ENGINE_KEY' 'http://waf:8080/?$m-keyed=1' 2>/dev/null; sleep 1; grep -aq '$m-keyed' run/logs/audit.log"
+check "worst case: openwaf status still says enforced (the truth: the gate holds)" \
+  sh -c "docker compose exec -T backend openwaf status | grep -q '^engine auth: enforced'"
 hand_restore
-check "hand-written SecRuleRemoveById 4108007: in the rules and reloaded" hand 'SecRuleRemoveById 4108007'
-check "a hand-written removal of the refusal: requests without the key get through (what the checks prevent)" \
-  test "$(from_neighbour "/?h=$RANDOM")" = 200
+check "the TLS port is gated too: keyless 511 (refused)" test "$(gate_answer https://waf:8443/)" = "511 refused"
+check "the TLS port: with the key it passes the gate" \
+  test "$(gate_answer https://waf:8443/ "X-OpenWAF-Key=$ENGINE_KEY")" = "200 -"
+check "the inner listener is not reachable from the network" \
+  sh -c "docker compose exec -T neighbour wget -q -T 3 -O /dev/null http://waf:8081/ 2>&1 | grep -q -i 'refused\|timed out'"
+# a 511 produced inside (a rule relaying another server's answer, even one that sends the gate's header) is a block:
+# the gate strips the header from proxied answers, and the plugin needs both - so failOpen never lets it through
+check "relay rule: in the rules and reloaded" \
+  hand 'SecRule REQUEST_HEADERS:X-Relay "@streq 1" "id:10041,phase:1,t:none,nolog,proxy:http://relay511/"'
+check "a relayed 511 from inside: no gate header (stripped)" \
+  test "$(gate_answer http://waf:8080/ "X-Relay=1" "X-OpenWAF-Key=$ENGINE_KEY")" = "511 -"
+expect "through the plugin with failOpen: a relayed 511 is a block, not passed on" 511 relay.localhost -H "X-Relay: 1" "$BARE/"
+expect "control: without the relay header the failOpen middleware passes normal traffic" 200 relay.localhost "$BARE/"
+check "... and it is not logged as an authentication failure" \
+  sh -c "! docker compose logs traefik 2>&1 | grep -q '\[waf-open@file\] engine authentication failed'"
+hand_restore
+# the post-apply / status check is the safety net for what the gate cannot know: a gate file that accepts anything
+gate_file=/etc/modsecurity.d/owasp-crs/plugins/openwaf-gate.conf
+gate_was=$(jq -r .checksum run/status/reload.json)
+dc exec -T -u 0 waf sh -c "cp $gate_file /tmp/gate.saved && printf 'Define OPENWAF_KEY_RX \".\"\n' > $gate_file"
+check "a hand-edited gate file that accepts any key: reloaded" reload_after "$gate_was"
+sleep 1
+check "... requests without the key get through (what the gate file must never say)" \
+  test "$(from_neighbour "/?g=$RANDOM")" = 200
 check "openwaf status reports it: engine authentication not enforced" \
   sh -c "docker compose exec -T backend openwaf status | grep -q 'engine authentication not enforced'"
-check "openwaf apply writes the generated rules again" ow apply
+check "openwaf apply writes the generated gate again" ow apply
 check "and authentication is enforced again (status)" \
   sh -c "docker compose exec -T backend openwaf status | grep -q '^engine auth: enforced'"
+check "keyless: the gate's 511 again" test "$(gate_answer "http://waf:8080/?g2=1")" = "511 refused"
 check "back to no custom rules" sh -c "printf '' | docker compose exec -T backend openwaf custom-rules set - >/dev/null"
 
 echo "== engine authentication: the key is not in Traefik's API"

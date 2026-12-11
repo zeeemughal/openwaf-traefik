@@ -99,6 +99,10 @@ services:
       - traefik.http.routers.auth-wrongopen.rule=Host(`wrongopen.localhost`)
       - traefik.http.routers.auth-wrongopen.entrypoints=bare
       - traefik.http.routers.auth-wrongopen.middlewares=waf-wrongkey-open@file
+      # the right key with failOpen: a 511 relayed from inside the engine must still be a block
+      - traefik.http.routers.auth-relay.rule=Host(`relay.localhost`)
+      - traefik.http.routers.auth-relay.entrypoints=bare
+      - traefik.http.routers.auth-relay.middlewares=waf-open@file
       # an app's own inspecting instance pointing at its own server with the key file: refused by the plugin
       - traefik.http.middlewares.waf-steal.plugin.openwaf.wafUrl=http://neighbour:80
       - traefik.http.middlewares.waf-steal.plugin.openwaf.engineKeyFile=/dynamic/openwaf/engine-key
@@ -113,6 +117,9 @@ services:
       - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
   neighbour:   # another app on Traefik's network: calls the engine directly (50-engine-auth.sh)
     image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+  relay511:    # a server that answers 511 with the gate's header (a custom rule may relay it: 50-engine-auth.sh)
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    volumes: ["./relay511.conf:/etc/nginx/conf.d/default.conf:ro"]
   echo:    # WebSocket echo and server-sent events through the plugin (jmalloc/echo-server: /.ws, /.sse)
     image: jmalloc/echo-server:v0.3.7@sha256:c87f80de8dbb976a59b228fc9ecf257e0574c6f760c2f1c5f05f64c7ac7fbc1e
     labels:

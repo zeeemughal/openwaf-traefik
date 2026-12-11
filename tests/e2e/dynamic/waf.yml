@@ -24,6 +24,12 @@ http:
           wafUrl: http://waf:8080
           errorStatus: 503
           engineKeyFile: /dynamic/wrongkey/engine-key
+    waf-open:   # the right key, failOpen (a relayed 511 must still be a block)
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          failOpen: true
+          engineKeyFile: /dynamic/openwaf/engine-key
     waf-wrongkey-open:
       plugin:
         openwaf:
