@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format is based on
   `docs/dokploy.md`, `docs/ui.md` and `docs/DESIGN.md` are now under `docs/reference/`, `docs/getting-started/`,
   `docs/guides/` and `docs/architecture/`.
 
-## [0.1.0] - YYYY-MM-DD
+## [0.1.0] - 2026-12-11
 
 First release.
 
