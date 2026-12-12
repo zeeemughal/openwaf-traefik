@@ -16,7 +16,7 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | Logs show `172.x` / `10.0.x` instead of visitors | Wrong trusted proxy range | [Real IP](#the-logs-show-traefiks-address-not-the-visitors) |
 | Sites went 404 after a Dokploy change | Dokploy re-created Traefik | [Dokploy](#dokploy-re-created-traefik) |
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
-| A form or JSON request gets 413 or 400 | The engine's body limits (also in monitor mode) | [413 / 400](#requests-with-a-body-get-413-or-400) |
+| A form or JSON request gets 413 or 400 | The body size or field limit | [413 / 400](#requests-with-a-body-get-413-or-400) |
 | Large uploads get 413 | Body over `maxBodyBytes` | [413](#large-uploads-get-413) |
 | `openwaf status` reports a refused list update | A downloaded list changed a lot | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
 | `openwaf test` fails | Monitor mode, or the wrong target | [Canary](#openwaf-test-fails) |
@@ -120,15 +120,19 @@ If many requests are blocked at once, switch to monitor mode first: `openwaf mod
 
 ## Requests with a body get 413 or 400
 
-A known limitation ([Known limitations](../limitations.md)): the engine refuses a body without files
-(JSON, a form, text) larger than 128 KiB with `413`, and a body with more than 1000 fields with `400` - **also in
-monitor mode**. Saving in the WordPress block editor or Elementor is a typical case. If you need it, raise the limits in `deploy/.env` and re-create the engine:
+A body without files (JSON, a form, text) larger than the body limit (128 KiB by default) gets `413`, a request with
+more fields than the field limit (1000) `400` - log category "Body limit" / "Too many fields", and `openwaf explain`
+shows the size and the limit. Saving in the WordPress block editor or Elementor is a typical case. Raise the limit
+only for the path that needs it, only as far as the logged size, and read the cost first
+([Body size and field limits](../guides/body-limits.md)):
 
 ```sh
-echo 'MODSEC_REQ_BODY_NOFILES_LIMIT=1048576' | sudo tee -a .env    # 1 MiB
-echo 'MODSEC_ARGUMENTS_LIMIT=5000' | sudo tee -a .env
-docker compose --profile backend up -d
+docker exec openwaf-backend openwaf limits path-add <host> <path> --match exact --body-bytes <size>
 ```
+
+In monitor mode these requests are only logged. **0.1.1 and earlier** refused them in monitor mode too, and its limits are the
+engine's: `MODSEC_REQ_BODY_NOFILES_LIMIT` and `MODSEC_ARGUMENTS_LIMIT` in `deploy/.env`, then re-create the engine with
+`docker compose --profile backend up -d` ([Known limitations](../limitations.md)).
 
 ## Large uploads get 413
 

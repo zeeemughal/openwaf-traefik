@@ -17,6 +17,7 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | `GET /api/stats?hours=24` | Event counts over time per label; top rules, IPs, countries, sites, categories (cached 30 s) |
 | `GET /api/audit?n=` | `{"entries": [...]}` - the audit trail |
 | `GET /api/rate-limits` | `{"rules": [...]}` |
+| `GET /api/limits` | Request body limits: global, `ceilings`, every site's effective limits and path limits - like `openwaf limits show` |
 | `POST /api/validate` | Validate the current config, or `{"yaml": "..."}` |
 | `POST /api/test` | The canary; optional `{"url": "...", "host": "..."}` |
 
@@ -38,6 +39,10 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/rate-limits` | a [rate limit](configuration.md#rate_limits-list-at-most-30) plus `"replace": true/false` |
 | `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
 | `DELETE /api/rate-limits/{name}` | - |
+| `PUT /api/limits` | `{"body_bytes": 65536, "args": 500}` (either) - the global [limits](configuration.md#limits-request-body-limits) |
+| `PUT /api/sites/{host}/limits` | `{"body_bytes": 0, "args": 200}` (either; `0` = the global limit) |
+| `POST /api/sites/{host}/limits/paths` | `{"path": "/upload", "match": "prefix", "body_bytes": 0, "args": 0, "comment": "", "replace": false}` |
+| `DELETE /api/sites/{host}/limits/paths` | `{"path": "/upload", "match": "prefix"}` (`match` optional) |
 | `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
 | `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check refused - the content currently in `lists/<name>.refused.txt`, which a later automatic round can replace: re-check it right before accepting ([issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17); see [Countries and networks](../guides/countries-networks.md#a-refused-update))) |
 

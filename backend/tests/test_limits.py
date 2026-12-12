@@ -60,7 +60,7 @@ def test_id_blocks_do_not_overlap_and_stay_in_the_reserved_range():
 
 
 # review PR #10, finding 14: the fixed ids (and the ids every rate limit uses after its block id) were not checked
-IDS_PER_ENTRY = {"rate_limits": ruleids.RATE_IDS_PER_RULE}
+IDS_PER_ENTRY = {"rate_limits": ruleids.RATE_IDS_PER_RULE, "limit_paths": 2}
 
 
 def fixed_ids() -> dict[int, str]:

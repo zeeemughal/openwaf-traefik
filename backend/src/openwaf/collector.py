@@ -60,6 +60,8 @@ CATEGORY_TAGS = [
     ("openwaf/anon-vpn", "VPN"),
     ("openwaf/anon-datacenter", "Datacenter"),
     ("openwaf/access", "Access rule"),
+    ("openwaf/body-limit", "Body limit"),
+    ("openwaf/too-many-fields", "Too many fields"),
     ("openwaf/not-fully-inspected", "Not fully inspected"),
     ("attack-sqli", "SQL injection"),
     ("attack-xss", "XSS"),
@@ -229,11 +231,22 @@ def suggest_targets(entry: dict[str, Any]) -> list[str]:
     return found[:10]
 
 
-def categorize(messages: list[Message]) -> str:
+# the engine's own answers above its ceilings (no OpenWAF rule ran): a body over SecRequestBodyNoFilesLimit /
+# SecRequestBodyLimit (413, no rule message), more fields than SecArgumentsLimit (the image's 200002, 400)
+NATIVE_BODY_LIMIT_RE = re.compile(r"Request body .{0,40}larger than the configured limit")
+ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys")
+
+
+def categorize(messages: list[Message], action_message: str = "") -> str:
     tags = [t for m in messages for t in m["tags"]]
     for tag, name in CATEGORY_TAGS:
         if tag in tags:
             return name
+    if NATIVE_BODY_LIMIT_RE.search(action_message) or any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages):
+        return "Body limit"
+    for message in messages:
+        if message["id"] == "200002" and ARGS_ERROR_RE.search(message["data"]):
+            return "Too many fields"
     for message in messages:
         if message["id"].startswith("92"):
             return "Protocol violation"
@@ -256,7 +269,10 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     audit_data = entry.get("audit_data", {}) or {}
     messages = parse_messages(audit_data.get("messages", []))
     action = audit_data.get("action", {}) or {}
-    intercepted = bool(action.get("intercepted"))
+    status = (entry.get("response") or {}).get("status")
+    # the engine's own 413 above its ceilings: no rule, no action - only its message and the status
+    native = status == 413 and any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages)
+    intercepted = bool(action.get("intercepted")) or native
     real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
     own_hit = any(m["id"].startswith("41") for m in real)
     rate_hit = any("openwaf/ratelimit" in m["tags"] for m in real)
@@ -299,7 +315,9 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         top = max(pool, key=rank) if pool else (messages[0] if messages else {"id": "", "msg": "", "tags": []})
     category = categorize([top]) if top.get("tags") else ""  # type: ignore[list-item]
     if not category or category == "Other":
-        category = categorize(pool or messages)
+        category = categorize(pool or messages, action.get("message") or "")
+    if category == "Other":  # the engine's own refusals: 200002 is a summary id (not in pool), a native 413 has none
+        category = categorize(messages, action.get("message") or "")
     if category == "Other" and RATE_REPEAT_RE.search(action.get("message") or ""):
         category = "Rate limit"
     ids: list[str] = []

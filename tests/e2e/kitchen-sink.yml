@@ -24,8 +24,18 @@ exclusions:
   - {rules: [tag:attack-xss], target: "REQUEST_COOKIES:pref"}
 custom_rules: |
   SecRule REQUEST_HEADERS:X-Custom "@streq block" "id:10001,phase:1,deny,status:403,log,msg:'custom rule'"
+limits: {body_bytes: 65536, args: 500}
 sites:
-  app.localhost: {mode: block, paranoia: 3, aliases: [www.app.localhost]}
+  app.localhost:
+    mode: block
+    paranoia: 3
+    aliases: [www.app.localhost]
+    limits:
+      args: 300
+      paths:
+        - {path: /upload/, body_bytes: 262144}
+        - {path: "^/api/v[0-9]+/bulk$", match: regex, args: 2000}
+        - {path: /search, match: exact, body_bytes: 4096}
   monitor.localhost: {mode: monitor}
   off.localhost: {mode: "off"}
   "*.wild.localhost": {inbound_threshold: 10}
