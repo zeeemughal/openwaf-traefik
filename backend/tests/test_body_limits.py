@@ -138,6 +138,18 @@ def test_site_and_path_rules_are_scoped_to_the_site():
 CUT = f"id:{ruleids.LIMIT_DEFAULTS},"
 
 
+@pytest.mark.parametrize(
+    "path,lowered",
+    [("/contact", True), ("/Contact", True), ("/contact/", True), ("/contact;x", True), ("/contact/;x", True),
+     ("/contacts", False), ("/contact/x", False), ("/x/contact", False)],
+)  # fmt: skip
+def test_an_exact_lowering_covers_slash_and_path_parameters(path, lowered):
+    var, op, transforms = generator.loose_path_cond(config.PathLimit(path="/Contact", match="exact", body_bytes=2048))
+    assert var == "REQUEST_FILENAME" and transforms.endswith("t:lowercase")
+    rx = op.split(" ", 1)[1].replace("\\\\", "\\")
+    assert bool(re.search(rx, path.lower())) is lowered
+
+
 def test_a_raise_matches_strictly_a_lowering_loosely():
     before = gen(TWO_SITES)["openwaf-before.conf"]
     up = rules(before, ruleids.BLOCKS["limit_paths"].id(1))

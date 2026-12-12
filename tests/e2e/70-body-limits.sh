@@ -159,6 +159,7 @@ for f in f41.txt f39.txt f15.txt; do to_engine "$D/$f"; done
 expect_status "40 fields pass (39 in the body + 1 in the query)" 200 gate $A "/f?m=f40" --data-binary @/tmp/f39.txt
 m="f41-$RANDOM"
 expect_rule "41 fields -> 400 (Too many fields)" 400 4109014 "$m" gate $A "/f?m=$m" --data-binary @/tmp/f41.txt
+F41=$m
 q=$(python3 -c 'print("&".join(f"q{i}=1" for i in range(30)))')
 m="fq-$RANDOM"
 expect_rule "30 query + 15 body fields -> 400 (both count)" 400 4109014 "$m" \
@@ -203,6 +204,11 @@ check "through Traefik: raised path /big, 210 KB -> 413 by 4109004 ($code)" \
 m="tr3-$RANDOM"
 code=$(http_code -H "Host: $A" "${J[@]}" --data-binary @"$D/j150k.json" "$U/BIG?m=$m")
 check "through Traefik: /BIG gets the site limit ($code)" test "$code" = 413 -a "$(blocked_by "$m")" = 4109004
+for p in /contact /Contact /contact/ '/contact;x' /contact/.; do
+  m="ct$RANDOM"
+  expect_rule "lowered exact path $p: 3000 bytes -> 413" 413 4109004 "$m" \
+    gate $A "$p?m=$m" "${J[@]}" --data-binary @/tmp/j3k.json
+done
 # an attack after 150 KB of padding on the raised path is still inspected (no partial inspection)
 python3 -c 'import sys; open(sys.argv[1],"w").write("{\"pad\":\"" + "x"*150000 + "\",\"q\":\"<script>alert(1)</script>\"}")' \
   "$D/pad.json"
@@ -326,9 +332,22 @@ logs=$(ow --json logs --site $A --action all --limit 200)
 check "logs: 'Body limit' with the size and the limit" \
   jq -e '[.[] | select(.category == "Body limit" and .rule_id == "4109004")] | length > 0' <<< "$logs"
 check "logs: 'Too many fields'" jq -e '[.[] | select(.category == "Too many fields")] | length > 0' <<< "$logs"
-detail=$(ow --json explain "$(jq -r '[.[] | select(.rule_id == "4109014")][0].unique_id' <<< "$logs")")
-check "explain: the field count and the limit" \
-  sh -c "jq -r '.messages[].data' <<< '$detail' | grep -Eq '^4[0-9] fields, limit 40$'"
+stored_uid() { # MARKER RULE - unique id of the stored event with MARKER in its URI answered by RULE; waits up to
+  # 20 s for the collector (collects on every try)
+  local _ uid
+  for _ in $(seq 1 20); do
+    ow collect >/dev/null
+    uid=$(ow --json logs --site $A --action all --limit 1000 |
+      jq -r --arg m "$1" --arg r "$2" '[.[] | select((.uri | contains($m)) and .rule_id == $r)][0].unique_id // empty')
+    [ -n "$uid" ] && { echo "$uid"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+uid=$(stored_uid "$F41" 4109014)
+data=$(ow --json explain "$uid" | jq -r '.messages[] | select(.id == "4109014") | .data')
+# 41 fields in the body + the query's m=
+check "explain: the field count and the limit ($data)" test "$data" = "42 fields, limit 40"
 mon=$(ow --json logs --site $MON --action all --limit 200)
 check "logs: monitor events are 'monitored', category Body limit" \
   jq -e '[.[] | select(.category == "Body limit" and .action == "monitored")] | length > 0' <<< "$mon"

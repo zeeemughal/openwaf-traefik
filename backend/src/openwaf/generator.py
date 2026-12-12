@@ -525,6 +525,16 @@ def strict_path_conds(rule: PathLimit) -> list[Condition]:
     ]
 
 
+def loose_path_cond(rule: PathLimit) -> Condition:
+    """A path that LOWERS a limit: every spelling - decoded, normalised, any case, like the deny rules. An exact path
+    also covers a trailing slash and `;` path parameters (`/contact/`, `/contact;x`: routed to /contact by many
+    frameworks); a prefix covers every path starting with it, a regex is searched anywhere."""
+    if rule.match == "exact":
+        rx = "^" + rx_escape(rule.path.lower()) + "/?(?:;.*)?$"
+        return ("REQUEST_FILENAME", "@rx " + esc(rx), PATH_T + ",t:lowercase")
+    return path_cond(rule.path, rule.match, fold_case=True)
+
+
 def limit_rules(build: _Build) -> list[str]:
     """Phase 1 and 2 rules of the request body limits (see the comment above). After the per-site / per-app settings
     (the monitor flag is final), before the scoped exclusions and custom rules."""
@@ -566,7 +576,7 @@ def limit_rules(build: _Build) -> list[str]:
                 if not value:
                     continue
                 raising = value > inherited
-                path_conds = strict_path_conds(rule) if raising else [path_cond(rule.path, rule.match, True)]
+                path_conds = strict_path_conds(rule) if raising else [loose_path_cond(rule)]
                 conds = _site_conds(build, name) + path_conds
                 rules = chain(base + offset, conds, "pass,nolog", f"setvar:{var}={value}")
                 (raises if raising else lowers).append((value, base + offset, rules))

@@ -68,8 +68,9 @@ apply to a host configured as a site of its own.
 - For a raised limit, `prefix` matches the path and everything below it at a segment boundary (`/api` matches `/api`
   and `/api/v1`, not `/apix`); `exact` only the path; `regex` is anchored at both ends.
 - **A lowered limit** applies to every spelling of the path (decoded, normalised, any case), and more broadly:
-  `prefix` to every path that starts with it (`/contact` also lowers `/contacts`), `regex` wherever it is found in
-  the path. Lowering too much is the safe side.
+  `prefix` to every path that starts with it (`/contact` also lowers `/contacts`), `exact` also with a trailing slash
+  or `;` parameters (`/contact/`, `/contact;x`), `regex` wherever it is found in the path. Lowering too much is the
+  safe side.
 - When several path limits match, a lowered one wins over a raised one.
 
 ## What you see when a request is refused
@@ -132,8 +133,9 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
 
 - The non-file size of a multipart body is `Content-Length` minus the file parts, so it includes the multipart
   framing (about 150 bytes per part).
-- Data sent as a file part (with a `filename`) counts as a file: it is not limited by `body_bytes` and the engine
-  does not inspect it as a field - the same as before.
+- Data sent as a file part (with a `filename`, also an empty one: `filename=""`) counts as a file: it is not limited
+  by `body_bytes` and the engine does not inspect it as a field - the same as before. Some app frameworks read a
+  part with an empty filename as an ordinary field.
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
   rule (200002) before the size check.
 - The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart

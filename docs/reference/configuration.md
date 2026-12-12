@@ -213,7 +213,8 @@ A path limit **above** the site's applies only when the request's raw path is ex
 encoded characters (`%`), backslashes, `;` path parameters, empty segments (`//`) or dot segments (`/./`, `/../`),
 case-sensitive. `/UPLOAD`, `/%75pload`, `//upload` or `/x/../upload` get the site's limit. A path limit **below** the
 site's applies to every spelling of the path (decoded, normalised, case-insensitive) and matches more broadly:
-`prefix` = every path starting with it (`/tiny` also lowers `/tinything`), `regex` = found anywhere in the path. When
+`prefix` = every path starting with it (`/tiny` also lowers `/tinything`), `exact` = also with a trailing slash or
+`;` parameters, `regex` = found anywhere in the path. When
 several path limits
 match, a lower one wins over a raised one, the smallest lower one over the others, the largest raised one over
 smaller ones. Path limits never apply to another site (a wildcard site's never to an exact host configured on its
