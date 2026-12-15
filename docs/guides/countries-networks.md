@@ -73,6 +73,9 @@ network_exempt_paths: [/.well-known/]   # the default; [] = no exemption
   request.
 - The path must be plain: a request whose path has `%`-encoding, `;`, a backslash, `//` or dot segments is never
   exempt (validators send plain paths). Matching is case-sensitive.
+- `/.well-known/` (the default) covers every plain `GET` below it for clients from blocked networks or countries -
+  including WebSocket upgrades to such a path. List narrower paths (e.g. `/.well-known/acme-challenge/`) if you
+  serve anything else there.
 - Only those three rule groups are skipped: the IP block list, access rules, URL allowlist, rate limits and the OWASP
   rules still apply.
 - `openwaf status` (and the UI overview) warns when a blocking country, network or direct-IP rule is on and no entry

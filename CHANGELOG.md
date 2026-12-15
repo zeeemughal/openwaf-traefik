@@ -8,8 +8,9 @@ All notable changes to this project are documented here. The format is based on
 ### Changed (events)
 - **The attack is an event's category; network, country and list rules are tags.** A datacenter client asking for
   `/backup.sql.gz` (930130) was listed as "Datacenter / 4107053" and the attack was only visible in Explain. When a
-  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, the category and rule
-  are now the attack's; the others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
+  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, and its anomaly score
+  reaches the inbound threshold (or the OWASP rules blocked it), the category and rule are now the attack's (below
+  the threshold the network rule stays the category; the OWASP rule ids stay in the event's details); the others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
   `ip-block`, `direct-ip`) - shown as tags in the UI and CLI. A request a network rule alone blocked keeps that
   category. Events stored by older versions are re-derived on the first collector runs after the upgrade
   (category, rule, network, tags; the action and score are kept).

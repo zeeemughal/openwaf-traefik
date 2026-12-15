@@ -261,3 +261,21 @@ def test_targets_are_the_variables_the_engine_names():
     plain = SQLI.replace('[data ""]', '[data "Matched Data: union found within ARGS:q: 1 union select"]')
     stored = {"audit_data": {"messages": [INJECTED, forged, plain]}}
     assert collector.suggest_targets(stored) == ["ARGS:q"]  # nothing from the forged names
+
+
+def test_a_network_event_with_crs_noise_below_the_threshold_stays_the_network_event():
+    """Review of #44, L1 (as in OpenWAF for aaPanel): a monitored datacenter request with one WARNING (score 3, under
+    the threshold 5) is not an attack - the event stays Datacenter; the CRS rule is kept in rule_ids."""
+    warning = msg("920350", "Host header is a numeric IP address", ["attack-protocol"], severity="WARNING")
+    label, category, rule_id, _msg, rule_ids, score, network, tags = collector.classify(
+        entry([ANON["datacenter"], warning], intercepted=False), MODES
+    )
+    assert (label, category, rule_id, score, network, tags) == (
+        "monitored", "Datacenter", "4107053", 3, "datacenter", "datacenter")  # fmt: skip
+    assert rule_ids == "4107053,920350"
+    # at the threshold it is the attack
+    two = [warning, msg("920280", "Request Missing a Host Header", ["attack-protocol"], severity="WARNING")]
+    assert collector.classify(entry([ANON["datacenter"], *two], intercepted=False), MODES)[1] == "Protocol attack"
+    # a site with a higher threshold: not yet
+    high = {**MODES, "thresholds": {"a.example.com": 10}}
+    assert collector.classify(entry([ANON["datacenter"], SQLI], intercepted=False), high)[1] == "Datacenter"

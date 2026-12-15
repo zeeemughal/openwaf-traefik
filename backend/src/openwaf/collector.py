@@ -244,7 +244,11 @@ def parse_messages(messages: Any) -> list[Message]:
         tags = []
         # ModSecurity writes the matched argument NAME into the text before the metadata unescaped, so a client can
         # put `[id "..."] [tag "..."]` there: the metadata is read only from the rule's own section, which starts at
-        # the last ` [file "` (inside it every value has its quotes escaped, so no client text can start another)
+        # the last ` [file "`. That section also carries client text after the rule's fields - [data "..."],
+        # [hostname "..."], [uri "..."] - and taking the LAST ` [file "` is safe only because ModSecurity escapes the
+        # quotes in those values (`\"`), so no client text there can contain ` [file "` itself (verified on the
+        # engine: tests/test_collector.py, test_client_text_after_the_metadata; Apache / Traefik also refuse a raw
+        # quote in the path or Host with 400)
         start = message.rfind(METADATA_START)
         metadata = message[start:] if start >= 0 else ""
         for key, value in MSG_FIELD_RE.findall(metadata):
@@ -329,8 +333,9 @@ def _context_rule(message: Message | dict[str, Any]) -> bool:
 
 def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:
     """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score, network, tags). When the request
-    hit attack rules as well as context rules (network, country, IP list: CONTEXT_TAGS), the attack is the category
-    and the rule - unless a context rule alone decided (a phase-1 block, no attack rule ran)."""
+    hit attack rules as well as context rules (network, country, IP list: CONTEXT_TAGS) and its anomaly score reaches
+    the inbound threshold (or the CRS blocked it), the attack is the category and the rule - unless a context rule
+    alone decided (a phase-1 block, no attack rule ran). Below the threshold the context rule stays the category."""
     audit_data = entry.get("audit_data", {}) or {}
     messages = parse_messages(audit_data.get("messages", []))
     action = audit_data.get("action", {}) or {}
@@ -374,9 +379,15 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         elif intercepted and blocker in ("949110", "959100"):
             pool = [m for m in real if not m["id"].startswith("41")] or real
 
-        # an attack seen together with a network / country / list rule: the attack describes the event
+        # an attack seen together with a network / country / list rule describes the event - when it is one: its
+        # anomaly score reaches the site's inbound threshold (as in OpenWAF for aaPanel). Below it, the CRS matches
+        # are noise the network rule happened to let through: the event stays the network rule's (the CRS rule ids
+        # remain in rule_ids / Explain)
         attacks = [m for m in pool if not _context_rule(m)]
-        if attacks and len(attacks) < len(pool):
+        attack_level = score >= sites.host_threshold(modes, host) or (
+            intercepted and blocker in ("949110", "959100")
+        )
+        if attacks and len(attacks) < len(pool) and attack_level:
             pool = attacks
 
         def rank(message: Message) -> tuple[int, int]:
