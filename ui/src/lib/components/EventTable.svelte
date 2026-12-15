@@ -84,13 +84,13 @@
   }
 
   .request {
-    min-width: 200px;
+    min-width: 180px;
     max-width: 480px;
     overflow-wrap: anywhere; /* a path or query string: any character */
   }
 
   .rule {
-    min-width: 180px;
+    min-width: 160px;
   }
 
   .ua {
