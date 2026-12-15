@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-16
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.3` and `ghcr.io/zeeemughal/openwaf-ui:0.1.3`
+  (`deploy/docker-compose.yml`); the engine image and `engine/waf-vhosts.conf` are unchanged.
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.** `plugin/` has not
+  changed since 0.1.1.
+- Release asset `openwaf-traefik-0.1.3.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.3`
+  for the released images (`deploy/`, `engine/`, `plugin/`, README, changelog, licence), in a folder
+  `openwaf-traefik-0.1.3/`. Building the images from source (`docker-compose.build.yml`) needs the clone: `backend/`
+  and `ui/` are not in it. Built by `tools/release-bundle.sh` from the tag with git's own gzip: the same bytes on
+  macOS and Linux, so anyone can rebuild it and compare the SHA-256.
+- Upgrade: `git checkout v0.1.3`, pull the images, `docker compose up -d` (re-creates the backend and the UI),
+  `openwaf apply` - see the upgrade guide, which lists what to check:
+  - the REST API and MCP over HTTP listen on **Unix sockets** shared with the UI container: remove
+    `OPENWAF_LISTEN_HOST=openwaf-api` / `OPENWAF_MCP_HOST=openwaf-api` from `deploy/.env`;
+  - `countries.exempt_paths` moves to **`network_exempt_paths`** by itself (also used by the network and direct-IP
+    rules now);
+  - **stored log events are re-derived** on the first collector runs (category, rule, network, tags - with the
+    configured thresholds; action and score stay);
+  - **API shape changes:** `GET /api/sites` (one entry per host with `routers[]`), and the `DELETE` routes for IPs and
+    rate limits take the value in the query string;
+  - optional: **the dashboard on a domain** (`OPENWAF_UI_DOMAIN` + `docker-compose.ui-public.yml`, a 32+ character
+    API token).
+- **Rolling back to 0.1.2:** rename `network_exempt_paths` back to `countries.exempt_paths` in `openwaf.yml` first
+  (0.1.2 refuses the new key; check the file with the released 0.1.2 image's `openwaf validate`, see the upgrade
+  guide); set `OPENWAF_LISTEN_HOST=openwaf-api` again if you use the web UI. The events database keeps working.
+
 ### Changed (UI)
 - **Refresh shows what it does.** On Overview, Logs, Sites and the audit log the Refresh button reloads every part
   of the page, says "Refreshing…" (disabled) while it loads, and shows the time of the last update
@@ -27,7 +55,8 @@ All notable changes to this project are documented here. The format is based on
   reaches the inbound threshold (or the OWASP rules blocked it), the category and rule are now the attack's (below
   the threshold the network rule stays the category; the OWASP rule ids stay in the event's details). OpenWAF's own
   rules (rate limit, body limit, ...), "not fully inspected" (200005) and custom rules seen with a network rule
-  describe the event at any score. The others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
+  describe the event at any score, and so do the CRS response rules (95xxxx, e.g. "Data leakage": they do not count
+  towards the inbound score). The others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
   `ip-block`, `direct-ip`) - shown as tags in the UI and CLI. A request a network rule alone blocked keeps that
   category. Events stored by older versions are re-derived on the first collector runs after the upgrade
   (category, rule, network, tags, with the current global and per-site inbound thresholds; the action and score are

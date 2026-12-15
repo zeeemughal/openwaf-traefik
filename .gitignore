@@ -12,3 +12,6 @@ deploy/data/
 # documentation build (mkdocs build)
 /site/
 /.venv-docs/
+
+# release bundle (tools/release-bundle.sh)
+/dist/
