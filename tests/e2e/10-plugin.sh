@@ -15,6 +15,8 @@ expect "XSS in POST JSON body"       403 $H -X POST -H 'Content-Type: applicatio
 expect "normal POST form"            200 $H -X POST --data "name=John&city=Lahore" "$U/contact"
 expect "normal POST JSON"            200 $H -X POST -H 'Content-Type: application/json' --data '{"name":"John","items":[1,2,3]}' "$U/api/order"
 expect "scanner User-Agent"          403 $H -A "Nikto/2.5.0" "$U/"
+expect "encoded slash in the path (%2F) passed on"   200 $H "$U/files/a%2Fb"
+expect "traversal through encoded slashes: blocked"  403 $H "$U/a%2F..%2F..%2F..%2Fetc%2Fpasswd"
 # deterministic, harmless payloads (random bytes occasionally matched a CRS rule -> flaky 403)
 yes 'openwaf e2e upload payload 0123456789' | head -c 5000000 > run/5mb.bin
 yes 'openwaf e2e upload payload 0123456789' | head -c 12000000 > run/12mb.bin

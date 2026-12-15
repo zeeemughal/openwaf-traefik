@@ -102,6 +102,7 @@ class Context:
     engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = no key: the engine refuses every request
     engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
     ui_domain: str = ""  # the web UI's public domain (OPENWAF_UI_DOMAIN): its signed-in API requests (ui_api_rule)
+    ui_token_sha1: str = ""  # SHA-1 (hex) of "Bearer <API token>": only requests with the real token (ui_api_rule)
 
 
 @dataclass
@@ -542,19 +543,20 @@ UI_API_METHODS = "|PUT| |DELETE|"  # added to the CRS's allowed methods (its plu
 
 def ui_api_rule(build: _Build) -> list[str]:
     """The web UI on a public domain (OPENWAF_UI_DOMAIN, deploy/docker-compose.ui-public.yml) sits behind the WAF.
-    Its own signed-in API requests - `Authorization: Bearer ...` to /api/ on that host - carry ModSecurity rules,
-    exclusions, IP lists and YAML in their JSON bodies and use PUT / DELETE: the body is not inspected (only the
-    backend reads it, after checking the token: a request with a wrong token gets 401 before anything is done),
-    PUT and DELETE are allowed, the body limit is the UI's own (1 MiB). Everything else on that host - the request
-    line, the query string, the headers, the static app, requests without a bearer token - is inspected as on any
-    site."""
-    domain = build.ctx.ui_domain
-    if not domain:
+    Its own signed-in API requests - to /api/ on that host with `Authorization: Bearer <the API token>` - carry
+    ModSecurity rules, exclusions, IP lists and YAML in their JSON bodies and use PUT / DELETE: the body is not
+    inspected, PUT and DELETE are allowed, the body limit is the UI's own (1 MiB). Only with the real token (its
+    SHA-1 digest is compared, the token is never in a rule file): a made-up token, or a request another router on
+    that host would take (a catch-all with a higher priority), gets no exemption. Everything else on that host - the
+    request line, the query string, the headers, the static app, every request without the token - is inspected as
+    on any site. A rotated token needs `openwaf apply` (until then the UI's writes are inspected like any request)."""
+    domain, token = build.ctx.ui_domain, build.ctx.ui_token_sha1
+    if not domain or not re.fullmatch(r"[0-9a-f]{40}", token):
         return []
     conds: list[Condition] = [
         (HOST_VAR, "@streq " + esc(domain), "t:none"),
         ("REQUEST_FILENAME", "@beginsWith /api/", PATH_T),
-        ("REQUEST_HEADERS:Authorization", "@rx ^Bearer [!-~]{16,}$", "t:none"),
+        ("REQUEST_HEADERS:Authorization", "@streq " + token, "t:none,t:sha1,t:hexEncode"),
     ]
     return chain(
         ruleids.UI_API,

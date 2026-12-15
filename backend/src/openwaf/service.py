@@ -64,7 +64,7 @@ from .choices import (
 )
 from .config import Config, ConfigError
 from .lint import lint
-from .settings import Settings
+from .settings import MIN_TOKEN_LENGTH, Settings
 from .sites import SiteModes
 from .util import norm_host, norm_ip
 
@@ -270,7 +270,23 @@ class Service:
             engine_key_sha1=self.engine_key_sha1(),
             engine_key_previous_sha1=self.engine_key_previous_sha1(),
             ui_domain=self.settings.ui_domain if config.HOST_RE.match(self.settings.ui_domain) else "",
+            ui_token_sha1=self._ui_token_sha1(),
         )
+
+    def _ui_token_sha1(self) -> str:
+        """SHA-1 of "Bearer <API token>" for the web UI's exemption (generator.ui_api_rule); "" without a UI domain
+        or a token of at least MIN_TOKEN_LENGTH characters."""
+        if not self.settings.ui_domain:
+            return ""
+        try:
+            token = self.settings.api_token()
+        except OSError as error:
+            log.warning("OPENWAF_UI_DOMAIN: the API token is not readable (%s) - the dashboard's API requests are "
+                        "inspected like any request", error)  # fmt: skip
+            return ""
+        if len(token) < MIN_TOKEN_LENGTH:
+            return ""
+        return hashlib.sha1(f"Bearer {token}".encode(), usedforsecurity=False).hexdigest()
 
     def generate(self, cfg: Config) -> dict[str, str]:
         """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError."""

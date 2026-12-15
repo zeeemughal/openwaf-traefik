@@ -13,9 +13,10 @@ All notable changes to this project are documented here. The format is based on
   `OPENWAF_UI_DOMAIN` / no override file = the SSH-tunnel setup as before. Guide: Web UI, "Publish the dashboard on a
   domain" (with what it gives up: on the Traefik network the API token is the only gate in front of the UI's API).
 - With `OPENWAF_UI_DOMAIN`, the generated rules let the dashboard's own signed-in API requests through the WAF: on
-  that host, `/api/...` with `Authorization: Bearer ...` - request body not inspected (only the backend reads it,
-  after the token), `PUT` / `DELETE` allowed (the CRS's plugin method list), 1 MiB body limit. Everything else on
-  that host is inspected as usual. Tested with the UI's browser suite through Traefik in block mode.
+  that host, `/api/...` with the real API token (its SHA-1 digest is compared; a made-up token gets no exemption) -
+  request body not inspected (only the backend reads it), `PUT` / `DELETE` allowed (the CRS's plugin method list),
+  1 MiB body limit. Everything else on that host is inspected as usual. Tested with the UI's browser suite through
+  Traefik in block mode. After rotating the token, run `openwaf apply`.
 
 ### Fixed
 - **The web UI could hand the API token to another container.** nginx in the UI proxied to the backend by container

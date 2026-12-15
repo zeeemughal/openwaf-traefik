@@ -3,13 +3,16 @@
 dashboard's own signed-in API requests through, narrowly; credentials never reach the logs."""
 
 import dataclasses
+import hashlib
 import os
 
 from openwaf import collector, config, generator, ruleids, sites
 from openwaf.lint import lint
 from openwaf.settings import Settings
 
-CTX = generator.Context(ui_domain="waf.example.com")
+TOKEN = "ui-token-0123456789abcdef"
+SHA1 = hashlib.sha1(f"Bearer {TOKEN}".encode()).hexdigest()
+CTX = generator.Context(ui_domain="waf.example.com", ui_token_sha1=SHA1)
 
 
 def before(text="", ctx=CTX):
@@ -22,8 +25,10 @@ def ui_rule(text: str) -> list[str]:
     return lines[start : start + 3]
 
 
-def test_no_domain_no_rule():
+def test_no_domain_or_no_token_no_rule():
     assert f"id:{ruleids.UI_API}," not in before(ctx=generator.Context())
+    assert f"id:{ruleids.UI_API}," not in before(ctx=generator.Context(ui_domain="waf.example.com"))
+    assert f"id:{ruleids.UI_API}," not in before(ctx=generator.Context(ui_domain="waf.example.com", ui_token_sha1="x"))
 
 
 def test_signed_in_api_requests_of_the_ui_domain_only():
@@ -32,7 +37,9 @@ def test_signed_in_api_requests_of_the_ui_domain_only():
     rule = ui_rule(files[generator.BEFORE])
     assert rule[0].startswith('SecRule TX:openwaf_host "@streq waf.example.com" ')  # the normalised Host (no port)
     assert rule[1].strip().startswith('SecRule REQUEST_FILENAME "@beginsWith /api/" "t:none,t:urlDecodeUni')
-    assert 'SecRule REQUEST_HEADERS:Authorization "@rx ^Bearer [!-~]{16,}$"' in rule[2]
+    # only the real token: its SHA-1 (never the token itself) - a made-up bearer gets no exemption
+    assert f'SecRule REQUEST_HEADERS:Authorization "@streq {SHA1}" "t:none,t:sha1,t:hexEncode,' in rule[2]
+    assert TOKEN not in files[generator.BEFORE]
     # the body is not inspected (only the backend reads it, after the token), PUT / DELETE, the UI's body limit
     assert "ctl:requestBodyAccess=Off" in rule[2]
     assert f"setvar:'tx.plugin_allowed_methods_{ruleids.UI_API}=|PUT| |DELETE|'" in rule[2]
@@ -52,10 +59,19 @@ def test_settings_and_service_context(basic_config, monkeypatch):
 
     monkeypatch.setenv("OPENWAF_UI_DOMAIN", "WAF.Example.com.")
     assert Settings.from_env().ui_domain == "waf.example.com"
+    monkeypatch.setenv("OPENWAF_API_TOKEN", TOKEN)
     basic_config = dataclasses.replace(basic_config, ui_domain="waf.example.com")
-    assert Service(basic_config).context().ui_domain == "waf.example.com"
+    ctx = Service(basic_config).context()
+    assert ctx.ui_domain == "waf.example.com" and ctx.ui_token_sha1 == SHA1
     bad = dataclasses.replace(basic_config, ui_domain='bad domain"')
     assert Service(bad).context().ui_domain == ""  # never into a rule
+    monkeypatch.setenv("OPENWAF_API_TOKEN", "short")
+    assert Service(basic_config).context().ui_token_sha1 == ""
+    monkeypatch.delenv("OPENWAF_API_TOKEN")
+    monkeypatch.setenv("OPENWAF_API_TOKEN_FILE", "/nonexistent/api-token")
+    assert Service(basic_config).context().ui_token_sha1 == ""  # unreadable: no exemption, no crash
+    no_domain = dataclasses.replace(basic_config, ui_domain="")
+    assert Service(no_domain).context().ui_token_sha1 == ""
 
 
 def test_credentials_are_masked_by_the_engine_and_never_stored(settings):

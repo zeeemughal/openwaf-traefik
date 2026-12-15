@@ -49,7 +49,8 @@ Sign in with the token (`sudo cat data/backend/api-token`). `OPENWAF_UI_PORT` in
 expected.
 
 **Rotate the token:** write a new one to `data/backend/api-token` and run `docker compose restart openwaf-backend`.
-Open sessions get a 401 and return to the sign-in form.
+Open sessions get a 401 and return to the sign-in form. With the dashboard on a domain, also run
+`docker exec openwaf-backend openwaf apply` (the WAF recognises the dashboard's requests by the token).
 
 ## Pages
 
@@ -161,11 +162,12 @@ to start; without the file nothing changes for the tunnel setup.
   records the user.
 - **The dashboard sits behind OpenWAF.** Its requests carry ModSecurity rules, exclusions and attack-looking samples,
   and use `PUT` / `DELETE`. With `OPENWAF_UI_DOMAIN` set, the generated rules (`openwaf apply`) let exactly the
-  dashboard's signed-in API requests through: on that host, for `/api/...` with an `Authorization: Bearer` header,
-  the request body is not inspected (only the backend reads it - after checking the token), `PUT` / `DELETE` are
-  allowed and the body limit is the UI's own 1 MiB. The request line, query string and headers of those requests,
-  the static app, and every request without a bearer token are inspected like any site's - in block mode too.
-  `openwaf status` shows "rules NOT in sync" until you apply after changing the domain.
+  dashboard's signed-in API requests through: on that host, for `/api/...` with `Authorization: Bearer <the API
+  token>` - the real token, compared by its SHA-1 digest (the token itself is never written into a rule) - the
+  request body is not inspected (only the backend reads it), `PUT` / `DELETE` are allowed and the body limit is the
+  UI's own 1 MiB. The request line, query string and headers of those requests, the static app, and every request
+  without the real token are inspected like any site's - in block mode too. `openwaf status` shows "rules NOT in
+  sync" until you apply after changing the domain **or rotating the token**.
 - **MCP stays on the SSH tunnel.** `/mcp` through the domain answers `421` (the MCP Host check accepts only the
   tunnel's `127.0.0.1:8090`).
 - **Credentials stay out of the logs.** The engine masks `Authorization` (and `Proxy-Authorization`) in its audit log

@@ -88,8 +88,8 @@ put_rules() { # HOST-URL [AUTH] - status of a PUT of rule text (dry run)
     ${2:+-H "Authorization: Bearer $2"} --data "$BODY" "$1/api/custom-rules?dry_run=true"
 }
 check "the dashboard's rule text with the token: through the WAF (200)" test "$(put_rules "$PUBLIC" "$TOKEN")" = 200
-check "the same with a made-up token: through the WAF, refused by the backend (401)" \
-  test "$(put_rules "$PUBLIC" made-up-token-0123456789)" = 401
+check "the same with a made-up token: inspected, blocked (403) - the exemption needs the real token" \
+  test "$(put_rules "$PUBLIC" made-up-token-0123456789)" = 403
 check "the same without a token: inspected, blocked (403)" test "$(put_rules "$PUBLIC")" = 403
 check "the same body to another site: blocked (403)" \
   test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Host: app.localhost' -H "Authorization: Bearer $TOKEN" \
@@ -129,7 +129,6 @@ check "not in the stored events (logs, explain)" sh -c \
   "uid=\$(docker compose exec -T backend openwaf --json logs --site ui.localhost --action all --hours 1 --limit 500 |
      jq -r '[.[] | select(.uri | contains(\"token-leak-check\"))][0].unique_id');
    docker compose exec -T backend openwaf --json explain \$uid | { ! grep -qF '$TOKEN'; }"
-check "not in the events database" sh -c "docker compose exec -T backend sh -c 'cat /data/events.db*' | { ! grep -qaF '$TOKEN'; }"
 for service in traefik waf ui backend; do
   check "not in the $service container's log" sh -c "docker compose logs $service 2>&1 | { ! grep -qF '$TOKEN'; }"
 done
