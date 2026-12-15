@@ -58,11 +58,17 @@ jobs:
           persist-credentials: false
       - name: shellcheck
         run: shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh tools/*.sh tools/*/*.sh
-      - name: release bundle (versions agree, the archive builds and lists the install files)
+      - name: release bundle (versions agree, the archive builds and holds the install files)
         run: |
-          tools/release-bundle.sh HEAD dist
-          tar -tzf dist/openwaf-traefik-*.tar.gz | grep -E '/deploy/docker-compose\.yml$|/engine/waf-vhosts\.conf$|/plugin/\.traefik\.yml$'
-          (cd dist && sha256sum -c openwaf-traefik-*.tar.gz.sha256)
+          if tools/release-bundle.sh HEAD refused; then echo "built an untagged commit as a release asset"; exit 1; fi
+          tools/release-bundle.sh --untagged HEAD dist
+          name=$(cd dist && ls openwaf-traefik-*.tar.gz)
+          case $name in *-$(git rev-parse --short=12 HEAD).tar.gz) ;; *) echo "untagged build named $name"; exit 1;; esac
+          files=$(tar -tzf "dist/$name")
+          for f in deploy/docker-compose.yml engine/waf-vhosts.conf plugin/.traefik.yml LICENSE; do
+            grep -qx "${name%.tar.gz}/$f" <<<"$files" || { echo "missing in the bundle: $f"; exit 1; }
+          done
+          (cd dist && sha256sum -c "$name.sha256")
   plugin-catalog:
     # The plugin catalog repo (github.com/zeeemughal/traefik-openwaf) is built from plugin/ by
     # tools/sync-plugin-repo.sh. Fails when the generated tree is broken; differences to the published repo are a

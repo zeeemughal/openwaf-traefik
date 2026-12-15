@@ -12,9 +12,11 @@ All notable changes to this project are documented here. The format is based on
   (`deploy/docker-compose.yml`); the engine image and `engine/waf-vhosts.conf` are unchanged.
 - **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.** `plugin/` has not
   changed since 0.1.1.
-- Release asset `openwaf-traefik-0.1.3.tar.gz` (+ `.sha256`): the repository files an install needs (`deploy/`,
-  `engine/`, `plugin/`, README, changelog, licence), built by `tools/release-bundle.sh` from the tag. `git clone
-  --branch v0.1.3` gives the same files.
+- Release asset `openwaf-traefik-0.1.3.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.3`
+  for the released images (`deploy/`, `engine/`, `plugin/`, README, changelog, licence), in a folder
+  `openwaf-traefik-0.1.3/`. Building the images from source (`docker-compose.build.yml`) needs the clone: `backend/`
+  and `ui/` are not in it. Built by `tools/release-bundle.sh` from the tag with git's own gzip: the same bytes on
+  macOS and Linux, so anyone can rebuild it and compare the SHA-256.
 - Upgrade: `git checkout v0.1.3`, pull the images, `docker compose up -d` (re-creates the backend and the UI),
   `openwaf apply` - see the upgrade guide, which lists what to check:
   - the REST API and MCP over HTTP listen on **Unix sockets** shared with the UI container: remove
@@ -28,8 +30,8 @@ All notable changes to this project are documented here. The format is based on
   - optional: **the dashboard on a domain** (`OPENWAF_UI_DOMAIN` + `docker-compose.ui-public.yml`, a 32+ character
     API token).
 - **Rolling back to 0.1.2:** rename `network_exempt_paths` back to `countries.exempt_paths` in `openwaf.yml` first
-  (0.1.2 refuses the new key); set `OPENWAF_LISTEN_HOST=openwaf-api` again if you use the web UI. The events database
-  keeps working.
+  (0.1.2 refuses the new key; check the file with the released 0.1.2 image's `openwaf validate`, see the upgrade
+  guide); set `OPENWAF_LISTEN_HOST=openwaf-api` again if you use the web UI. The events database keeps working.
 
 ### Changed (UI)
 - **Refresh shows what it does.** On Overview, Logs, Sites and the audit log the Refresh button reloads every part

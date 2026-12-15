@@ -142,9 +142,17 @@ restart is needed (skip the `--force-recreate` line, unless your engine was not 
   by default: a million events take about 10 minutes; the action and score stay). The Logs page and `openwaf logs`
   work meanwhile; older events show their old category until they are converted.
 - **Rolling back to 0.1.2:** rename `network_exempt_paths` back to `countries.exempt_paths` in `openwaf.yml` first
-  (0.1.2 refuses the new key). With the web UI, set `OPENWAF_LISTEN_HOST=openwaf-api` (and `OPENWAF_MCP_HOST` if you
-  used it) in `deploy/.env` again, and stop using `docker-compose.ui-public.yml`. The events database keeps working
-  (0.1.2 ignores the new columns).
+  (0.1.2 refuses the new key), then check the file with the **released** 0.1.2 image (pull it first: a local build
+  tagged `:0.1.2` may be newer and accept the key):
+
+    ```sh
+    docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.2
+    docker run --rm -i --entrypoint openwaf ghcr.io/zeeemughal/openwaf-backend:0.1.2 validate - < data/backend/openwaf.yml
+    ```
+
+    With the web UI, set `OPENWAF_LISTEN_HOST=openwaf-api` (and `OPENWAF_MCP_HOST` if you used it) in `deploy/.env`
+    again, and stop using `docker-compose.ui-public.yml`. The events database keeps working (0.1.2 ignores the new
+    columns).
 
 ## Upgrading from 0.1.1 to 0.1.2
 

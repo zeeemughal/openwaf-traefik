@@ -395,3 +395,18 @@ def test_backfill_gives_data_leakage_too(settings):
     conn.close()
     (event,) = collector.query(settings.db_file, action="all")
     assert (event["category"], event["rule_id"], event["network"]) == ("Data leakage", "951220", "datacenter")
+
+
+def test_odd_rule_ids_are_not_crs_rules_and_never_raise():
+    """Review of #46, I-2: "²".isdigit() is True but int("²") raises; "٣" (Arabic-Indic 3) is a digit int() accepts."""
+    for odd in ("²", "٣٤٢١٠٠", "942100 ", "-942100", ""):
+        m = {"id": odd, "severity": "CRITICAL"}
+        assert not collector._inbound_crs_rule(m), odd
+    forged = msg("²", "odd", ["attack-sqli"])
+    _label, category, *_rest, score, _network, _tags = collector.classify(
+        entry([ANON["datacenter"], forged], intercepted=False), MODES
+    )
+    # does not raise; not a CRS request rule: adds no score and is not gated (like any other non-CRS rule)
+    assert (category, score) == ("SQL injection", 0)
+    assert collector._inbound_crs_rule({"id": "942100"}) and collector._inbound_crs_rule({"id": "949999"})
+    assert not collector._inbound_crs_rule({"id": "951220"}) and not collector._inbound_crs_rule({"id": "910000"})

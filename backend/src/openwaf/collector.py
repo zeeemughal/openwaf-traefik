@@ -331,10 +331,21 @@ def _context_rule(message: Message | dict[str, Any]) -> bool:
     return any(t in CONTEXT_TAGS for t in message.get("tags") or [])
 
 
-def _inbound_crs_rule(message: Message | dict[str, Any]) -> bool:
-    """A CRS request rule (911000-949999): the ones the inbound anomaly score adds up (`score` in classify)."""
+# The CRS request rules (REQUEST-911 ... REQUEST-949): the inbound anomaly score adds up their severities, and only
+# they are gated by the inbound threshold. 949xxx are the score evaluation: 949110 / 949111 are summary ids (never in
+# `real`), the others nolog - so the range can end at 950000 for both uses.
+INBOUND_CRS_IDS = range(911000, 950000)
+
+
+def _rule_number(message: Message | dict[str, Any]) -> int | None:
+    """The rule id as a number; None for no id or anything but ASCII digits (int() also takes "٣", "²" raises)."""
     rule_id = str(message.get("id") or "")
-    return rule_id.isdigit() and 911000 <= int(rule_id) < 950000
+    return int(rule_id) if rule_id.isascii() and rule_id.isdigit() else None
+
+
+def _inbound_crs_rule(message: Message | dict[str, Any]) -> bool:
+    """A CRS request rule: the ones the inbound anomaly score adds up (`score` in classify)."""
+    return _rule_number(message) in INBOUND_CRS_IDS
 
 
 def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:
@@ -354,11 +365,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     rate_hit = any("openwaf/ratelimit" in m["tags"] for m in real)
     score = 0
     for message in real:
-        try:
-            rule_id = int(message["id"])
-        except ValueError:
-            continue
-        if 911000 <= rule_id < 949000:
+        if _inbound_crs_rule(message):
             score += SEVERITY_POINTS.get(message["severity"].upper(), 0)
     host = norm_host(header((entry.get("request") or {}).get("headers"), "host"))
     if intercepted:

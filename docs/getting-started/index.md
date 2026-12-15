@@ -17,6 +17,13 @@ This takes about 10 minutes. At the end, every site behind your Traefik is check
   `sudo`.
 - About 150 MB of free memory (the engine uses ~65 MB, ~120 MB with large country lists).
 
+The guides use `git clone --branch v0.1.3` (folder `openwaf-traefik/`; later upgrades are a `git checkout`). Without
+`git`, download `openwaf-traefik-0.1.3.tar.gz` and its `.sha256` from the
+[GitHub release](https://github.com/zeeemughal/openwaf-traefik/releases), check it with
+`sha256sum -c openwaf-traefik-0.1.3.tar.gz.sha256`, and unpack it: the same install files in a folder
+`openwaf-traefik-0.1.3/` (rename it, or use that name in the commands). It is for the released images only - building
+them from source needs the clone.
+
 ## Pick your setup
 
 | You use... | Follow |

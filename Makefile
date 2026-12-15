@@ -18,7 +18,8 @@ help:
 	@echo "make e2e-ui  - the web UI in a real browser (Playwright, chromium) against the e2e stack + UI container"
 	@echo "make screenshots - docs/img/ui/*.png from the UI with a mocked API (made-up data)"
 	@echo "make lock    - regenerate backend/requirements*.lock (hashed)"
-	@echo "make bundle  - release asset dist/openwaf-traefik-<version>.tar.gz + .sha256 (REF=v0.1.3; default HEAD)"
+	@echo "make bundle REF=v0.1.3 - release asset dist/openwaf-traefik-<version>.tar.gz + .sha256 from the tag"
+	@echo "             (UNTAGGED=1: any REF, the name gets the commit - never a release asset)"
 	@echo "make all     - lint + test + e2e"
 
 setup:
@@ -80,4 +81,5 @@ clean:
 		$(UI)/node_modules $(UI)/dist $(UI)/test-results $(UI)/playwright-report
 
 bundle:
-	tools/release-bundle.sh $(or $(REF),HEAD) dist
+	@test -n '$(REF)' || { echo "make bundle REF=v<version> (the release tag; UNTAGGED=1 REF=HEAD for a test build)"; exit 1; }
+	tools/release-bundle.sh $(if $(UNTAGGED),--untagged) '$(REF)' dist
