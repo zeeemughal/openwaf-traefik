@@ -331,6 +331,11 @@ def _context_rule(message: Message | dict[str, Any]) -> bool:
     return any(t in CONTEXT_TAGS for t in message.get("tags") or [])
 
 
+def _crs_rule(message: Message | dict[str, Any]) -> bool:
+    rule_id = str(message.get("id") or "")
+    return len(rule_id) == 6 and rule_id.startswith("9")
+
+
 def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:
     """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score, network, tags). When the request
     hit attack rules as well as context rules (network, country, IP list: CONTEXT_TAGS) and its anomaly score reaches
@@ -379,12 +384,17 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         elif intercepted and blocker in ("949110", "959100"):
             pool = [m for m in real if not m["id"].startswith("41")] or real
 
-        # an attack seen together with a network / country / list rule describes the event - when it is one: its
-        # anomaly score reaches the site's inbound threshold (as in OpenWAF for aaPanel). Below it, the CRS matches
-        # are noise the network rule happened to let through: the event stays the network rule's (the CRS rule ids
-        # remain in rule_ids / Explain)
+        # another rule seen together with a network / country / list rule describes the event. OpenWAF's own rules
+        # (rate limit, body limit, ...), 200005 (not fully inspected) and custom rules always do; CRS rules (9xxxxx)
+        # only when they are an attack: the anomaly score reaches the site's inbound threshold, or the CRS blocked
+        # (as in OpenWAF for aaPanel). Below it, CRS matches are noise the network rule happened to let through: the
+        # event stays the network rule's (the CRS rule ids remain in rule_ids / Explain)
         attacks = [m for m in pool if not _context_rule(m)]
-        attack_level = score >= sites.host_threshold(modes, host) or (intercepted and blocker in ("949110", "959100"))
+        attack_level = (
+            any(not _crs_rule(m) for m in attacks)
+            or score >= sites.host_threshold(modes, host)
+            or (intercepted and blocker in ("949110", "959100"))
+        )
         if attacks and len(attacks) < len(pool) and attack_level:
             pool = attacks
 
@@ -566,7 +576,7 @@ class Collector:
         self._maintenance(state, cfg)
         try:  # events stored by 0.1.2 or older: attack-first categories, network / tags (a few runs for big logs)
             with db(self.db_path) as conn:
-                converted = backfill(conn)
+                converted = backfill(conn, sites.site_modes(cfg))
             if converted:
                 log.info("log database: re-derived the category of %d older events", converted)
         except sqlite3.Error as error:
@@ -865,20 +875,30 @@ BACKFILL_PER_RUN = 20000  # rows per collector run: a big database is converted 
 BACKFILL_SECONDS = 1.5  # ... and at most this long per run (the collector also runs before `logs`, `explain`, ...)
 
 
-def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN, seconds: float = BACKFILL_SECONDS) -> int:
-    """Re-derive category, rule, network and tags of events stored before SCHEMA_VERSION 2 (attack-first categories;
-    metadata read only from the rule section of a message) from their stored detail. `action` and `score` stay: they
-    depended on the mode and threshold at the time. Resumable (meta: backfill_v2 = last id done); returns rows done."""
-    state = conn.execute("SELECT value FROM meta WHERE key='backfill_v2'").fetchone()
+BACKFILL_KEY = "backfill_v3"  # v2 (unreleased) ignored the inbound threshold: v3 re-derives every older row again
+
+
+def backfill(
+    conn: sqlite3.Connection,
+    modes: sites.SiteModes,
+    limit: int = BACKFILL_PER_RUN,
+    seconds: float = BACKFILL_SECONDS,
+) -> int:
+    """Re-derive category, rule, network and tags of events stored before this version (attack-first categories;
+    metadata read only from the rule section of a message) from their stored detail, with `modes` - the current
+    sites.site_modes(cfg), as for live events (the inbound threshold decides whether a CRS attack is the category).
+    `action` and `score` stay: they depended on the mode and threshold at the time. Resumable and idempotent (meta:
+    BACKFILL_KEY = last id done, then "done"; rows stored after the first run are already right); returns rows done."""
+    end_key = f"{BACKFILL_KEY}_end"
+    state = conn.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone()
     if state and state[0] == "done":
         return 0
     last = int(state[0]) if state else 0
     if not state:  # rows stored from now on are already right: convert up to the newest existing one
         top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2_end', ?)", (str(top),))
-    end_row = conn.execute("SELECT value FROM meta WHERE key='backfill_v2_end'").fetchone()
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (end_key, str(top)))
+    end_row = conn.execute("SELECT value FROM meta WHERE key=?", (end_key,)).fetchone()
     end = int(end_row[0]) if end_row else 0
-    modes: sites.SiteModes = {"global_mode": "block", "hosts": {}, "thresholds": {}, "inbound_threshold": 5}
     done = 0
     deadline = time.monotonic() + seconds
     while done < limit and time.monotonic() < deadline:
@@ -887,7 +907,7 @@ def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN, seconds: f
             (last, end, min(BACKFILL_BATCH, limit - done)),
         ).fetchall()
         if not rows:
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', 'done')")
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, 'done')", (BACKFILL_KEY,))
             conn.commit()
             return done
         for row_id, blob in rows:
@@ -907,6 +927,6 @@ def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN, seconds: f
             )
         last = rows[-1][0]
         done += len(rows)
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', ?)", (str(last),))
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (BACKFILL_KEY, str(last)))
         conn.commit()
     return done

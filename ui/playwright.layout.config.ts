@@ -9,7 +9,7 @@ export default defineConfig({
   outputDir: 'test-results-layout', // its own: runs in parallel do not delete each other's traces
   workers: 2,
   reporter: [['list']],
-  use: { baseURL: 'http://127.0.0.1:4174', ...devices['Desktop Chrome'] },
+  use: { baseURL: 'http://127.0.0.1:4174', trace: 'retain-on-failure', ...devices['Desktop Chrome'] },
   webServer: {
     command: 'npm run build && npx vite preview --port 4174 --strictPort',
     url: 'http://127.0.0.1:4174',

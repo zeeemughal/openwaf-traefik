@@ -38,3 +38,29 @@ for (const [name, endpoints] of PAGES) {
     await expect(updated).not.toHaveText(stamp ?? '');
   });
 }
+
+test('a request that never answers: Refresh gives up, shows the error and can be clicked again', async ({
+  page,
+}) => {
+  await page.clock.install(); // the client's read timeout runs on the page's (fake) timers
+  await mockApi(page, 'rich');
+  await page.goto('/');
+  await page.evaluate(() => sessionStorage.setItem('openwaf.token', 'refresh-token-0000'));
+  await page.goto('/#/logs');
+  await page.reload();
+  await expect(page.getByTestId('updated')).toHaveText(/^updated /);
+
+  let held = 0;
+  await page.route('**/api/logs**', () => {
+    held += 1; // never answered
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByRole('button', { name: 'Refreshing…' })).toBeDisabled();
+  await expect.poll(() => held).toBe(1);
+  await page.clock.runFor(31_000);
+  await expect(page.getByRole('alert')).toContainText('no answer from the backend within 30 s');
+  await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  await page.unroute('**/api/logs**'); // the backend answers again: a click recovers
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

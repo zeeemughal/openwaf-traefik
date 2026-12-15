@@ -10,6 +10,29 @@ function client(token: string | null = 'secret-token-0123456789') {
 }
 
 describe('API client', () => {
+  it('gives up on a read that never answers (the page is not left loading), not on a change', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending: { init: RequestInit }[] = [];
+      const fetch = ((_url: RequestInfo | URL, init: RequestInit = {}) =>
+        new Promise<Response>((_resolve, reject) => {
+          pending.push({ init });
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        })) as typeof globalThis.fetch;
+      const api = createApi({ getToken: () => 't', onUnauthorized: vi.fn(), fetch, readTimeoutMs: 5_000 });
+      const read = api.status().catch((e: unknown) => e);
+      const change = api.apply();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await read;
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).message).toBe('no answer from the backend within 5 s - try again');
+      expect(pending[1]?.init.signal?.aborted).toBe(false); // the change still waits
+      void change;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sends the bearer token, never caches, no cookies, same origin', async () => {
     const { calls } = fakeBackend({ 'GET /api/status': { engine: { result: 'reloaded' } } });
     const { api } = client();

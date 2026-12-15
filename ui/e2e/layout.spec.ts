@@ -54,7 +54,11 @@ async function problems(page: Page): Promise<string[]> {
     if (window.innerWidth >= 1280) {
       for (const box of document.querySelectorAll<HTMLElement>('.table-scroll')) {
         if (box.scrollWidth > box.clientWidth + 1) {
-          const title = box.closest('.card')?.querySelector('h2')?.textContent?.trim();
+          const card = box.closest<HTMLElement>('.card, section');
+          const title =
+            card?.querySelector('h2')?.textContent?.trim() ||
+            card?.getAttribute('aria-label') ||
+            `${box.querySelector('th')?.textContent?.trim() ?? 'table'}… table`;
           out.push(`table in "${title}" is wider than its card (${box.scrollWidth} > ${box.clientWidth})`);
         }
       }

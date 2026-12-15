@@ -28,7 +28,10 @@
       <tbody>
         {#each events as event (event.id)}
           <tr>
-            <td class="time">{event.time}</td>
+            <td class="time">
+              <span>{event.time.split(' ')[0]}</span>
+              <span>{event.time.split(' ').slice(1).join(' ')}</span>
+            </td>
             <td><ActionBadge action={event.action} /></td>
             <td><Breakable text={event.site} /></td>
             <td class="client">
@@ -69,8 +72,11 @@
 
   /* date over time on narrow screens */
   .time {
-    min-width: 6.5em;
     font-variant-numeric: tabular-nums;
+  }
+
+  .time span {
+    white-space: nowrap;
   }
 
   .client {

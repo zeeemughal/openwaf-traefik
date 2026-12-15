@@ -177,16 +177,18 @@
       </button>
       <button type="button" class="primary" onclick={applyNow}>Apply…</button>
     </div>
-    <div class="results">
-      {#if validation?.ok}
-        <Notice tone="ok">
-          Valid. Rules generated and linted: {Object.keys(validation.files ?? {}).join(', ')}
-        </Notice>
-      {/if}
-      {#if validationError}<ErrorNote message={validationError} errors={validationErrors} />{/if}
-      {#if canary}<Notice tone="ok">{canary.message}</Notice>{/if}
-      {#if canaryError}<ErrorNote message={canaryError} />{/if}
-    </div>
+    {#if validation?.ok || validationError || canary || canaryError}
+      <div class="results">
+        {#if validation?.ok}
+          <Notice tone="ok">
+            Valid. Rules generated and linted: {Object.keys(validation.files ?? {}).join(', ')}
+          </Notice>
+        {/if}
+        {#if validationError}<ErrorNote message={validationError} errors={validationErrors} />{/if}
+        {#if canary}<Notice tone="ok">{canary.message}</Notice>{/if}
+        {#if canaryError}<ErrorNote message={canaryError} />{/if}
+      </div>
+    {/if}
   </section>
 </div>
 
@@ -227,8 +229,9 @@
     margin-top: auto;
   }
 
-  .results:empty {
-    display: none;
+  .results {
+    display: grid;
+    gap: var(--space-2);
   }
 
   .muted {
