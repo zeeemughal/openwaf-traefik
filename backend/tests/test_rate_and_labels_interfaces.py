@@ -265,7 +265,7 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
         f.write("labels: {stricter_only: false, exclude_rules: [913100]}\n")
     os.remove(basic_config.engine_key_file)
     result = svc(basic_config).sites()  # no engine key yet: only what tightens protection applies (paranoia 2)
-    early = {d["host"]: d for d in result["discovered"]}["early.example.com"]["labels"]
+    early = {d["host"]: d for d in result["discovered"]}["early.example.com"]["routers"][0]["labels"]
     assert early["applied"] == {"paranoia": 2}
     assert {i["setting"] for i in early["ignored"] if i["reason"] == labels.NO_KEY} == {"mode", "exclude_rules"}
     warnings = svc(basic_config).status()["warnings"]  # review of #13, M1: visible in `openwaf status` / the UI
@@ -276,9 +276,12 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     assert key not in json.dumps(result)
     found = {d["host"]: d for d in result["discovered"]}
     assert found["early.example.com"]["mode"] == "monitor"
-    assert found["early.example.com"]["labels"]["applied"]["exclude_rules"] == ["913100"]
-    assert found["late.example.com"]["mode"] == "block" and found["late.example.com"]["labels"]["applied"] == {}
-    assert "labels" not in found["none.example.com"]
+    assert found["early.example.com"]["routers"][0]["labels"]["applied"]["exclude_rules"] == ["913100"]
+    assert found["late.example.com"]["mode"] == "block"
+    assert found["late.example.com"]["routers"][0]["labels"]["applied"] == {}
+    assert "labels" not in found["none.example.com"]["routers"][0]
+    assert found["none.example.com"]["inspected"] == "no"
+    assert result["middlewares"]["waf@file"]["routers"] == 2 and not result["middlewares"]["waf@file"]["fail_open"]
     assert result["labels_policy"]["exclude_rules"] == ["913100"]
     assert discovery.openwaf_middlewares("http://traefik:8080", fetch=lambda url, auth="": middlewares) == {
         "waf@file": {**ENTRY, "engineKeyFile": "/dynamic/openwaf/engine-key"},
@@ -287,7 +290,7 @@ def test_sites_report_label_settings(basic_config, monkeypatch, capsys):
     monkeypatch.setenv("OPENWAF_TRAEFIK_API", "http://traefik:8080")
     code, out, _ = run(capsys, "sites")
     assert code == 0
-    assert "labels: inspected by waf@file; applied: mode=monitor paranoia=2 exclude_rules=913100" in out
+    assert "labels from app-waf@docker: applied mode=monitor paranoia=2 exclude_rules=913100" in out
     assert "labels: ignored exclude_rules=['942100']: not listed in labels.exclude_rules" in out
     assert "already inspected by waf@file" in out
     assert "labels policy: allowed=True stricter_only=False exclude_rules=913100" in out

@@ -17,6 +17,26 @@ rejected_with() { # TEXT COMMAND... - command fails (exit 1) and its output cont
 }
 custom_rules_from_stdin() { dc exec -T backend openwaf custom-rules set -; }
 sites_discovered() { ow sites | grep -q 'monitor.localhost .*monitor'; }
+# one entry per host (Traefik splits app@docker on web + bare into web-app@docker and app@docker): web has the
+# entrypoint WAF, bare has none -> partly inspected, named; the entrypoint WAF's own failOpen is not an app label
+sites_one_per_host() { ow --json sites | jq -e '[.discovered[].host] | length == (unique | length)' >/dev/null; }
+sites_partial() {
+  ow --json sites | jq -e '.discovered[] | select(.host == "app.localhost")
+    | .inspected == "partial" and .uninspected_routers == ["app@docker"] and .mode == "block"
+      and ([.routers[].name] == ["app@docker", "web-app@docker"])' >/dev/null &&
+    ow sites | grep -q 'app.localhost .*2 routers, PARTIAL: not inspected: app@docker'
+}
+sites_unhosted() { # Traefik's own routers (api@internal, ...) listed, marked internal, never counted against a host
+  ow --json sites | jq -e '([.unhosted_routers[] | select(.internal)] | length > 0)
+    and ([.discovered[].uninspected_catch_all[]] | length == 0)' >/dev/null &&
+    ow sites | grep -q 'routers without a fixed host'
+}
+sites_middlewares() {
+  ow --json sites | jq -e '.middlewares["waf@file"] | .settings_only == false and .fail_open == false
+    and .error_status == 502 and .routers > 1' >/dev/null &&
+    ow --json sites | jq -e '[.discovered[].routers[].labels.settings_from // [] | .[] | select(. == "waf@file")]
+      | length == 0' >/dev/null
+}
 explains() { ow explain "$1" | grep -q 'rule 9'; }
 mcp_smoke() { dc exec -T backend python - < mcp_smoke.py; }
 audit_has() { ow --json audit | jq -e --arg c "$1" 'select(.command == $c)' >/dev/null; }
@@ -34,6 +54,10 @@ check "config valid" ow validate
 check "apply -> engine reloaded" ow apply
 check "watcher reports reloaded" test "$(watcher_status)" = reloaded
 check "sites discovered from the Traefik API" sites_discovered
+check "sites: one entry per host" sites_one_per_host
+check "sites: host with an uninspected router is partial" sites_partial
+check "sites: middleware options once, not as per-app labels" sites_middlewares
+check "sites: routers without a fixed host listed (Traefik internal ones not counted)" sites_unhosted
 expect "block site: SQLi blocked"           403 $A "$U/$SQLI_QS"
 expect "monitor site: SQLi let through"     200 $MON "$U/$SQLI_QS"
 expect "monitor site: normal page"          200 $MON "$U/"

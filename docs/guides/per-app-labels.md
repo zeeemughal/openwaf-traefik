@@ -63,8 +63,25 @@ for rule ids or tags listed in `--exclude-rules` (ModSecurity cannot take rule i
 docker exec openwaf-backend openwaf sites
 ```
 
-For each discovered app it shows which instance inspects, which settings are applied, and which are ignored and why
-(for example an inspecting middleware without `engineKeyFile`).
+For each discovered host it shows its Traefik routers (one per entrypoint), whether each is inspected and by which
+instance, which per-app settings are applied, and which are ignored and why (for example an inspecting middleware
+without `engineKeyFile`). A host with a router that no OpenWAF middleware inspects is marked `PARTIAL`, and so is a host an uninspected
+router without a fixed host (catch-all, PathPrefix-only, HostRegexp) can serve - those routers, and TCP routers,
+are listed separately. The OpenWAF
+middlewares' own options (`failOpen` of the entrypoint instance, ...) are listed once at the end - they are not
+per-app settings. With an app's own inspecting instance (the third row of the table above), its settings are listed
+there too, and the router's mode follows them.
+
+```text
+discovered from Traefik (ok):
+  myapp.example.com                monitor  1 router, all inspected
+    router myapp@docker entrypoints=websecure status=enabled: monitor by openwaf@file
+      labels from waf-myapp@docker: applied mode=monitor paranoia=2 exclude_rules=942100
+      labels: ignored exclude_rules=['tag:attack-sqli']: not listed in labels.exclude_rules
+OpenWAF middlewares in Traefik (their own options, for every router they are on):
+  openwaf@file: inspects failOpen=false errorStatus=502 (1 router)
+  waf-myapp@docker: settingsOnly mode=monitor paranoia=2 exclude_rules=942100,tag:attack-sqli (1 router)
+```
 
 ## Good to know
 

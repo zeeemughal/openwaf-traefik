@@ -5,6 +5,37 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Discovered sites: one entry per host.** `openwaf sites`, `GET /api/sites`, the MCP `sites` tool and the UI's
+  Sites page group the Traefik routers of a host (Traefik and Dokploy create one per entrypoint, e.g. web +
+  websecure) into one site with `routers: [...]` (name, provider, entrypoints, status, middlewares, inspected,
+  mode, per-app labels). The host summary is worst-case: `inspected` is `yes` / `partial` / `no`, and
+  `uninspected_routers` names the routers whose requests no OpenWAF middleware inspects; `mode` is the inspected
+  routers' mode, `mixed` when they differ (`modes` counts them), `none` when nothing inspects. `config_mode` is the
+  mode `openwaf.yml` gives the host. The UI flags hosts that are not fully inspected and opens the routers of a
+  host on demand. Hosts are grouped case-insensitively, without port or trailing dot.
+- **The OpenWAF middlewares' own options are no longer shown as per-app label settings.** A router's `labels`
+  (`settings_from`, `requested`, `applied`) now only hold what its own settingsOnly instances ask for; the shared
+  entrypoint middleware's `failOpen` (and `errorStatus`, `timeoutMillis`, `maxBodyBytes`, `skipStaticFiles`,
+  `engineKeyFile`) is listed once in the new top-level `middlewares` section, with how many routers use it and
+  which of its own settings the `labels:` policy ignores. Inline `engineKey` values are never reported.
+- **Routers without a fixed host** (HostRegexp, PathPrefix-only, catch-all) are listed (`unhosted_routers`, CLI,
+  UI) with the same inspected / not inspected verdict. An uninspected one makes a host `partial`
+  (`uninspected_catch_all`: router, entrypoint, reason) on each of its entrypoints where it can take the host's
+  requests: the host has no router there (requests fall through), none of its routers there is a plain `Host()`
+  rule covering every request (`&& PathPrefix(...)`, methods, headers cover only part), or every covering router has a
+  lower or equal Traefik priority (explicit, else the rule's length). Rules like `Host(a) || PathPrefix(/x)` count as
+  catch-alls for other hosts too. A HostRegexp only counts for hosts it matches. The UI
+  warning names it. Traefik's own routers (provider `internal`) are listed but never count; disabled routers do not
+  count. **TCP routers** are listed as "not inspected by OpenWAF" (`tcp_routers`).
+- Router status (`enabled` / `warning` / `disabled`) is shown in the CLI and UI.
+- When the OpenWAF middlewares cannot be read from Traefik, the hosts are still listed with inspection `unknown`.
+- `middlewares[].waf_url` never includes user / password.
+- Dokploy's generated domains (`*.sslip.io`, `*.traefik.me`, `*.nip.io`) are listed like any other host, marked
+  `auto_domain` ("auto domain" in the UI).
+- API shape change (0.1.x, no compatibility promise yet): `discovered[]` entries no longer have `router`,
+  `entrypoints`, `middlewares` or `labels` at the top level - they are per router in `routers[]`.
+
 ## [0.1.2] - 2026-12-15
 
 ### Release

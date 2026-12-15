@@ -82,29 +82,50 @@ def middleware_pages(api_url: str, auth: str = "", fetch: Callable[..., str] | N
     return out
 
 
+def _pages(url: str, auth: str, fetch: Fetch) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        items = fetch(f"{url}?per_page={PAGE_SIZE}&page={page}", auth=auth)
+        if not isinstance(items, list) or not items:
+            break
+        out += [item for item in items if isinstance(item, dict)]
+        if len(items) < PAGE_SIZE:
+            break
+    return out
+
+
+def http_routers(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
+    """Every HTTP router as Traefik's API reports it. Raises OSError / ValueError."""
+    return _pages(f"{api_url.rstrip('/')}/api/http/routers", auth, fetch or http_get_json)
+
+
+def tcp_routers(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
+    """Every TCP router (never inspected by the HTTP plugin). Raises OSError / ValueError."""
+    return _pages(f"{api_url.rstrip('/')}/api/tcp/routers", auth, fetch or http_get_json)
+
+
+def flatten(routers: list[dict[str, Any]]) -> list[Discovered]:
+    """[{host, router, entrypoints, provider, status, middlewares}] per router and host, sorted by host (routers
+    without a Host() rule are left out)."""
+    out: list[Discovered] = []
+    for router in routers:
+        for host in hosts_from_rule(router.get("rule", "")):
+            out.append(
+                {
+                    "host": host,
+                    "router": router.get("name", ""),
+                    "entrypoints": router.get("entryPoints") or [],
+                    "provider": router.get("provider", ""),
+                    "status": router.get("status", ""),
+                    "middlewares": [str(m) for m in router.get("middlewares") or []],
+                }
+            )
+    return sorted(out, key=lambda found: (found["host"], found["router"]))
+
+
 def discover(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[Discovered]:
     """[{host, router, entrypoints, provider, status}] sorted by host. Raises OSError / ValueError on failures."""
-    fetch = fetch or http_get_json
-    out: list[Discovered] = []
-    for page in range(1, MAX_PAGES + 1):
-        routers = fetch(f"{api_url.rstrip('/')}/api/http/routers?per_page={PAGE_SIZE}&page={page}", auth=auth)
-        if not isinstance(routers, list) or not routers:
-            break
-        for router in routers:
-            for host in hosts_from_rule(router.get("rule", "")):
-                out.append(
-                    {
-                        "host": host,
-                        "router": router.get("name", ""),
-                        "entrypoints": router.get("entryPoints") or [],
-                        "provider": router.get("provider", ""),
-                        "status": router.get("status", ""),
-                        "middlewares": [str(m) for m in router.get("middlewares") or []],
-                    }
-                )
-        if len(routers) < PAGE_SIZE:
-            break
-    return sorted(out, key=lambda found: (found["host"], found["router"]))
+    return flatten(http_routers(api_url, auth, fetch))
 
 
 # options that identify an OpenWAF plugin instance, whatever name the plugin has in Traefik's static configuration

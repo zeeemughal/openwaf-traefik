@@ -161,15 +161,80 @@ def render_lists_auto(auto: dict[str, Any]) -> str:
     return text
 
 
-def render_labels(labels: dict[str, Any]) -> list[str]:
+def _setting_text(settings: dict[str, Any]) -> str:
+    return " ".join(f"{k}={','.join(v) if isinstance(v, list) else v}" for k, v in settings.items())
+
+
+def render_labels(labels: dict[str, Any], indent: str = "    ") -> list[str]:
+    """A router's per-app settings (its settingsOnly instances): applied, ignored and why."""
     lines = []
-    if labels.get("inspected_by"):
-        applied = labels.get("applied") or {}
-        settings = " ".join(f"{k}={','.join(v) if isinstance(v, list) else v}" for k, v in applied.items())
-        lines.append(f"    labels: inspected by {labels['inspected_by']}; applied: {settings or '-'}")
+    if labels.get("settings_from") and labels.get("inspected_by"):
+        settings = _setting_text(labels.get("applied") or {})
+        lines.append(f"{indent}labels from {', '.join(labels['settings_from'])}: applied {settings or '-'}")
     for item in labels.get("ignored") or []:
-        lines.append(f"    labels: ignored {item['setting']}={item['value']}: {item['reason']}")
+        lines.append(f"{indent}labels: ignored {item['setting']}={item['value']}: {item['reason']}")
     return lines
+
+
+def render_host_mode(site: dict[str, Any]) -> str:
+    """`block`, `mixed (block 1, monitor 1)`, `none`."""
+    modes = site.get("modes") or {}
+    if site["mode"] == "mixed":
+        return "mixed (" + ", ".join(f"{mode} {count}" for mode, count in sorted(modes.items())) + ")"
+    return str(site["mode"])
+
+
+def render_inspection(site: dict[str, Any]) -> str:
+    count = len(site["routers"])
+    routers = f"{count} router{'s' if count != 1 else ''}"
+    if site["inspected"] == "yes":
+        return f"{routers}, all inspected"
+    if site["inspected"] == "no":
+        return f"{routers}, NOT INSPECTED"
+    if site["inspected"] == "unknown":
+        return f"{routers}, inspection UNKNOWN (OpenWAF middlewares not readable)"
+    names = [*site.get("uninspected_routers", [])]
+    names += [f"{c['router']} ({c['entrypoint']}: {c['reason']})" for c in site.get("uninspected_catch_all") or []]
+    return f"{routers}, PARTIAL: not inspected: {', '.join(names)}"
+
+
+def render_router(router: dict[str, Any], indent: str = "    ") -> str:
+    if router.get("inspected") is None:
+        state = "inspection unknown"
+    else:
+        state = router["mode"] if router.get("inspected") else "NOT INSPECTED"
+    by = f" by {router['inspected_by']}" if router.get("inspected_by") else ""
+    status = router.get("status") or "?"
+    return (
+        f"{indent}router {router['name']} entrypoints={','.join(router.get('entrypoints') or [])} "
+        f"status={status}: {state}{by}"
+    )
+
+
+def render_middleware(name: str, info: dict[str, Any]) -> str:
+    used = f"{info.get('routers', 0)} router{'s' if info.get('routers', 0) != 1 else ''}"
+    if info.get("settings_only"):
+        return f"  {name}: settingsOnly {_setting_text(info.get('settings') or {}) or '-'} ({used})"
+    options = [f"failOpen={str(bool(info.get('fail_open'))).lower()}"]
+    options += [
+        f"{option}={info[key]}"
+        for key, option in (
+            ("error_status", "errorStatus"),
+            ("timeout_millis", "timeoutMillis"),
+            ("max_body_bytes", "maxBodyBytes"),
+        )
+        if key in info
+    ]
+    if info.get("skip_static_files"):
+        options.append("skipStaticFiles=true")
+    own = {k: v for k, v in (info.get("settings") or {}).items() if k not in ("fail_open", "skip_static_files")}
+    if own:
+        options.append(_setting_text(own))
+    if info.get("inline_engine_key"):
+        options.append("INLINE engineKey (refused)")
+    elif not info.get("engine_key_file"):
+        options.append("NO engineKeyFile")
+    return f"  {name}: inspects {' '.join(options)} ({used})"
 
 
 def render_sites(result: dict[str, Any]) -> str:
@@ -178,12 +243,35 @@ def render_sites(result: dict[str, Any]) -> str:
         extra = "".join(f" {key}={value}" for key, value in site.items() if key != "mode" and value)
         lines.append(f"  {host:<32} {site['mode']}{extra}")
     lines.append(f"discovered from Traefik ({result['discovery']}):")
-    for found in result["discovered"]:
-        lines.append(
-            f"  {found['host']:<32} {found['mode']:<8} router={found['router']} "
-            f"entrypoints={','.join(found['entrypoints'])}"
-        )
-        lines += render_labels(found.get("labels") or {})
+    for site in result["discovered"]:
+        auto = " (auto domain)" if site.get("auto_domain") else ""
+        lines.append(f"  {site['host']:<32} {render_host_mode(site):<8} {render_inspection(site)}{auto}")
+        for router in site["routers"]:
+            lines.append(render_router(router))
+            lines += render_labels(router.get("labels") or {}, indent="      ")
+    unhosted = result.get("unhosted_routers") or []
+    if unhosted:
+        lines.append("routers without a fixed host (they can take requests for any host on their entrypoints):")
+        for router in unhosted:
+            kind = "Traefik internal" if router.get("internal") else router.get("kind", "")
+            lines.append(render_router(router, indent="  ") + f" [{kind}] rule={router.get('rule') or '-'}")
+            lines += render_labels(router.get("labels") or {}, indent="    ")
+    tcp = result.get("tcp_routers") or []
+    if tcp:
+        lines.append("TCP routers (not inspected by OpenWAF: the plugin sees HTTP only):")
+        lines += [
+            f"  {r['name']} entrypoints={','.join(r.get('entrypoints') or [])} status={r.get('status') or '?'} "
+            f"rule={r.get('rule') or '-'}"
+            for r in tcp
+        ]
+    middlewares = result.get("middlewares") or {}
+    if middlewares:
+        lines.append("OpenWAF middlewares in Traefik (their own options, for every router they are on):")
+        for name, info in sorted(middlewares.items()):
+            lines.append(render_middleware(name, info))
+            lines += [
+                f"    ignored {item['setting']}={item['value']}: {item['reason']}" for item in info.get("ignored") or []
+            ]
     policy = result.get("labels_policy") or {}
     if policy:
         lines.append(

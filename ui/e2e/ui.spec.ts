@@ -88,10 +88,21 @@ test('every page opens without errors', async ({ page }) => {
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.locator('.card').first()).toBeVisible();
   }
-  // sites discovered from Traefik, with the per-app label settings the entrypoint WAF ignores and why
+  // sites discovered from Traefik: one row per host, its routers on demand with the per-app label settings the
+  // entrypoint WAF ignores and why
   await nav(page, 'Sites');
-  await expect(page.getByRole('cell', { name: 'labels.localhost' }).first()).toBeVisible();
-  await expect(page.getByText('ignored').first()).toBeVisible();
+  const labelsRow = page
+    .getByRole('row')
+    .filter({ has: page.getByRole('link', { name: 'labels.localhost' }) });
+  await expect(labelsRow).toHaveCount(1);
+  await labelsRow.getByRole('button', { name: /routers$/ }).click();
+  const routers = page.getByRole('table', { name: 'Routers of labels.localhost' });
+  await expect(routers.getByText('labels-late@docker')).toBeVisible();
+  await expect(routers.getByText('ignored').first()).toBeVisible();
+  // app.localhost is on web (entrypoint WAF) and bare (none): partly inspected, flagged
+  const appRow = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'app.localhost' }) });
+  await expect(appRow).toContainText('partial');
+  await expect(page.getByText(/hosts? not fully inspected/)).toBeVisible();
 });
 
 test('block and unblock a CIDR (preview first, confirm in the page)', async ({ page }) => {

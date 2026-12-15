@@ -16,7 +16,8 @@ openwaf apply                        # generate the rules and load them into the
 openwaf key [--rotate]               # the engine key file Traefik reads (engineKeyFile): created when missing,
                                      # --rotate replaces it (the old key stays valid for a grace period); never printed
 openwaf config                       # the effective config with all defaults
-openwaf sites                        # configured sites + hosts discovered from Traefik and their mode
+openwaf sites                        # configured sites + hosts discovered from Traefik (one per host, its routers,
+                                     # inspected yes/partial/no, mode) + the OpenWAF middlewares' options
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
                                      # (defaults: settings, else Traefik's host + a discovered/configured site)
 openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)

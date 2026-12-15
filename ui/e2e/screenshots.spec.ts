@@ -217,58 +217,128 @@ const STATUS = {
   engine_key: true,
 };
 
+const NO_LABELS = {
+  inspected_by: 'openwaf@file',
+  settings_from: [],
+  requested: {},
+  applied: {},
+  ignored: [],
+};
+
+function router(name: string, entrypoint: string, extra: Record<string, unknown> = {}) {
+  return {
+    name,
+    provider: 'docker',
+    entrypoints: [entrypoint],
+    status: 'enabled',
+    middlewares: ['openwaf@file'],
+    inspected: true,
+    inspected_by: 'openwaf@file',
+    mode: 'block',
+    labels: NO_LABELS,
+    ...extra,
+  };
+}
+
+function site(host: string, routers: ReturnType<typeof router>[], extra: Record<string, unknown> = {}) {
+  const modes: Record<string, number> = {};
+  for (const r of routers) if (r.inspected) modes[r.mode] = (modes[r.mode] ?? 0) + 1;
+  const uninspected = routers.filter((r) => !r.inspected).map((r) => r.name);
+  const names = Object.keys(modes);
+  return {
+    host,
+    auto_domain: host.endsWith('.sslip.io'),
+    config_mode: 'block',
+    inspected: uninspected.length === routers.length ? 'no' : uninspected.length ? 'partial' : 'yes',
+    uninspected_routers: uninspected,
+    uninspected_catch_all: [],
+    mode: names.length === 0 ? 'none' : names.length === 1 ? names[0] : 'mixed',
+    modes,
+    routers,
+    ...extra,
+  };
+}
+
 const DISCOVERED = [
-  {
-    host: 'shop.example.com',
-    router: 'shop@docker',
-    entrypoints: ['websecure'],
-    mode: 'block',
-    middlewares: ['openwaf@file'],
-    labels: { inspected_by: 'openwaf@file', settings_from: [], requested: {}, applied: {}, ignored: [] },
-  },
-  {
-    host: 'blog.example.com',
-    router: 'blog@docker',
-    entrypoints: ['websecure'],
-    mode: 'block',
-    middlewares: ['openwaf@file', 'blog-waf@docker'],
-    labels: {
-      inspected_by: 'openwaf@file',
-      settings_from: [],
-      requested: { mode: 'monitor', paranoia: 2 },
-      applied: {},
-      ignored: [
-        {
-          setting: 'blog-waf@docker',
-          value: { mode: 'monitor', paranoia: 2 },
-          reason:
-            "request already inspected by openwaf@file (earlier in the chain, e.g. the entrypoint): set this app's settings in openwaf.yml `sites:` or use a settingsOnly instance before an inspecting one",
-        },
-      ],
-    },
-  },
-  {
-    host: 'api.example.com',
-    router: 'api@docker',
-    entrypoints: ['websecure'],
-    mode: 'block',
-    middlewares: ['api-waf@docker', 'openwaf@file'],
-    labels: {
-      inspected_by: 'openwaf@file',
-      settings_from: ['api-waf@docker'],
-      requested: { paranoia: 3, exclude_rules: ['913100'] },
-      applied: { paranoia: 3, exclude_rules: ['913100'] },
-      ignored: [],
-    },
-  },
-  {
-    host: 'new.example.com',
-    router: 'new@docker',
-    entrypoints: ['websecure'],
-    mode: 'monitor',
-    middlewares: ['openwaf@file'],
-  },
+  site('api.example.com', [
+    router('api-p0q7ws-web@docker', 'web'),
+    router('api-p0q7ws-websecure@docker', 'websecure', {
+      middlewares: ['api-waf@docker', 'openwaf@file'],
+      labels: {
+        inspected_by: 'openwaf@file',
+        settings_from: ['api-waf@docker'],
+        requested: { paranoia: 3, exclude_rules: ['913100'] },
+        applied: { paranoia: 3, exclude_rules: ['913100'] },
+        ignored: [],
+      },
+    }),
+  ]),
+  site('blog.example.com', [
+    router('blog-x81mzq-web@docker', 'web', { mode: 'monitor' }),
+    router('blog-x81mzq-websecure@docker', 'websecure', {
+      middlewares: ['openwaf@file', 'blog-waf@docker'],
+      labels: {
+        inspected_by: 'openwaf@file',
+        settings_from: [],
+        requested: {},
+        applied: {},
+        ignored: [
+          {
+            setting: 'blog-waf@docker',
+            value: { mode: 'monitor', paranoia: 2 },
+            reason:
+              "request already inspected by openwaf@file (earlier in the chain, e.g. the entrypoint): set this app's settings in openwaf.yml `sites:` or use a settingsOnly instance before an inspecting one",
+            kind: 'order',
+          },
+        ],
+      },
+    }),
+  ]),
+  site('legacy.example.com', [
+    router('legacy-v2a1@docker', 'internal', {
+      middlewares: [],
+      inspected: false,
+      inspected_by: '',
+      mode: 'none',
+      labels: undefined,
+    }),
+    router('legacy-v2a1-websecure@docker', 'websecure', { mode: 'off' }),
+  ]),
+  site('shop.example.com', [
+    router('shop-k3j9d2-web@docker', 'web'),
+    router('shop-k3j9d2-websecure@docker', 'websecure'),
+  ]),
+  site('shop-k3j9d2-203-0-113-10.sslip.io', [router('shop-k3j9d2-sslip-web@docker', 'web')]),
 ];
+
+const MIDDLEWARES = {
+  'openwaf@file': {
+    provider: 'file',
+    settings_only: false,
+    waf_url: 'http://openwaf-engine:8080',
+    fail_open: true,
+    error_status: 502,
+    timeout_millis: 2000,
+    max_body_bytes: 10485760,
+    skip_static_files: false,
+    engine_key_file: '/etc/dokploy/traefik/dynamic/openwaf/engine-key',
+    inline_engine_key: false,
+    settings: { fail_open: true },
+    routers: 8,
+  },
+  'api-waf@docker': {
+    provider: 'docker',
+    settings_only: true,
+    settings: { paranoia: 3, exclude_rules: ['913100'] },
+    routers: 1,
+  },
+  'blog-waf@docker': {
+    provider: 'docker',
+    settings_only: true,
+    settings: { mode: 'monitor', paranoia: 2 },
+    routers: 1,
+  },
+};
 
 const EXPLAIN = {
   ...EVENTS[0],
@@ -379,6 +449,31 @@ async function mockApi(page: Page) {
         configured: CONFIG.sites,
         discovered: DISCOVERED,
         discovery: 'ok',
+        middlewares: MIDDLEWARES,
+        unhosted_routers: [
+          {
+            name: 'acme-http@internal',
+            provider: 'internal',
+            rule: 'PathPrefix(`/.well-known/acme-challenge/`)',
+            kind: 'path',
+            entrypoints: ['web'],
+            status: 'enabled',
+            middlewares: [],
+            inspected: false,
+            inspected_by: '',
+            mode: 'none',
+            internal: true,
+          },
+        ],
+        tcp_routers: [
+          {
+            name: 'postgres-db@docker',
+            provider: 'docker',
+            rule: 'HostSNI(`*`)',
+            entrypoints: ['postgres'],
+            status: 'enabled',
+          },
+        ],
         labels_policy: CONFIG.labels,
       });
     }
@@ -422,6 +517,16 @@ test('screenshots', async ({ page }) => {
   for (const [name, hash] of pages) {
     await page.goto(`/${hash}`);
     if (name === 'overview') await page.locator('canvas').first().waitFor();
+    if (name === 'sites') {
+      // the discovered hosts first (one row per host), with the routers of a partly inspected host open
+      await page
+        .getByRole('row', { name: /legacy\.example\.com/ })
+        .getByRole('button', { name: '2 routers' })
+        .click();
+      await page
+        .getByRole('heading', { name: 'Discovered from Traefik' })
+        .evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+    }
     await shot(page, name);
   }
   await page.goto('/#/ip-lists');

@@ -55,8 +55,11 @@ check "one engine call, never two" test "$(engine_calls "$m")" = 1
 check "plugin logged that the app's settings were not applied" \
   sh -c 'docker compose logs traefik 2>&1 | grep -q "\[waf-labels@docker\] per-app settings not applied"'
 check "openwaf sites: applied settings (settings instance first)" \
-  sites_show "labels: inspected by waf@file; applied: mode=monitor paranoia=2 exclude_rules=913100"
+  sites_show "labels from waf-labels@docker: applied mode=monitor paranoia=2 exclude_rules=913100"
 check "openwaf sites: ignored settings (entrypoint first)" sites_show "already inspected by waf@file"
+# one host, two routers: monitor on bare (labels before the WAF), block on web (the entrypoint WAF first)
+check "openwaf sites: one host, routers in different modes -> mixed" \
+  sites_show "labels.localhost *mixed (block 1, monitor 1) 2 routers, all inspected"
 
 echo "== per-app settings: only with the engine key (anybody reaching the engine directly, an old plugin)"
 backend_config labels.yml
