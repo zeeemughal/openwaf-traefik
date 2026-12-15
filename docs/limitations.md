@@ -1,19 +1,21 @@
 # Known limitations
 
-OpenWAF for Traefik is in early development (current release: 0.1.1). Read this page before you put it in front of
+OpenWAF for Traefik is in early development (current release: 0.1.2). Read this page before you put it in front of
 a real site. Items fixed in a release say so.
 
 !!! danger "Do not put OpenWAF in front of a WordPress site you edit"
-    At the default settings, editing a WordPress site through OpenWAF fails: block editor (Gutenberg) saves,
-    Elementor, saving large menus and WooCommerce products with many variations send request bodies that are too
-    large or have too many fields (see below), and the engine refuses them - **also in monitor mode**. Visitors of
+    At the default settings, editing a WordPress site through OpenWAF fails in block mode: block editor
+    (Gutenberg) saves, Elementor, saving large menus and WooCommerce products with many variations send request
+    bodies that are too large or have too many fields (see below), and several CRS rules match editor content.
+    Since 0.1.2 you can raise the body limits for the editor paths, and monitor mode only logs them; the CRS
+    matches remain. Visitors of
     the site are mostly not affected; the people who edit it are. Presets for common apps (WordPress first) are
     planned.
 
 ## 1. Large request bodies are refused
 
-Request bodies are inspected completely up to a limit; a larger body or one with too many fields is refused. The
-defaults are the engine image's own limits:
+Request bodies are inspected completely up to a limit; in block mode a larger body or one with too many fields is
+refused. The defaults are the engine image's own limits:
 
 | Request | Limit (default) | Answer |
 |---|---|---|
@@ -25,10 +27,11 @@ defaults are the engine image's own limits:
 For file uploads (multipart with files) the 128 KiB limit counts only the parts that are not files: a 5 MB upload
 works.
 
-**Up to 0.1.1** these limits were the engine's own, also enforced in monitor mode, and could only be raised for all
-sites at once in `deploy/.env`. **Since the next release** they are set in `openwaf.yml`, globally, per site and per
-path (up to 1 MiB / 5000 fields), and monitor mode only logs them: see
-[Body size and field limits](guides/body-limits.md). Raise them only on the paths that need it - larger bodies cost
+**Since 0.1.2** they are set in `openwaf.yml`, globally, per site and per path (up to 1 MiB / 5000 fields), and
+**monitor mode only logs them** ("monitor mode: would be blocked") - with one exception: a multipart body whose
+non-file part is above the engine's ceiling (the highest configured `body_bytes`) still gets the engine's `413`. See
+[Body size and field limits](guides/body-limits.md). **Up to 0.1.1** the limits were the engine's own, also
+enforced in monitor mode, and could only be raised for all sites at once in `deploy/.env`. Raise them only on the paths that need it - larger bodies cost
 engine memory and time. A site switched `off` (`openwaf site set <host> --mode off`) is not affected by them - but it
 is not inspected at all either.
 
@@ -39,7 +42,7 @@ Text fields from about 350 KB exceed the engine's regex limit and are then block
 
 Because of limit 1, the block editor, Elementor, large menus and WooCommerce products with many variations fail when
 you save them. Normal page views, comments and logins work. **Do not put OpenWAF in front of a WordPress site you
-edit.** Path limits per site (next release) help with the size; several CRS rules also block WordPress editing, and
+edit.** Path limits per site (since 0.1.2) help with the size; several CRS rules also block WordPress editing, and
 presets per app (WordPress, then other common apps) are planned.
 
 ## 3. Early development: test in monitor mode first

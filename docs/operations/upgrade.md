@@ -44,7 +44,7 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.1
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.2
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -105,7 +105,7 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
-## Upgrading from 0.1.1 to the next release
+## Upgrading from 0.1.1 to 0.1.2
 
 - **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself
   ([`limits`](../reference/configuration.md#limits-request-body-limits)); with the backend,
@@ -115,10 +115,13 @@ start (its internal router starts before the file provider has loaded); ignore t
 - **Monitor mode no longer refuses large bodies**; it logs them. Check the logs (category "Body limit" / "Too many
   fields") before switching a site to block.
 - `engine/waf-vhosts.conf` changed (the gate judges the raw request path): the `--force-recreate openwaf-engine` step
-  below loads it. With the old file no path limit is raised (the site's limit applies).
+  [above](#steps) loads it. **Do not skip that step for 0.1.2**: its `up -d` does not re-create the engine (the
+  engine's compose settings did not change). With the old file no path limit is raised (the site's limit applies).
+- **The first limit change writes `limits:`** at the top level and under every site of `openwaf.yml` (the preview's
+  diff does not show that); 0.1.1 refuses such a file - see the rollback note below.
 - **Rolling back to 0.1.1:** 0.1.1 refuses an `openwaf.yml` with `limits:` (unknown keys are errors), and every change
-  made with the new version writes `limits:` for the global settings and every site. Remove those keys (or restore
-  your copy of the file) before you start the 0.1.1 backend.
+  made with 0.1.2 writes `limits:` for the global settings and every site. Remove those keys (or restore your copy
+  of the file) before you start the 0.1.1 backend - see [Roll back](#roll-back) for the check.
 
 ## Upgrading an install from before 0.1.0
 
@@ -132,7 +135,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.1` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.2` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
@@ -164,6 +167,19 @@ Other changes in 0.1.0:
 - The engine's rate-limit counters always start from zero when the engine container restarts.
 
 ## Roll back
+
+!!! warning "Back to 0.1.1 from 0.1.2"
+    First remove every `limits:` mapping - at the top level **and** under each site - from
+    `data/backend/openwaf.yml` (or restore your copy of the file). Then check the file with the **released** 0.1.1
+    image:
+
+    ```sh
+    docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.1
+    docker run --rm -i --entrypoint openwaf ghcr.io/zeeemughal/openwaf-backend:0.1.1 validate - < data/backend/openwaf.yml
+    ```
+
+    Pull it first: if you built from source, your local `:0.1.1` tag may be a newer build, which accepts
+    `limits:` and so proves nothing.
 
 Rolling back from 0.1.x to a version before 0.1.0 brings back an engine without the key gate and a plugin that ignores
 `engineKeyFile`; rolling forward again has the same `511` window as the upgrade. As for the upgrade, take the WAF

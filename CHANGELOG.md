@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.2` and `ghcr.io/zeeemughal/openwaf-ui:0.1.2`
+  (`deploy/docker-compose.yml`); the engine image is unchanged.
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.** `plugin/` has not
+  changed since 0.1.1.
+- Upgrade: `git checkout v0.1.2`, pull the images, `docker compose up -d`, then
+  `docker compose up -d --force-recreate openwaf-engine` (it loads the changed `engine/waf-vhosts.conf`; the engine's
+  settings did not change, so `up -d` alone does not re-create it), `openwaf apply` - see the upgrade guide. With the
+  backend, `MODSEC_REQ_BODY_NOFILES_LIMIT` / `MODSEC_ARGUMENTS_LIMIT` in `deploy/.env` no longer apply: if you raised
+  them, set `limits:` in `openwaf.yml` instead (below).
+- **Rolling back to 0.1.1:** 0.1.1 refuses an `openwaf.yml` with `limits:` (unknown keys), and changes made with
+  0.1.2 write `limits:` - remove those keys (or restore your copy of the file) before starting the 0.1.1 backend.
+
 ### Added
 - **Request body limits per site and per path** (`openwaf.yml` `limits:`, `sites.<host>.limits`, its `paths:`):
   the non-file body size (`body_bytes`) and the field count (`args`, query + body arguments). Bodies are still
