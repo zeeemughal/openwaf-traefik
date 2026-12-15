@@ -8,7 +8,7 @@ dc() { docker compose "$@"; }
 U=http://127.0.0.1:8000           # protected entrypoint (Traefik -> OpenWAF plugin -> engine)
 BARE=http://127.0.0.1:8001        # entrypoint without WAF (comparison only)
 SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
-TOKEN=e2e-test-token-not-a-secret  # REST API token of the e2e backend (test only)
+TOKEN=e2e-test-token-not-a-secret-0123456789  # REST API token of the e2e backend (test only)
 ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
 WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
 # small helper container (an image the stack pins anyway): runs deploy/engine-key.sh as root, like `sudo` on a server

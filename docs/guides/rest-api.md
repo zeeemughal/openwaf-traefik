@@ -11,14 +11,15 @@ three lines in `deploy/.env`, `docker compose --profile backend --profile ui up 
 ```sh
 OPENWAF_API=on
 OPENWAF_API_TOKEN_FILE=/data/api-token     # a file in data/backend/, at least 16 characters, owned by 999
-OPENWAF_LISTEN_HOST=openwaf-api            # only the UI network; see below
 ```
 
+`deploy/docker-compose.yml` makes the API listen on a Unix socket (`OPENWAF_LISTEN_SOCKET=/run/openwaf/api.sock`) in
+a volume only the backend and the UI container mount: no network, no port. To listen on TCP instead, set
+`OPENWAF_LISTEN_SOCKET=` (empty) and `OPENWAF_LISTEN_HOST`:
 
-| `OPENWAF_LISTEN_HOST` | Who can connect |
+| `OPENWAF_LISTEN_HOST` (with `OPENWAF_LISTEN_SOCKET=`) | Who can connect |
 |---|---|
 | `127.0.0.1` (default) | Only processes inside the backend container. |
-| `openwaf-api` | Only containers on the `openwaf-ui` network (the web UI). |
 | `0.0.0.0` | Every container on every network of the backend, including Traefik's - **on Dokploy that is every app** on `dokploy-network`. Only the token protects it. Avoid. |
 
 The backend's port is not published on the host. The examples below go through the UI container's proxy on

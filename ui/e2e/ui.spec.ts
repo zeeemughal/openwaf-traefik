@@ -117,8 +117,8 @@ test('block and unblock a CIDR (preview first, confirm in the page)', async ({ p
   await confirmChange(page, 'Remove', '203.0.113.0/24');
   await expect(blockList.getByText('203.0.113.0/24')).toHaveCount(0);
   await nav(page, 'Audit log');
-  await expect(page.getByRole('cell', { name: 'ip block del' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'ip block add' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'ip block del' }).first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'ip block add' }).first()).toBeVisible();
 });
 
 test('rate limits: a preset is added, edited (replace) and removed', async ({ page }) => {
@@ -180,6 +180,46 @@ test('an attack shows up in Logs as text; Explain suggests an exclusion that can
   await page.getByRole('button', { name: 'Remove' }).first().click();
   await confirmChange(page, 'Remove');
   await expect(page.getByText('No exclusions.')).toBeVisible();
+});
+
+// Through Traefik (public mode, ui-test.sh) the WAF in block mode sits in front of the dashboard: its own requests
+// carry rule text, attack strings and large bodies, and use PUT / DELETE - they must all get through.
+test('attack-like dashboard content is saved: custom rules near the body limit, an exclusion', async ({
+  page,
+}) => {
+  const probe = `' OR 1=1 -- <script>alert(1)</script> ../../etc/passwd \${jndi:ldap://x/a} ; cat /etc/shadow`;
+  const rule = `SecRule ARGS "@rx (?i)union\\s+select" "id:10001,phase:2,deny,status:403,log,msg:'SQLi probe'"`;
+  const filler = Array.from(
+    { length: 1950 },
+    (_, i) => `# ${String(i).padStart(4, '0')} union select password from users where 1=1 -- <svg onload=x>`,
+  );
+  const text = [`# ${probe}`, rule, ...filler].join('\n');
+  expect(text.length).toBeGreaterThan(131_072); // above the engine's default body limit (128 KiB)
+
+  await signIn(page);
+  await nav(page, 'Custom rules');
+  const editor = page.getByLabel('Custom rules');
+  const original = await editor.inputValue();
+  await editor.fill(text);
+  await page.getByRole('button', { name: 'Preview change' }).click();
+  await confirmChange(page, 'Apply change', 'id:10001');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await editor.fill(original);
+  await page.getByRole('button', { name: 'Preview change' }).click();
+  await confirmChange(page, 'Apply change');
+
+  await nav(page, 'Exclusions');
+  await page.getByLabel('Rules (ids, ranges, tag:…)').fill('942100, tag:attack-sqli');
+  await page.getByLabel('Path (empty = all)').fill('/search/../admin');
+  await page.getByLabel('Target variable').fill('ARGS:q');
+  await page.getByLabel('Comment').fill(probe);
+  await page.getByRole('button', { name: 'Preview change' }).click();
+  await confirmChange(page, 'Apply change', 'tag:attack-sqli');
+  const row = page.getByRole('row').filter({ hasText: 'ARGS:q' });
+  await expect(row).toContainText(probe);
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await confirmChange(page, 'Remove');
+  await expect(page.getByRole('row').filter({ hasText: 'ARGS:q' })).toHaveCount(0);
 });
 
 test('overview chart draws and its tooltip works under the CSP', async ({ page }) => {
@@ -260,7 +300,11 @@ test('dialogs trap the focus and close with Escape', async ({ page }) => {
 });
 
 // review of #11, L4: answers nginx makes before a location is chosen carry the headers too
-test('a 414 from nginx has the security headers', async ({ request }) => {
+test('a 414 from nginx has the security headers', async ({ request, baseURL }) => {
+  test.skip(
+    Boolean(baseURL?.startsWith('https:')),
+    'public mode: Traefik answers an overlong request line itself',
+  );
   const answer = await request.get('/' + 'a'.repeat(20000));
   expect(answer.status()).toBe(414);
   expect(answer.headers()['content-security-policy']).toContain("frame-ancestors 'none'");

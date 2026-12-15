@@ -22,21 +22,22 @@ describe('API client', () => {
     expect(call?.init.redirect).toBe('error');
   });
 
-  it('encodes path segments (CIDRs, hosts, rate limit names with "/")', async () => {
+  it('never puts a "/" of a value into the path: CIDRs and rate limit names go in the query string', async () => {
     const { calls } = fakeBackend({
-      'DELETE /api/ip/block/203.0.113.0/24': { ok: true },
-      'DELETE /api/rate-limits/a/b c': { ok: true },
+      'DELETE /api/ip/block': { ok: true },
+      'DELETE /api/rate-limits': { ok: true },
       'PUT /api/sites/*.example.com': { ok: true },
     });
     const { api } = client();
     await api.removeIp('block', '203.0.113.0/24');
-    await api.removeRateLimit('a/b c');
+    await api.removeRateLimit('a/b c', { dryRun: true });
     await api.setSite('*.example.com', { mode: 'monitor' });
     expect(calls.map((c) => c.url)).toEqual([
-      '/api/ip/block/203.0.113.0%2F24',
-      '/api/rate-limits/a%2Fb%20c',
+      '/api/ip/block?ip=203.0.113.0%2F24',
+      '/api/rate-limits?name=a%2Fb+c&dry_run=true',
       '/api/sites/*.example.com',
     ]);
+    expect(calls.every((c) => !c.path.includes('%2F'))).toBe(true);
     expect(apiPath('explain', '../status')).toBe('/api/explain/..%2Fstatus');
   });
 

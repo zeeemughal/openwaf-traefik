@@ -58,6 +58,7 @@ LIMIT_NO_CL = 4109016  # phase 2: a body without Content-Length -> 400
 LIMIT_NO_CL_MONITOR = 4109017
 LIMIT_PARSE_ARGS_MONITOR = 4109018  # monitor mode: over the engine's field ceiling (logged; 200002 removed)
 LIMIT_PARSE_MONITOR = 4109019  # monitor mode: any other body parse error (logged; 200002 removed)
+UI_API = 4109020  # the web UI's signed-in API requests on its public domain (generator.ui_api_rule)
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)

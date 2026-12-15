@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # OpenWAF for Traefik - optional web UI: the built app served by unprivileged nginx, which also proxies /api/ to the
-# backend (openwaf-backend:8080) on the internal network. Base images pinned by digest (updated by dependabot); the
+# backend through its Unix sockets in /run/openwaf (a volume shared with the backend only). Base images pinned by digest (updated by dependabot); the
 # build stage runs on the build platform (its output is static files).
 FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
 WORKDIR /ui

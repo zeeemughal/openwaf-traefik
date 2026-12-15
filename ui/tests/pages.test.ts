@@ -57,7 +57,7 @@ describe('IP lists', () => {
   it('removing an entry asks first (in-page) and sends the encoded CIDR', async () => {
     const { calls } = fakeBackend({
       'GET /api/config': CONFIG,
-      'DELETE /api/ip/block/203.0.113.0/24': {
+      'DELETE /api/ip/block': {
         ok: true,
         dry_run: true,
         config_hash: 'h',
@@ -71,7 +71,7 @@ describe('IP lists', () => {
     await fireEvent.click(await within(dialog).findByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(2));
     expect(calls.filter((c) => c.method === 'DELETE')[1]?.url).toBe(
-      '/api/ip/block/203.0.113.0%2F24?expect=h',
+      '/api/ip/block?ip=203.0.113.0%2F24&expect=h',
     );
   });
 });

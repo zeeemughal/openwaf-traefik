@@ -17,10 +17,9 @@ Run this in `deploy/` (next to `docker-compose.yml`), with the backend already r
 openssl rand -hex 32 | sudo tee data/backend/api-token >/dev/null
 sudo chown 999:999 data/backend/api-token && sudo chmod 600 data/backend/api-token
 
-# 2. turn the REST API on - listening on the UI network only
+# 2. turn the REST API on (a Unix socket only the UI container can reach)
 sudo tee -a .env >/dev/null <<'EOF'
 OPENWAF_API=on
-OPENWAF_LISTEN_HOST=openwaf-api
 OPENWAF_API_TOKEN_FILE=/data/api-token
 EOF
 
@@ -50,7 +49,8 @@ Sign in with the token (`sudo cat data/backend/api-token`). `OPENWAF_UI_PORT` in
 expected.
 
 **Rotate the token:** write a new one to `data/backend/api-token` and run `docker compose restart openwaf-backend`.
-Open sessions get a 401 and return to the sign-in form.
+Open sessions get a 401 and return to the sign-in form. With the dashboard on a domain, also run
+`docker exec openwaf-backend openwaf apply` (the WAF recognises the dashboard's requests by the token).
 
 ## Pages
 
@@ -109,41 +109,74 @@ The engine still checks the new rules (`httpd -t`) on the real change. If it rej
 previous rules and `openwaf.yml`, and the UI shows the engine's message. Removals and relaxing changes (allow-list
 an IP, monitor mode, labels that may relax protection) have a red confirm button.
 
-## Remote access
+## How the UI reaches the backend
 
-Prefer the SSH tunnel. **Do not publish the UI port on a public address.** If you need it on a domain, put it behind
-Traefik with HTTPS, an IP allowlist **and** a login, e.g. labels on `openwaf-ui` in a `docker-compose.override.yml`:
+The backend's REST API (and MCP over HTTP) listen on **Unix sockets** in a small in-memory volume
+(`openwaf-sockets`, mounted at `/run/openwaf`) that only the backend and the UI container mount. There is no network
+between them and no port: nothing on the Traefik network can connect to the API, and no container there can pose as
+the backend - not even one named `openwaf-backend` or `openwaf-api` (Docker's DNS would hand such a name to the UI
+if the UI looked the backend up by name; it does not).
 
-```yaml
-services:
-  openwaf-ui:
-    networks: [openwaf-ui, traefik]
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
-      - traefik.http.routers.openwaf-ui.rule=Host(`waf.example.com`)
-      - traefik.http.routers.openwaf-ui.entrypoints=websecure
-      - traefik.http.routers.openwaf-ui.tls=true
-      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-ips,openwaf-ui-sso,openwaf-ui-hsts
-      - traefik.http.middlewares.openwaf-ui-ips.ipallowlist.sourcerange=192.0.2.0/24,198.51.100.7
-      # a cookie-based login in front (Authelia, oauth2-proxy, ...); see their docs for the address
-      - traefik.http.middlewares.openwaf-ui-sso.forwardauth.address=http://authelia:9091/api/authz/forward-auth
-      # HSTS belongs here, where the UI is served over HTTPS (nginx in the container only speaks HTTP)
-      - traefik.http.middlewares.openwaf-ui-hsts.headers.stsSeconds=31536000
-      - traefik.http.services.openwaf-ui.loadbalancer.server.port=8080
+## Publish the dashboard on a domain
+
+Prefer the SSH tunnel. **Never publish the UI port on a public address.** To use the dashboard on a domain like any
+Dokploy app, add `docker-compose.ui-public.yml`: the UI joins the Traefik network with Traefik labels - HTTPS with
+your certificate resolver, HSTS, a redirect from HTTP, and an optional client IP allowlist. The backend is on the
+Traefik network too (it reads Traefik's API and checks the engine), but its API has no TCP listener there: only the
+socket.
+
+```sh
+# in deploy/: the domain's DNS record points to this server
+sudo tee -a .env >/dev/null <<'EOF'
+OPENWAF_UI_DOMAIN=waf.example.com
+OPENWAF_UI_ALLOW_IPS=203.0.113.7,198.51.100.0/24
+COMPOSE_FILE=docker-compose.yml:docker-compose.ui-public.yml
+EOF
+docker compose --profile backend --profile ui up -d
+docker exec openwaf-backend openwaf apply          # the rules for the dashboard's own API requests (below)
 ```
 
-- Use a **cookie-based** login (forward auth). HTTP basic auth (`basicauth`) does not work in front of the UI: the UI
-  sends its own `Authorization: Bearer` header to `/api/`, which replaces the browser's basic credentials, so Traefik
-  would answer every API call with 401.
-- Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets; in
-  [`.env`](../reference/environment.md#set-backend-variables)) so the audit trail records
-  `user@address` instead of the UI container's address.
-- Once the UI joins the Traefik network, its `/api/` proxy can be reached by every container on that network. Then
-  only the API token protects it (as it would with `OPENWAF_LISTEN_HOST=0.0.0.0`).
-- The UI then sits behind OpenWAF itself: custom rules, exclusions and YAML you send look like attacks. Give the UI
-  host its own settings (`openwaf site set waf.example.com --mode monitor`, or an exclusion for its `/api/` path).
-  The IP allowlist and the login are what protect it.
+`COMPOSE_FILE` in `.env` makes every later `docker compose` command in `deploy/` use both files (add
+`:docker-compose.build.yml` or `:docker-compose.mcp.yml` the same way). Without `OPENWAF_UI_DOMAIN` the file refuses
+to start; without the file nothing changes for the tunnel setup.
+
+| `.env` | Default | Meaning |
+|---|---|---|
+| `OPENWAF_UI_DOMAIN` | - (required) | The dashboard's domain. |
+| `OPENWAF_UI_ALLOW_IPS` | every address | Only these clients (comma-separated addresses / CIDRs; Traefik `ipAllowList`). **Set it.** Behind a CDN or another proxy Traefik sees the proxy's address: list those, or leave it empty and use a login (below). |
+| `OPENWAF_UI_CERTRESOLVER` | `letsencrypt` | Traefik's certificate resolver (Dokploy's is `letsencrypt`). |
+| `OPENWAF_UI_ENTRYPOINT` / `OPENWAF_UI_HTTP_ENTRYPOINT` | `websecure` / `web` | Traefik's HTTPS and HTTP entrypoints (Dokploy's names). HTTP only redirects to HTTPS. |
+| `OPENWAF_UI_MIDDLEWARES` | - | More Traefik middlewares on the HTTPS router, e.g. a cookie-based login: `authelia@docker`. |
+
+**What you give up - read this before you publish it:**
+
+- **On the Traefik network, the token is the only gate.** Every app container on that network (on Dokploy: every
+  app) can send requests straight to `openwaf-ui:8080/api/` - past Traefik, the WAF and the IP allowlist. Without
+  the API token they get `401` and nothing else, but the token is then all that protects the API. Use a long random
+  token (the `openssl rand -hex 32` above; with `OPENWAF_UI_DOMAIN` the backend refuses a token shorter than 32
+  characters) and rotate it if in doubt. There is no network-level fix: Traefik and the
+  apps share that network, and Traefik's address on it is not fixed.
+- **From the internet, the IP allowlist and HTTPS** come first. With an empty `OPENWAF_UI_ALLOW_IPS` anyone can reach
+  the sign-in page and try tokens; add a login (`OPENWAF_UI_MIDDLEWARES`) if you cannot list your addresses. Use a
+  **cookie-based** login (forward auth, e.g. Authelia, oauth2-proxy): HTTP basic auth does not work in front of the
+  UI - the UI sends its own `Authorization: Bearer` header to `/api/`, which replaces the browser's basic
+  credentials. Set `OPENWAF_API_ACTOR_HEADER=Remote-User` (the header your login proxy sets) so the audit trail
+  records the user.
+- **The dashboard sits behind OpenWAF.** Its requests carry ModSecurity rules, exclusions and attack-looking samples,
+  and use `PUT` / `DELETE`. With `OPENWAF_UI_DOMAIN` set, the generated rules (`openwaf apply`) let exactly the
+  dashboard's signed-in API requests through: on that host, for `/api/...` with `Authorization: Bearer <the API
+  token>` - the real token, compared by its SHA-1 digest (the token itself is never written into a rule; the digest
+  is in the rule files, so it is only safe for a long random token) - the
+  request body is not inspected (only the backend reads it), `PUT` / `DELETE` are allowed and the body limit is the
+  UI's own 1 MiB. The request line, query string and headers of those requests, the static app, and every request
+  without the real token are inspected like any site's - in block mode too. `openwaf status` shows "rules NOT in
+  sync" until you apply after changing the domain **or rotating the token**.
+- **MCP stays on the SSH tunnel.** `/mcp` through the domain answers `421` (the MCP Host check accepts only the
+  tunnel's `127.0.0.1:8090`).
+- **Credentials stay out of the logs.** The engine masks `Authorization` (and `Proxy-Authorization`) in the request
+  headers of its audit log for every site, and the backend never stores those headers. A rule that matches inside the
+  header value would still quote the matched part in its message (a random hex token matches no CRS rule). Traefik's
+  access log records no request headers by default - keep it that way.
 
 How the UI is secured (token handling, headers, container hardening): [Security model](../architecture/security-model.md#web-ui).
 For developers: [Development](../architecture/development.md#web-ui).

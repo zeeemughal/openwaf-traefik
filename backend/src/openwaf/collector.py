@@ -99,6 +99,8 @@ CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 # a repeat hit of a rate limit (no rule message): its counter variable (older versions: IP:rl<hash>_c / _ban)
 RATE_REPEAT_RE = re.compile(r"\b(?:IP|RESOURCE|SESSION|USER):rl[0-9a-f]+(?:_(?:c|ban))?\b", re.I)
 SECRET_HEADER = "x-openwaf-key"  # the plugin's engine key (enginekey.py)
+# never stored, whatever the engine logged: the engine key and credentials (the web UI's API token, Basic auth)
+SECRET_HEADERS = frozenset({SECRET_HEADER, "authorization", "proxy-authorization"})
 # the engine's answer to a request without a valid engine key (ruleids.ENGINE_AUTH_STATUS, reserved for that rule):
 # its sender is not the plugin, so its address (X-Real-Ip) and content are made up - never stored. The rule writes no
 # audit log entry at all; this is the defence in depth (hand-written rules, SecAuditEngine forced on). The response
@@ -370,7 +372,7 @@ def store(
         body = body[:MAX_BODY] + "\n... [truncated]"
     headers = request.get("headers", {})
     if isinstance(headers, dict):  # the engine masks it already (sanitiseRequestHeader); never store it anyway
-        headers = {k: ("(removed)" if str(k).lower() == SECRET_HEADER else v) for k, v in headers.items()}
+        headers = {k: ("(removed)" if str(k).lower() in SECRET_HEADERS else v) for k, v in headers.items()}
     detail = {
         "transaction": transaction,
         "request": {"request_line": line, "headers": headers, "body": body or ""},

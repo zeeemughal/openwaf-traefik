@@ -23,7 +23,14 @@ services:
       # the WAF without the buffering middleware (Traefik's buffering holds whole responses: no server-sent events)
       - --entrypoints.stream.address=:82
       - --entrypoints.stream.http.middlewares=waf@file
-    ports: ["8000:80", "8001:81", "8002:82"]
+      # HTTPS like a Dokploy server (the web UI on a domain, ui-test.sh): the WAF on it, Traefik's default certificate
+      # (the resolver's CA is unreachable on purpose: no certificate is ever requested from Let's Encrypt)
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.middlewares=bodylimit@file,waf@file
+      - --certificatesresolvers.letsencrypt.acme.storage=/tmp/acme.json
+      - --certificatesresolvers.letsencrypt.acme.caserver=https://127.0.0.1:9/directory
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+    ports: ["8000:80", "8001:81", "8002:82", "8443:443"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./run/dynamic:/dynamic:ro
@@ -135,7 +142,7 @@ services:
     build: ../../backend
     environment:
       - OPENWAF_API=on
-      - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret
+      - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret-0123456789
       - OPENWAF_LISTEN_HOST=0.0.0.0
       - OPENWAF_TRAEFIK_API=http://traefik:8080
       - OPENWAF_TEST_URL=http://traefik

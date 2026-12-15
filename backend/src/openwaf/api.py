@@ -309,8 +309,10 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     def ip_add(list_name: IpList, body: IpBody, svc: Service = Depends(change)) -> Any:
         return svc.ip(list_name, "add", body.ip)
 
-    @app.delete("/api/ip/{list_name}/{ip:path}")
-    def ip_del(list_name: IpList, ip: str, svc: Service = Depends(change)) -> Any:
+    # what is removed goes in the query string, never in the path: a CIDR's "/" would be %2F there, and the engine
+    # answers 404 to %2F in a path (a public dashboard is behind the WAF)
+    @app.delete("/api/ip/{list_name}")
+    def ip_del(list_name: IpList, ip: str = Query(..., min_length=1), svc: Service = Depends(change)) -> Any:
         return svc.ip(list_name, "del", ip)
 
     @app.post("/api/exclusions")
@@ -340,8 +342,8 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         body = body or PresetBody()
         return svc.rate_preset(preset, body.site, body.name, replace=body.replace)
 
-    @app.delete("/api/rate-limits/{name:path}")  # names may contain "/"
-    def rate_remove(name: str, svc: Service = Depends(change)) -> Any:
+    @app.delete("/api/rate-limits")  # names may contain "/": in the query string (see ip_del)
+    def rate_remove(name: str = Query(..., min_length=1), svc: Service = Depends(change)) -> Any:
         return svc.rate_remove(name)
 
     @app.get("/api/limits")

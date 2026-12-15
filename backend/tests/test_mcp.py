@@ -135,12 +135,13 @@ def test_the_documented_mcp_http_setup(basic_config):
     with open(os.path.join(root, "deploy", "docker-compose.mcp.yml")) as f:
         backend = yaml.safe_load(f)["services"]["openwaf-backend"]
     env = dict(item.split("=", 1) for item in backend["environment"])
-    assert "ports" not in backend and env["OPENWAF_MCP_HOST"] == "openwaf-api"  # never on the Traefik network
+    # a Unix socket in the volume shared with the UI only: never on a network
+    assert "ports" not in backend and env["OPENWAF_MCP_SOCKET"] == "/run/openwaf/mcp.sock"
     with open(os.path.join(root, "ui", "nginx", "default.conf")) as f:
         nginx = f.read()
     mcp = nginx[nginx.index("location = /mcp {") :]
     mcp = mcp[: mcp.index("}")]
-    assert f"http://openwaf-backend:{env['OPENWAF_MCP_PORT']};" in mcp and "proxy_set_header Host $http_host;" in mcp
+    assert "proxy_pass http://unix:/run/openwaf/mcp.sock;" in mcp and "proxy_set_header Host $http_host;" in mcp
     allowed = re.sub(r"\$\{OPENWAF_UI_PORT:-(\d+)\}", r"\1", env["OPENWAF_MCP_ALLOWED_HOSTS"]).split(",")
     assert allowed == ["127.0.0.1:8090", "localhost:8090"]  # the UI's port (the SSH tunnel)
     basic_config.mcp_host = "127.0.0.1"
@@ -165,6 +166,9 @@ def test_the_documented_mcp_http_setup(basic_config):
         assert tunnel.status_code == 200, tunnel.text
         rebound = httpx.post(url, json=init, headers={**headers, "Host": "attacker.example:8090"})
         assert rebound.status_code in (400, 403, 421), rebound.status_code  # a DNS-rebinding page
+        # the dashboard's public domain (docker-compose.ui-public.yml): MCP stays on the SSH tunnel
+        public = httpx.post(url, json=init, headers={**headers, "Host": "waf.example.com"})
+        assert public.status_code == 421, public.status_code
     finally:
         srv.should_exit = True
         t.join(5)

@@ -34,7 +34,7 @@ flowchart LR
     T --> P[Plugin]
     P -- "request copy + engine key" --> E[Engine]
     B[Backend] -- "rule files" --> E
-    U[Web UI] -- "token, UI network only" --> B
+    U[Web UI] -- "token, Unix socket (no network)" --> B
     A([Admin]) -- "docker exec / SSH tunnel" --> B
     A --> U
 ```
@@ -46,7 +46,7 @@ flowchart LR
 | Plugin → engine | Engine unreachable or key refused: `502` by default (`failOpen: false`). |
 | Backend → engine | Shared files only, no Docker socket. Rules are tested with `httpd -t` before a graceful reload; an invalid set is rolled back. Every apply checks that the running engine refuses requests without the key (and rolls back if not). Custom rules are an allowlist of plain directives (one per line, no `exec:`, no file operators, no OpenWAF / CRS id ranges, no `status:511`). |
 | Admin → backend | CLI through `docker exec` (no port). REST API and MCP over HTTP are **off** unless enabled, need a bearer token (compared in constant time), and listen on `127.0.0.1` unless configured. |
-| UI → backend | The API listens only on the UI network (`OPENWAF_LISTEN_HOST=openwaf-api`); containers on the Traefik network cannot connect. |
+| UI → backend | The API is a Unix socket in a volume only the backend and the UI mount: no network, no port, no name to look up - no container on the Traefik network can connect to it or pose as it. With the dashboard on a domain, app containers on the Traefik network can reach the UI container directly; the token is the gate there ([Web UI](../guides/web-ui.md#publish-the-dashboard-on-a-domain)). |
 
 ## Design choices
 
@@ -141,10 +141,13 @@ any address. How to set it up: [Engine key guide](../guides/engine-key.md).
 - **Separate container, same origin.** `openwaf-ui` is nginx (official `nginxinc/nginx-unprivileged` image, pinned by
   digest) serving the built app and proxying `/api/` to the backend. The browser only talks to the UI's origin: the
   backend needs no CORS and no published port.
-- **The API is reachable by the UI only.** The UI is the only other container on the `openwaf-ui` network, and
-  `OPENWAF_LISTEN_HOST=openwaf-api` makes the API listen on that network's address only - containers on the Traefik
-  network cannot connect (the UI e2e test checks this). With `0.0.0.0` the API would also listen on the Traefik
-  network, still behind the token.
+- **The API is reachable by the UI only.** It listens on a Unix socket in the `openwaf-sockets` volume, which only
+  the backend and the UI container mount; nginx connects to the socket, never to a container name. A name would not
+  be safe once the UI is also on the Traefik network (a public domain): Docker's DNS answers from the network that
+  sorts first, and a container there named or aliased `openwaf-backend` / `openwaf-api` (or `<name>.<network>`)
+  would get the UI's requests and the token. The UI e2e test runs such decoys and checks they receive nothing. With
+  `OPENWAF_LISTEN_SOCKET=` and `OPENWAF_LISTEN_HOST=0.0.0.0` the API would listen on the Traefik network, behind the
+  token only.
 - **Token login, no accounts.** The token is the backend's `OPENWAF_API_TOKEN`; whoever has it has full control of
   the WAF. The UI keeps it in `sessionStorage` (this tab only, gone when the tab closes; never `localStorage` or a
   cookie), sends it as a bearer token, never logs it. A 401 signs out.

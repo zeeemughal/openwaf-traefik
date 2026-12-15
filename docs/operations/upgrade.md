@@ -105,6 +105,18 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
+## Upgrading from 0.1.2 to 0.1.3
+
+- **The REST API (and MCP over HTTP) listen on a Unix socket** shared with the web UI container
+  (`openwaf-sockets` volume) instead of the `openwaf-ui` network. `OPENWAF_LISTEN_HOST=openwaf-api` and
+  `OPENWAF_MCP_HOST=openwaf-api` in `deploy/.env` are no longer used - remove them. `docker compose ... up -d`
+  re-creates the backend and the UI (the backend leaves the `openwaf-ui` network). If you reach the API over TCP
+  with your own setup, set `OPENWAF_LISTEN_SOCKET=` (empty) in `.env`.
+- REST API: `DELETE /api/ip/{list}/{ip}` and `DELETE /api/rate-limits/{name}` are now `DELETE /api/ip/{list}?ip=...`
+  and `DELETE /api/rate-limits?name=...` (update your own scripts; the UI, CLI and MCP need nothing).
+- The dashboard can now be published on a domain: [Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain)
+  (it replaces the hand-written Traefik labels of earlier versions' "Remote access" section).
+
 ## Upgrading from 0.1.1 to 0.1.2
 
 - **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself

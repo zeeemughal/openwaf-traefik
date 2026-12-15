@@ -44,7 +44,9 @@ def test_changes(client, basic_config, watcher):
     r = client.put("/api/sites/shop.example.com", headers=H, json={"mode": "monitor"})
     assert r.status_code == 200 and r.json()["apply"]["result"] == "reloaded"
     assert client.post("/api/ip/block", headers=H, json={"ip": "203.0.113.0/24"}).status_code == 200
-    assert client.delete("/api/ip/block/203.0.113.0/24", headers=H).status_code == 200
+    assert client.delete("/api/ip/block", params={"ip": "203.0.113.0/24"}, headers=H).status_code == 200
+    assert client.delete("/api/ip/block", headers=H).status_code == 422  # the entry is required
+    assert client.delete("/api/ip/block/203.0.113.0/24", headers=H).status_code in (404, 405)  # no path form
     assert client.post("/api/ip/block", headers=H, json={"ip": "x"}).status_code == 409
     assert client.post("/api/ip/other", headers=H, json={"ip": "203.0.113.1"}).status_code == 422
     assert (

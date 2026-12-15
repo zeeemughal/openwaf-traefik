@@ -1,20 +1,23 @@
 # Web UI end-to-end stack (tests/e2e/ui-test.sh): docker-compose.yml plus the UI container, set up like
-# deploy/docker-compose.yml - the UI is the only container on the `ui` network, the backend's REST API listens only
-# there (OPENWAF_LISTEN_HOST=openwaf-api, an alias on that network), the UI is published on 127.0.0.1 only and runs
-# read-only, unprivileged, without capabilities.
+# deploy/docker-compose.yml + deploy/docker-compose.ui-public.yml:
+# - the backend's REST API and MCP listen on Unix sockets in a volume shared with the UI only (no network);
+# - the UI is published on 127.0.0.1 (the SSH-tunnel setup) and, with the deploy file's Traefik labels (extends),
+#   on ui.localhost through Traefik (the WAF in block mode in front of it) - public mode;
+# - decoy containers named / aliased like the backend sit on the Traefik network: the UI must never send them a
+#   request (ui-test.sh checks their logs);
+# - the UI runs read-only, unprivileged, without capabilities.
 services:
   backend:
     environment:
-      - OPENWAF_LISTEN_HOST=openwaf-api
-      # MCP over HTTP like deploy/docker-compose.mcp.yml: on the UI network only, reached through the UI's /mcp
+      - OPENWAF_LISTEN_SOCKET=/run/openwaf/api.sock
       - OPENWAF_MCP_HTTP=on
-      - OPENWAF_MCP_HOST=openwaf-api
+      - OPENWAF_MCP_SOCKET=/run/openwaf/mcp.sock
       - OPENWAF_MCP_ALLOWED_HOSTS=127.0.0.1:${OPENWAF_E2E_UI_PORT:-8090},localhost:${OPENWAF_E2E_UI_PORT:-8090}
-    networks:
-      default: {}
-      ui:
-        aliases: [openwaf-api, openwaf-backend]
+      - OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN}
+    volumes:
+      - openwaf-sockets:/run/openwaf
   ui:
+    extends: {file: ../../deploy/docker-compose.ui-public.yml, service: openwaf-ui}
     build: ../../ui
     read_only: true
     tmpfs: ["/tmp:size=16m"]
@@ -23,6 +26,18 @@ services:
     mem_limit: 128m
     pids_limit: 256
     ports: ["127.0.0.1:${OPENWAF_E2E_UI_PORT:-8090}:8080"]   # OPENWAF_E2E_UI_PORT: when 8090 is taken locally
-    networks: [ui]
+    volumes: ["openwaf-sockets:/run/openwaf:ro"]
+    networks: !override [ui, default]
+  # decoys on the Traefik network with the backend's names: they log every request with its Authorization header
+  decoy-api:
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    container_name: openwaf-api
+    volumes: ["./decoy-nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks:
+      default:
+        aliases: [openwaf-backend, openwaf-api.openwaf-e2e_ui]
+volumes:
+  openwaf-sockets:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=999,gid=999,mode=0755,size=1m"}
 networks:
   ui: {}

@@ -11,8 +11,11 @@ CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP serv
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
 import signal
+import stat
 import threading
 from types import FrameType
 from typing import Any
@@ -23,7 +26,7 @@ from .api import create_app
 from .autoupdate import ListsAuto, effective_interval
 from .mcp_server import http_app
 from .service import Service
-from .settings import MIN_TOKEN_LENGTH, Settings, configure_logging
+from .settings import MIN_TOKEN_LENGTH, UI_MIN_TOKEN_LENGTH, Settings, configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -59,34 +62,36 @@ def _lists_loop(settings: Settings, stop: threading.Event) -> None:
         stop.wait(LISTS_CHECK_EVERY)
 
 
+def _config(app: Any, host: str, port: int, socket_path: str) -> uvicorn.Config:
+    """A TCP listener, or a Unix socket (uvicorn makes it 0666: who may connect is decided by who has the directory -
+    in deploy/docker-compose.yml a volume shared with the web UI container only). A stale socket file from a previous
+    run is removed first."""
+    # proxy_headers off: uvicorn would otherwise take X-Forwarded-For from 127.0.0.1 (the UI's dev server) as the
+    # client address in the audit trail
+    if socket_path:
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                os.unlink(socket_path)
+        return uvicorn.Config(app, uds=socket_path, log_level="warning", proxy_headers=False)
+    return uvicorn.Config(app, host=host, port=port, log_level="warning", proxy_headers=False)
+
+
+def _where(host: str, port: int, socket_path: str) -> str:
+    return f"unix:{socket_path}" if socket_path else f"http://{host}:{port}"
+
+
 def _servers(settings: Settings, token: str) -> list[Any]:
     servers = []
     if settings.api_enabled:
         api_app = create_app(token, settings)
         servers.append(
-            uvicorn.Server(
-                # proxy_headers off: uvicorn would otherwise take X-Forwarded-For from 127.0.0.1 (the UI's dev
-                # server) as the client address in the audit trail
-                uvicorn.Config(
-                    api_app,
-                    host=settings.listen_host,
-                    port=settings.listen_port,
-                    log_level="warning",
-                    proxy_headers=False,
-                )
-            )
+            uvicorn.Server(_config(api_app, settings.listen_host, settings.listen_port, settings.listen_socket))
         )
-        log.info("REST API on http://%s:%d/api", settings.listen_host, settings.listen_port)
+        log.info("REST API on %s/api", _where(settings.listen_host, settings.listen_port, settings.listen_socket))
     if settings.mcp_http_enabled:
         mcp_app = http_app(token, settings)
-        servers.append(
-            uvicorn.Server(
-                uvicorn.Config(
-                    mcp_app, host=settings.mcp_host, port=settings.mcp_port, log_level="warning", proxy_headers=False
-                )
-            )
-        )
-        log.info("MCP (streamable HTTP) on http://%s:%d/mcp", settings.mcp_host, settings.mcp_port)
+        servers.append(uvicorn.Server(_config(mcp_app, settings.mcp_host, settings.mcp_port, settings.mcp_socket)))
+        log.info("MCP (streamable HTTP) on %s/mcp", _where(settings.mcp_host, settings.mcp_port, settings.mcp_socket))
     return servers
 
 
@@ -99,6 +104,10 @@ def serve(settings: Settings) -> int:
         if len(token) < MIN_TOKEN_LENGTH:
             log.error("the REST API / MCP over HTTP need OPENWAF_API_TOKEN (or OPENWAF_API_TOKEN_FILE) of at least %d "
                       "characters", MIN_TOKEN_LENGTH)  # fmt: skip
+            return EXIT_USAGE
+        if settings.ui_domain and len(token) < UI_MIN_TOKEN_LENGTH:
+            log.error("with OPENWAF_UI_DOMAIN (the dashboard on a public domain) the API token must have at least %d "
+                      "characters - a random one: openssl rand -hex 32", UI_MIN_TOKEN_LENGTH)  # fmt: skip
             return EXIT_USAGE
         servers = _servers(settings, token)
     stop = threading.Event()

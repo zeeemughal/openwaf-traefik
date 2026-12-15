@@ -178,8 +178,10 @@ export function createApi(options: ApiOptions) {
       request<ChangeResult>('DELETE', apiPath('sites', host), { query: changeQuery(opts) }),
     addIp: (list: IpListName, ip: string, opts: ChangeOptions = {}) =>
       request<ChangeResult>('POST', apiPath('ip', list), { body: { ip }, query: changeQuery(opts) }),
+    // what is removed goes in the query string: a CIDR's or a name's "/" would be %2F in the path, which the WAF
+    // engine refuses (404) - the dashboard may be behind it
     removeIp: (list: IpListName, ip: string, opts: ChangeOptions = {}) =>
-      request<ChangeResult>('DELETE', apiPath('ip', list, ip), { query: changeQuery(opts) }),
+      request<ChangeResult>('DELETE', apiPath('ip', list), { query: { ip, ...changeQuery(opts) } }),
     addExclusion: (exclusion: ExclusionInput, opts: ChangeOptions = {}) =>
       request<ChangeResult>('POST', '/api/exclusions', { body: exclusion, query: changeQuery(opts) }),
     /** `expected`: the exclusion shown at `index` - refused if another one is there now. */
@@ -198,7 +200,7 @@ export function createApi(options: ApiOptions) {
         query: changeQuery(opts),
       }),
     removeRateLimit: (name: string, opts: ChangeOptions = {}) =>
-      request<ChangeResult>('DELETE', apiPath('rate-limits', name), { query: changeQuery(opts) }),
+      request<ChangeResult>('DELETE', '/api/rate-limits', { query: { name, ...changeQuery(opts) } }),
     setLabels: (labels: LabelsInput, opts: ChangeOptions = {}) =>
       request<ChangeResult>('PUT', '/api/labels', { body: labels, query: changeQuery(opts) }),
     /**
