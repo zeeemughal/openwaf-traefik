@@ -8,6 +8,8 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+from .util import norm_host
+
 DEFAULT_DATA = "/data"
 DEFAULT_ENGINE_RULES_DIR = "/etc/modsecurity.d/owasp-crs/plugins"
 TRUE_WORDS = ("1", "on", "true", "yes")
@@ -60,6 +62,11 @@ class Settings:
     mcp_host: str = "127.0.0.1"  # MCP over streamable HTTP
     mcp_port: int = 8081
     mcp_allowed_hosts: list[str] = field(default_factory=list)  # DNS-rebinding Host allowlist for MCP over HTTP
+    # Unix sockets instead of TCP (the web UI container connects through a volume shared with it only - no network,
+    # so no container name on the Traefik network can stand in for the backend): "" = TCP (listen_host / mcp_host)
+    listen_socket: str = ""
+    mcp_socket: str = ""
+    ui_domain: str = ""  # the web UI's public domain (docker-compose.ui-public.yml): its API's request bodies
     collect_interval: float = 10.0
     lists_update_interval: float = 86400.0  # `openwaf serve`: automatic list updates, seconds (0 = off)
     lists_update_jitter: float = 3600.0  # random extra delay, seconds
@@ -93,6 +100,9 @@ class Settings:
             mcp_host=_env("OPENWAF_MCP_HOST", listen_host),
             mcp_port=int(_env("OPENWAF_MCP_PORT", "8081")),
             mcp_allowed_hosts=_env_list("OPENWAF_MCP_ALLOWED_HOSTS"),
+            listen_socket=_env("OPENWAF_LISTEN_SOCKET"),
+            mcp_socket=_env("OPENWAF_MCP_SOCKET"),
+            ui_domain=norm_host(_env("OPENWAF_UI_DOMAIN")),
             collect_interval=float(_env("OPENWAF_COLLECT_INTERVAL", "10")),
             lists_update_interval=float(_env("OPENWAF_LISTS_UPDATE_INTERVAL", "86400")),
             lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),

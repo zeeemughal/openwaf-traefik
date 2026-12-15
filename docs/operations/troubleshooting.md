@@ -201,7 +201,9 @@ and **its own Traefik network** (`TRAEFIK_NETWORK`, a second Traefik): two engin
 | `Permission denied` on the key file during `openwaf apply` | The key folder and file must belong to 999: `sudo chown -R 999:999 <key folder>`. |
 | Traefik reports the `openwaf` middleware as broken after an upgrade | It still has the removed `engineKey` option: use `engineKeyFile` ([Upgrade](upgrade.md#upgrading-an-install-from-before-010)). |
 | Label settings shown as `ignored` in `openwaf sites` | OpenWAF is on the entrypoint, or the inspecting middleware has no `engineKeyFile`: [Per-app settings](../guides/per-app-labels.md). |
-| Web UI: every call 401 | Wrong token, or the token was rotated: sign in again. Behind basic auth? Use a cookie-based login ([Web UI](../guides/web-ui.md#remote-access)). |
+| Web UI: every call 401 | Wrong token, or the token was rotated: sign in again. Behind basic auth? Use a cookie-based login ([Web UI](../guides/web-ui.md#publish-the-dashboard-on-a-domain)). |
+| Web UI: every API call 502 | The backend is not running, or its API is off (`OPENWAF_API=on`), or it listens on TCP (`OPENWAF_LISTEN_SOCKET` empty in `.env`): the UI reaches it only through the socket in the `openwaf-sockets` volume. |
+| Dashboard on a domain: `403` on saving rules or removing an entry | `OPENWAF_UI_DOMAIN` is not set for the backend, or the rules were not applied after setting it (`openwaf status`: rules NOT in sync): `docker exec openwaf-backend openwaf apply`. |
 | Exit code 1 and an Apache message after a change | The engine refused the new rules. Nothing changed: the previous rules and `openwaf.yml` are back. Usually a custom rule; check it with `openwaf validate`. |
 
 Still stuck? [Open an issue](https://github.com/zeeemughal/openwaf-traefik/issues/new/choose) with the output of

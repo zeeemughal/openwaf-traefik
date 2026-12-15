@@ -24,6 +24,11 @@ Used by `deploy/docker-compose.yml` itself, not by the backend:
 | `TRAEFIK_NETWORK` | `traefik` | The Docker network Traefik uses; written by `detect-network.sh`. |
 | `REMOTEIP_INT_PROXY` | `172.16.0.0/12` | Traefik's network range(s); written by `detect-network.sh`. Passed to the engine and, as `OPENWAF_REMOTEIP_INT_PROXY`, to the backend. |
 | `OPENWAF_UI_PORT` | `8090` | Port of the web UI on `127.0.0.1` (and of MCP over HTTP through it). |
+| `OPENWAF_UI_DOMAIN` | – | With `docker-compose.ui-public.yml`: the web UI's domain (required there); also passed to the backend ([Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain)). |
+| `OPENWAF_UI_ALLOW_IPS` | every address | With `docker-compose.ui-public.yml`: the clients Traefik lets through to the UI (comma-separated addresses / CIDRs). |
+| `OPENWAF_UI_CERTRESOLVER` | `letsencrypt` | With `docker-compose.ui-public.yml`: Traefik's certificate resolver. |
+| `OPENWAF_UI_ENTRYPOINT` / `OPENWAF_UI_HTTP_ENTRYPOINT` | `websecure` / `web` | With `docker-compose.ui-public.yml`: Traefik's HTTPS / HTTP entrypoints. |
+| `OPENWAF_UI_MIDDLEWARES` | – | With `docker-compose.ui-public.yml`: more middlewares on the UI's HTTPS router (e.g. a login). |
 
 ## Backend (`openwaf-backend` container)
 
@@ -47,7 +52,10 @@ Used by `deploy/docker-compose.yml` itself, not by the backend:
 | `OPENWAF_API` | off | `on` enables the REST API. |
 | `OPENWAF_MCP_HTTP` | off | `on` enables the MCP server over streamable HTTP (`/mcp`). Use `deploy/docker-compose.mcp.yml` rather than setting it by hand: [MCP over HTTP](../guides/mcp.md#over-http-through-the-web-ui-tunnel). |
 | `OPENWAF_API_TOKEN` / `OPENWAF_API_TOKEN_FILE` | – | Bearer token (or a file containing it) for the REST API and MCP over HTTP; required for both, at least 16 characters. Prefer the file (it is not in the container's environment). |
-| `OPENWAF_LISTEN_HOST` | `127.0.0.1` | Listen address of the REST API (and default for MCP over HTTP): an IP address or a host name. For the web UI: `openwaf-api`, the backend's name on the UI network only ([Web UI](../guides/web-ui.md)). |
+| `OPENWAF_LISTEN_SOCKET` | – (`deploy/docker-compose.yml`: `/run/openwaf/api.sock`) | The REST API on this Unix socket instead of TCP (0666; the directory decides who connects - in `deploy/` a volume shared with the web UI only). Set it empty in `.env` (`OPENWAF_LISTEN_SOCKET=`) for TCP. |
+| `OPENWAF_MCP_SOCKET` | – (`docker-compose.mcp.yml`: `/run/openwaf/mcp.sock`) | MCP over HTTP on this Unix socket instead of TCP. |
+| `OPENWAF_UI_DOMAIN` | – | The web UI's public domain ([Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain); set by `docker-compose.ui-public.yml` from `.env`): the generated rules let the dashboard's signed-in API requests on it through (request body not inspected, `PUT` / `DELETE`, 1 MiB). Run `openwaf apply` after changing it. |
+| `OPENWAF_LISTEN_HOST` | `127.0.0.1` | Listen address of the REST API (and default for MCP over HTTP) when it listens on TCP (no `OPENWAF_LISTEN_SOCKET`): an IP address or a host name. |
 | `OPENWAF_LISTEN_PORT` | `8080` | REST API port. |
 | `OPENWAF_API_ACTOR_HEADER` | – | Request header with the user name a forward-auth proxy in front of the web UI sets (e.g. `Remote-User`): the audit trail records `user@address` instead of the UI container's address. Only a label, not authentication - set it only when that proxy always sets (overwrites) the header. |
 | `OPENWAF_MCP_HOST` | `$OPENWAF_LISTEN_HOST` | Listen address of MCP over HTTP. |

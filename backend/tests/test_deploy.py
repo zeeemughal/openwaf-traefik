@@ -10,8 +10,24 @@ ROOT = Path(__file__).resolve().parents[2]
 HARDENING = ("read_only", "tmpfs", "cap_drop", "security_opt", "mem_limit", "pids_limit")
 
 
+class _Loader(yaml.SafeLoader):
+    """Compose's merge tags (!override, !reset) read as plain values."""
+
+
+def _plain(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+for _tag in ("!override", "!reset"):
+    _Loader.add_constructor(_tag, _plain)
+
+
 def compose(path: str) -> dict:
-    return yaml.safe_load((ROOT / path).read_text())
+    return yaml.load((ROOT / path).read_text(), Loader=_Loader)  # a SafeLoader subclass
 
 
 def test_ui_container_hardening_is_the_same_in_deploy_and_e2e():
@@ -21,17 +37,65 @@ def test_ui_container_hardening_is_the_same_in_deploy_and_e2e():
         assert key in deploy and deploy[key] == e2e.get(key), key
     assert deploy["read_only"] is True and deploy["cap_drop"] == ["ALL"]
     assert all(port.startswith("127.0.0.1:") for port in deploy["ports"] + e2e["ports"])
-    assert len(deploy["networks"]) == len(e2e["networks"]) == 1  # the UI network only
+    assert deploy["networks"] == ["openwaf-ui"]  # local mode: the UI's own network (its published port) only
 
 
-def test_the_api_listens_on_the_ui_network_alias_in_both():
+def test_the_api_is_a_unix_socket_shared_with_the_ui_only():
+    """No network between the UI and the backend: on the Traefik network (public mode) a container named or aliased
+    like the backend would otherwise receive the UI's requests and the API token (Docker's DNS answers from the
+    network that sorts first; a network-qualified name can be taken by an alias too)."""
     deploy = compose("deploy/docker-compose.yml")
-    backend = deploy["services"]["openwaf-backend"]
-    assert "openwaf-api" in backend["networks"]["openwaf-ui"]["aliases"]
-    assert not (deploy["networks"]["openwaf-ui"] or {}).get("name")  # project-scoped: two stacks never share it
-    e2e = compose("tests/e2e/docker-compose.ui.yml")["services"]["backend"]
-    assert "OPENWAF_LISTEN_HOST=openwaf-api" in e2e["environment"]
-    assert "openwaf-api" in e2e["networks"]["ui"]["aliases"]
+    backend, ui = deploy["services"]["openwaf-backend"], deploy["services"]["openwaf-ui"]
+    env = dict(item.split("=", 1) for item in backend["environment"])
+    assert env["OPENWAF_LISTEN_SOCKET"] == "${OPENWAF_LISTEN_SOCKET-/run/openwaf/api.sock}"
+    assert "openwaf-sockets:/run/openwaf" in backend["volumes"]
+    assert backend["networks"] == ["traefik"]  # not on the UI's network: nothing to connect to there
+    assert ui["volumes"] == ["openwaf-sockets:/run/openwaf:ro"]
+    volume = deploy["volumes"]["openwaf-sockets"]["driver_opts"]
+    assert volume["type"] == "tmpfs" and "uid=999" in volume["o"]
+    nginx = (ROOT / "ui" / "nginx" / "default.conf").read_text()
+    assert "proxy_pass http://unix:/run/openwaf/api.sock;" in nginx
+    assert "proxy_pass http://unix:/run/openwaf/mcp.sock;" in nginx
+    code = "\n".join(line.split("#", 1)[0] for line in nginx.splitlines())
+    assert "resolver" not in code and "openwaf-backend" not in code and "openwaf-api" not in code
+    e2e = compose("tests/e2e/docker-compose.ui.yml")
+    e2e_backend = e2e["services"]["backend"]
+    assert "OPENWAF_LISTEN_SOCKET=/run/openwaf/api.sock" in e2e_backend["environment"]
+    assert "openwaf-sockets:/run/openwaf" in e2e_backend["volumes"] and "networks" not in e2e_backend
+    assert e2e["services"]["ui"]["volumes"] == ui["volumes"]
+    assert e2e["volumes"] == deploy["volumes"]
+
+
+def test_public_mode_override():
+    """deploy/docker-compose.ui-public.yml: Traefik labels on the UI (the e2e UI extends exactly this service)."""
+    public = compose("deploy/docker-compose.ui-public.yml")["services"]
+    ui = public["openwaf-ui"]
+    assert ui["networks"] == ["openwaf-ui", "traefik"]
+    labels = dict(item.split("=", 1) for item in ui["labels"])
+    assert labels["traefik.enable"] == "true"
+    assert labels["traefik.docker.network"] == "${TRAEFIK_NETWORK:-traefik}"
+    domain = "${OPENWAF_UI_DOMAIN:?"
+    for router in ("openwaf-ui", "openwaf-ui-http"):  # the domain is required: no router for an empty Host
+        assert labels[f"traefik.http.routers.{router}.rule"].startswith("Host(`" + domain)
+        assert labels[f"traefik.http.routers.{router}.service"] == "openwaf-ui"
+    assert labels["traefik.http.routers.openwaf-ui.tls"] == "true"
+    assert labels["traefik.http.routers.openwaf-ui.tls.certresolver"] == "${OPENWAF_UI_CERTRESOLVER:-letsencrypt}"
+    assert labels["traefik.http.routers.openwaf-ui.middlewares"] == (
+        "openwaf-ui-allow,openwaf-ui-hsts${OPENWAF_UI_MIDDLEWARES:+,${OPENWAF_UI_MIDDLEWARES}}"
+    )
+    # an empty allowlist would refuse everybody (or break the router): empty = every address
+    assert labels["traefik.http.middlewares.openwaf-ui-allow.ipallowlist.sourcerange"] == (
+        "${OPENWAF_UI_ALLOW_IPS:-0.0.0.0/0,::/0}"
+    )
+    assert labels["traefik.http.middlewares.openwaf-ui-hsts.headers.stsseconds"] == "31536000"
+    assert labels["traefik.http.routers.openwaf-ui-http.middlewares"] == "openwaf-ui-https"
+    assert labels["traefik.http.middlewares.openwaf-ui-https.redirectscheme.scheme"] == "https"
+    assert labels["traefik.http.services.openwaf-ui.loadbalancer.server.port"] == "8080"
+    assert public["openwaf-backend"]["environment"] == [
+        "OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env (the dashboard's domain)}"
+    ]
+    e2e = compose("tests/e2e/docker-compose.ui.yml")["services"]["ui"]
+    assert e2e["extends"] == {"file": "../../deploy/docker-compose.ui-public.yml", "service": "openwaf-ui"}
 
 
 def _released_version() -> str:

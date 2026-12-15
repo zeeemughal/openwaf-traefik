@@ -269,6 +269,7 @@ class Service:
             list_text=self.lists.text,
             engine_key_sha1=self.engine_key_sha1(),
             engine_key_previous_sha1=self.engine_key_previous_sha1(),
+            ui_domain=self.settings.ui_domain if config.HOST_RE.match(self.settings.ui_domain) else "",
         )
 
     def generate(self, cfg: Config) -> dict[str, str]:

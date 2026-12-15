@@ -83,3 +83,54 @@ def test_api_process_serves_and_stops_on_sigterm(settings, tmp_path):
             proc.kill()
             proc.wait()
         proc.stderr.close()
+
+
+def test_api_and_mcp_on_unix_sockets(settings):
+    """OPENWAF_LISTEN_SOCKET / OPENWAF_MCP_SOCKET: no TCP port; a stale socket file from a previous run is replaced;
+    the sockets are 0666 (the shared directory decides who connects)."""
+    import shutil
+    import stat
+    import tempfile
+
+    import httpx
+
+    directory = tempfile.mkdtemp(prefix="ow", dir="/tmp")  # AF_UNIX paths are short (104 bytes on macOS)
+    api_sock, mcp_sock = os.path.join(directory, "api.sock"), os.path.join(directory, "mcp.sock")
+    stale = socket.socket(socket.AF_UNIX)
+    stale.bind(api_sock)  # left behind, as after a crash
+    stale.close()
+    port = free_port()
+    env = {**os.environ, "OPENWAF_API": "on", "OPENWAF_MCP_HTTP": "on", "OPENWAF_API_TOKEN": "socket-token-0123456789",
+           "OPENWAF_LISTEN_SOCKET": api_sock, "OPENWAF_MCP_SOCKET": mcp_sock, "OPENWAF_LISTEN_PORT": str(port),
+           "OPENWAF_COLLECT_INTERVAL": "60"}  # fmt: skip
+    proc = subprocess.Popen([sys.executable, "-m", "openwaf.cli", "serve"], env=env, stderr=subprocess.PIPE)
+    try:
+        api = httpx.Client(transport=httpx.HTTPTransport(uds=api_sock), base_url="http://ui")
+        for _ in range(100):
+            try:
+                if api.get("/healthz", timeout=1).status_code == 200 and os.path.exists(mcp_sock):
+                    break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("API did not start on its socket")
+        assert api.get("/api/status").status_code == 401
+        headers = {"Authorization": "Bearer socket-token-0123456789"}
+        assert api.get("/api/status", headers=headers).status_code == 200
+        mcp = httpx.Client(transport=httpx.HTTPTransport(uds=mcp_sock), base_url="http://127.0.0.1:8090")
+        assert mcp.post("/mcp", json={}).status_code == 401
+        for path in (api_sock, mcp_sock):
+            mode = os.stat(path).st_mode
+            assert stat.S_ISSOCK(mode) and stat.S_IMODE(mode) == 0o666
+        with socket.socket() as tcp:  # nothing on the TCP port
+            assert tcp.connect_ex(("127.0.0.1", port)) != 0
+        api.close()
+        mcp.close()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stderr.close()
+        shutil.rmtree(directory, ignore_errors=True)

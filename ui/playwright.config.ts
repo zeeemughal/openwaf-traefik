@@ -14,6 +14,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL: process.env.OPENWAF_UI_URL ?? 'http://127.0.0.1:8090',
+    ignoreHTTPSErrors: true, // public mode in ui-test.sh: Traefik's default certificate on https://ui.localhost:8443
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

@@ -5,7 +5,35 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Publish the web UI on a domain like any Dokploy app** (`deploy/docker-compose.ui-public.yml`): the UI container
+  joins the Traefik network with Traefik labels - HTTPS with your certificate resolver (`OPENWAF_UI_CERTRESOLVER`,
+  default `letsencrypt`), HSTS, an HTTP to HTTPS redirect, an optional client allowlist (`OPENWAF_UI_ALLOW_IPS`,
+  Traefik `ipAllowList`) and optional extra middlewares such as a login (`OPENWAF_UI_MIDDLEWARES`). Empty
+  `OPENWAF_UI_DOMAIN` / no override file = the SSH-tunnel setup as before. Guide: Web UI, "Publish the dashboard on a
+  domain" (with what it gives up: on the Traefik network the API token is the only gate in front of the UI's API).
+- With `OPENWAF_UI_DOMAIN`, the generated rules let the dashboard's own signed-in API requests through the WAF: on
+  that host, `/api/...` with `Authorization: Bearer ...` - request body not inspected (only the backend reads it,
+  after the token), `PUT` / `DELETE` allowed (the CRS's plugin method list), 1 MiB body limit. Everything else on
+  that host is inspected as usual. Tested with the UI's browser suite through Traefik in block mode.
+
+### Fixed
+- **The web UI could hand the API token to another container.** nginx in the UI proxied to the backend by container
+  name; once the UI was also on the Traefik network, Docker's DNS could answer that name from the Traefik network
+  (502s, or any app container named / aliased like the backend receiving the token). The REST API and MCP over HTTP
+  now listen on **Unix sockets** in a volume only the backend and the UI mount (`OPENWAF_LISTEN_SOCKET`,
+  `OPENWAF_MCP_SOCKET`); the backend is no longer on the UI's network and nothing is looked up by name. The UI e2e
+  test runs decoy containers named like the backend on the Traefik network and checks they get nothing.
+- **Credentials in the engine's audit log:** `Authorization` and `Proxy-Authorization` of every site's requests are
+  now masked by the engine (like the engine key) and never stored by the backend (bearer tokens, Basic auth).
+- **Encoded slashes:** the engine answered `404` to every request with `%2F` in its path (Apache's default) - for
+  every app behind the WAF, and for the UI's "remove a CIDR" call. Now passed on unchanged and inspected (an attack
+  in such a path is still blocked). Needs the engine re-created (`engine/waf-vhosts.conf`).
+
 ### Changed
+- MCP over HTTP stays on the SSH tunnel: through a public dashboard domain `/mcp` answers `421` (Host check).
+- Upgrade: remove `OPENWAF_LISTEN_HOST=openwaf-api` / `OPENWAF_MCP_HOST=openwaf-api` from `deploy/.env` (no longer
+  used); re-create the engine for `engine/waf-vhosts.conf` (upgrade guide).
 - **Discovered sites: one entry per host.** `openwaf sites`, `GET /api/sites`, the MCP `sites` tool and the UI's
   Sites page group the Traefik routers of a host (Traefik and Dokploy create one per entrypoint, e.g. web +
   websecure) into one site with `routers: [...]` (name, provider, entrypoints, status, middlewares, inspected,

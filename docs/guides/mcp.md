@@ -50,8 +50,8 @@ docker exec openwaf-backend openwaf mcp-check
 Prefer the `docker exec` / SSH setup above: it opens no port. If your client can only speak HTTP, MCP over HTTP is
 reached **through the web UI container**, over the same SSH tunnel as the UI. It is never on Traefik's network.
 
-1. Set up the [web UI](web-ui.md#enable-it) first (API token of at least 16 characters, `OPENWAF_API_TOKEN_FILE`,
-   `OPENWAF_LISTEN_HOST=openwaf-api` in `.env`). MCP over HTTP uses the same token.
+1. Set up the [web UI](web-ui.md#enable-it) first (API token of at least 16 characters, `OPENWAF_API_TOKEN_FILE`
+   in `.env`). MCP over HTTP uses the same token.
 2. Start the backend and the UI with the MCP override file:
 
     ```sh
@@ -59,8 +59,10 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     ```
 
     [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.2/deploy/docker-compose.mcp.yml)
-    turns MCP over HTTP on, makes it listen on the UI network only (`openwaf-api`), and accepts only the Host the
-    tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the backend.
+    turns MCP over HTTP on, makes it listen on a Unix socket only the UI container can reach (no network), and
+    accepts only the Host the tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the
+    backend. With the dashboard on a domain ([Web UI](web-ui.md#publish-the-dashboard-on-a-domain)), `/mcp` through
+    that domain answers `421`: MCP stays on the tunnel.
 
 3. On your computer, open the tunnel:
 

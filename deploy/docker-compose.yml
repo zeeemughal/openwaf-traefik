@@ -70,19 +70,22 @@ services:
       - OPENWAF_TEST_URL=${OPENWAF_TEST_URL:-}         # canary target (openwaf test), e.g. http://traefik
       - OPENWAF_TEST_HOST=${OPENWAF_TEST_HOST:-}
       # REST API (off by default). For the web UI set in .env (see the web UI guide):
-      #   OPENWAF_API=on  OPENWAF_LISTEN_HOST=openwaf-api  OPENWAF_API_TOKEN_FILE=/data/api-token
-      # openwaf-api is this container's name on the openwaf-ui network only: the API is then reachable by the UI
-      # container and by nothing on the Traefik network.
+      #   OPENWAF_API=on  OPENWAF_API_TOKEN_FILE=/data/api-token
+      # It listens on a Unix socket in the openwaf-sockets volume, which only the UI container mounts: no network and
+      # no port, so nothing on the Traefik network can reach the API or pose as it. (OPENWAF_LISTEN_SOCKET empty:
+      # TCP on OPENWAF_LISTEN_HOST:OPENWAF_LISTEN_PORT instead - not used by the UI.)
       - OPENWAF_API=${OPENWAF_API:-off}
+      - OPENWAF_LISTEN_SOCKET=${OPENWAF_LISTEN_SOCKET-/run/openwaf/api.sock}
       - OPENWAF_LISTEN_HOST=${OPENWAF_LISTEN_HOST:-127.0.0.1}
       - OPENWAF_LISTEN_PORT=${OPENWAF_LISTEN_PORT:-}
       - OPENWAF_API_TOKEN=${OPENWAF_API_TOKEN:-}       # prefer OPENWAF_API_TOKEN_FILE (not in the environment)
       - OPENWAF_API_TOKEN_FILE=${OPENWAF_API_TOKEN_FILE:-}
       - OPENWAF_API_ACTOR_HEADER=${OPENWAF_API_ACTOR_HEADER:-}
       # MCP over HTTP (off by default; same token). Reachable from your computer through the web UI's SSH tunnel: use
-      # docker-compose.mcp.yml, which makes it listen on the UI network only (the UI passes /mcp on) and sets the
-      # allowed hosts to match.
+      # docker-compose.mcp.yml, which makes it listen on its Unix socket (the UI passes /mcp on) and sets the allowed
+      # hosts to match.
       - OPENWAF_MCP_HTTP=${OPENWAF_MCP_HTTP:-off}
+      - OPENWAF_MCP_SOCKET=${OPENWAF_MCP_SOCKET:-}
       - OPENWAF_MCP_HOST=${OPENWAF_MCP_HOST:-}
       - OPENWAF_MCP_PORT=${OPENWAF_MCP_PORT:-}
       - OPENWAF_MCP_ALLOWED_HOSTS=${OPENWAF_MCP_ALLOWED_HOSTS:-}
@@ -91,6 +94,8 @@ services:
       - OPENWAF_COLLECT_INTERVAL=${OPENWAF_COLLECT_INTERVAL:-}
       - OPENWAF_RELOAD_TIMEOUT=${OPENWAF_RELOAD_TIMEOUT:-}
       - OPENWAF_LOG_LEVEL=${OPENWAF_LOG_LEVEL:-}
+      # the web UI's public domain (docker-compose.ui-public.yml): the engine rules let its API bodies through
+      - OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN:-}
       # the engine key file, inside the container (the directory below); Traefik reads the same file (engineKeyFile)
       - OPENWAF_ENGINE_KEY_FILE=${OPENWAF_ENGINE_KEY_FILE:-/engine-key/engine-key}
       # every apply proves the engine refuses requests without the key (and rolls back if not): the engine's address
@@ -111,13 +116,11 @@ services:
       - ./data/rules:/rules
       - ./data/status:/status:ro
       - ./data/logs:/var/log/modsec
-    networks:
-      traefik: {}
-      openwaf-ui:
-        aliases: [openwaf-api]
-  # Optional web UI (docs/guides/web-ui.md): static app + a proxy for /api/ to the backend on the openwaf-ui network. Needs the
+      - openwaf-sockets:/run/openwaf      # the REST API's / MCP's Unix sockets (shared with openwaf-ui only)
+    networks: [traefik]
+  # Optional web UI (docs/guides/web-ui.md): static app + a proxy for /api/ to the backend's Unix socket. Needs the
   # backend with the REST API on (above). Start with:   docker compose --profile backend --profile ui up -d
-  # Published on 127.0.0.1 only (SSH tunnel); for remote access put it behind Traefik with auth (docs/guides/web-ui.md).
+  # Published on 127.0.0.1 only (SSH tunnel); on a domain through Traefik: docker-compose.ui-public.yml.
   openwaf-ui:
     profiles: ["ui"]
     image: ghcr.io/zeeemughal/openwaf-ui:0.1.2        # this release (docker-compose.build.yml: from source)
@@ -130,9 +133,15 @@ services:
     mem_limit: 128m
     pids_limit: 256
     ports: ["127.0.0.1:${OPENWAF_UI_PORT:-8090}:8080"]
+    volumes: ["openwaf-sockets:/run/openwaf:ro"]   # the backend's sockets (connecting needs no write access)
     networks: [openwaf-ui]
+volumes:
+  # in memory, owned by the backend's uid (999); the sockets are 0666, so only the containers that mount this
+  # volume (backend and UI) can connect
+  openwaf-sockets:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=999,gid=999,mode=0755,size=1m"}
 networks:
   traefik:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}
-  openwaf-ui: {}                           # the UI and the backend only (named <project>_openwaf-ui by compose)
+  openwaf-ui: {}                           # the UI only: its published port (named <project>_openwaf-ui by compose)

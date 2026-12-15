@@ -1,0 +1,38 @@
+# Publish the web UI on a domain through your Traefik (like any Dokploy app), instead of the SSH tunnel:
+#   docker compose -f docker-compose.yml -f docker-compose.ui-public.yml --profile backend --profile ui up -d
+# .env:
+#   OPENWAF_UI_DOMAIN=waf.example.com        required (its DNS record points to this server)
+#   OPENWAF_UI_CERTRESOLVER=letsencrypt      Traefik's certificate resolver (Dokploy: letsencrypt)
+#   OPENWAF_UI_ALLOW_IPS=203.0.113.7,198.51.100.0/24   optional: only these clients (Traefik ipAllowList); empty = all
+#   OPENWAF_UI_ENTRYPOINT=websecure  OPENWAF_UI_HTTP_ENTRYPOINT=web   Traefik's HTTPS / HTTP entrypoints (Dokploy's)
+# The UI container joins the Traefik network; the backend does not (its API is a Unix socket shared with the UI only).
+# Read "Publish the dashboard on a domain" in docs/guides/web-ui.md first: on the Traefik network every app container
+# can send requests to the UI container directly (past Traefik, the WAF and the IP allowlist) - the API token is the
+# only gate there. MCP stays on the SSH tunnel: /mcp through the domain answers 421 (OPENWAF_MCP_ALLOWED_HOSTS).
+services:
+  openwaf-backend:
+    environment:
+      # the engine rules let the dashboard's own API requests on this domain through (signed-in requests only)
+      - OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env (the dashboard's domain)}
+  openwaf-ui:
+    networks: [openwaf-ui, traefik]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.services.openwaf-ui.loadbalancer.server.port=8080
+      # HTTPS, with HSTS and the optional client allowlist
+      - traefik.http.routers.openwaf-ui.rule=Host(`${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env}`)
+      - traefik.http.routers.openwaf-ui.entrypoints=${OPENWAF_UI_ENTRYPOINT:-websecure}
+      - traefik.http.routers.openwaf-ui.tls=true
+      - traefik.http.routers.openwaf-ui.tls.certresolver=${OPENWAF_UI_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.openwaf-ui.service=openwaf-ui
+      - traefik.http.routers.openwaf-ui.middlewares=openwaf-ui-allow,openwaf-ui-hsts${OPENWAF_UI_MIDDLEWARES:+,${OPENWAF_UI_MIDDLEWARES}}
+      - traefik.http.middlewares.openwaf-ui-allow.ipallowlist.sourcerange=${OPENWAF_UI_ALLOW_IPS:-0.0.0.0/0,::/0}
+      - traefik.http.middlewares.openwaf-ui-hsts.headers.stsseconds=31536000
+      # plain HTTP: a redirect to HTTPS only
+      - traefik.http.routers.openwaf-ui-http.rule=Host(`${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env}`)
+      - traefik.http.routers.openwaf-ui-http.entrypoints=${OPENWAF_UI_HTTP_ENTRYPOINT:-web}
+      - traefik.http.routers.openwaf-ui-http.service=openwaf-ui
+      - traefik.http.routers.openwaf-ui-http.middlewares=openwaf-ui-https
+      - traefik.http.middlewares.openwaf-ui-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.openwaf-ui-https.redirectscheme.permanent=true

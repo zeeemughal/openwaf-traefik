@@ -20,7 +20,7 @@ Internet -> Traefik --(OpenWAF plugin on the entrypoint)--> openwaf-engine (offi
                                                               v JSON audit log, reload.json
                                         openwaf-backend (optional, Python): openwaf.yml -> rules, logs -> SQLite,
                                         lists, CLI, MCP server, REST API (no UI)
-                                                              ^ REST API on the openwaf-ui network only
+                                                              ^ REST API on a Unix socket shared with the UI only
                                         openwaf-ui (optional): nginx serving the Svelte app, /api/ proxied
 ```
 Layers - run only what you need: (1) plugin + engine work alone, rule files can be written by hand; (2) the
@@ -352,10 +352,11 @@ Made while building the backend (simplest secure option where the spec left a ch
   TypeScript + Vite, ECharts (tree-shaken, loaded on demand) for the chart; no router or component library. Few
   dependencies, exact versions + lock file, `npm ci` without install scripts (`ui/.npmrc`); dependabot (npm, docker).
 - **Same origin**: nginx (`nginxinc/nginx-unprivileged`, pinned by digest) serves the built files and proxies `/api/`
-  (URI passed unchanged, Docker DNS per request so the UI starts without the backend, 180 s read timeout for list
-  updates). The backend API needs no CORS and no published port. It listens on `OPENWAF_LISTEN_HOST=openwaf-api`,
-  the backend's alias on the `openwaf-ui` network, so only the UI container can connect (verified in the UI e2e:
-  refused from the Traefik network).
+  (URI passed unchanged, the socket connected per request so the UI starts without the backend, 180 s read timeout
+  for list updates). The backend API needs no CORS and no published port. It listens on a Unix socket in a volume
+  only the UI container shares (`OPENWAF_LISTEN_SOCKET`), so no container on any network can connect or pose as the
+  backend - not by name either, which matters once the UI is on the Traefik network (`docker-compose.ui-public.yml`;
+  the UI e2e runs decoys named like the backend there).
 - **Login = the API token** (no user database), kept in `sessionStorage` only, sent as a bearer token; 401 signs out.
 - **Preview before every change**: REST changes take `?dry_run=true` (`Service(dry_run=True)`): mutate, validate,
   generate and lint, return the `openwaf.yml` diff - nothing saved, applied, audited or collected, without waiting
