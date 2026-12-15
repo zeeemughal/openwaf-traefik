@@ -43,6 +43,8 @@ function event(n: number) {
     score: n % 5 === 4 ? 0 : 10,
     ua: n % 4 === 3 ? 'Nikto/2.5.0' : 'Mozilla/5.0 (X11; Linux x86_64)',
     unique_id: `aZk${(1000 + n).toString(36)}Qx7`,
+    network: n % 6 === 1 ? 'datacenter' : n % 9 === 2 ? 'tor' : '',
+    tags: n % 6 === 1 ? ['datacenter'] : n % 9 === 2 ? ['tor', 'country'] : [],
   };
 }
 
@@ -441,6 +443,11 @@ async function mockApi(page: Page) {
           'Local file inclusion',
           'Rate limit',
         ]),
+        top_networks: [
+          { network: 'datacenter', count: 260 },
+          { network: 'tor', count: 74 },
+          { network: 'vpn', count: 31 },
+        ],
       });
     }
     if (path === '/api/sites') {

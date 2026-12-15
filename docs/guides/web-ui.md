@@ -56,9 +56,9 @@ Open sessions get a 401 and return to the sign-in form. With the dashboard on a 
 
 | Page | What it shows / does |
 |---|---|
-| Overview | Global mode, engine reload status, rules in sync, collector, list updates, warnings; events over time (blocked / monitored / counted / logged); top rules, client IPs, countries, sites, categories; **Test protection** (the canary). |
+| Overview | Global mode, engine reload status, rules in sync, collector, list updates, warnings; events over time (blocked / monitored / counted / logged); top rules, client IPs, countries, sites, attack categories, attacks by network (Tor / VPN / datacenter); **Test protection** (the canary). |
 | Sites | Configured sites (mode, paranoia, threshold, aliases): set / remove. Hosts discovered from Traefik, one row per host: whether every router of the host is inspected (a warning names hosts with routers that are not), the effective mode (`mixed` when routers differ), the per-app label settings; the routers on demand (entrypoints, middlewares, inspected by, mode, label settings applied or ignored with the reason). Routers without a fixed host (HostRegexp, path-only, catch-all; an uninspected one is named in the warning) and TCP routers (never inspected). The OpenWAF middlewares in Traefik with their own options (`failOpen`, `errorStatus`, ...). |
-| Logs + Explain | Filter by site, IP, label, rule, time. Explain an event: the request, the rules that matched, the raw request, and the suggested exclusion with **Add exclusion…**. Explain an IP: its lists and recent events, block / allow it. |
+| Logs + Explain | Filter by site, IP, label, rule, category (the attack type), network (Tor / VPN / datacenter), time. An event's category is the attack when there was one; network, country and IP list rules it also hit are shown as tags. Explain an event: the request, the rules that matched, the raw request, and the suggested exclusion with **Add exclusion…**. Explain an IP: its lists and recent events, block / allow it. |
 | IP lists | Global allow and block lists (IPs and CIDRs). |
 | Exclusions | List, add, remove. |
 | Countries & networks | Country and Tor / VPN / datacenter settings (read-only for now), the state of every list, **Update lists now** / force download; **Accept new list…** for an update the safety check refused. |

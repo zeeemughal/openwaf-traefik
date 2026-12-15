@@ -176,7 +176,19 @@
     />
     <TopList
       title="Attack categories"
-      rows={stats.data.top_categories.map((r) => ({ label: r.category, count: r.count }))}
+      rows={stats.data.top_categories.map((r) => ({
+        label: r.category,
+        count: r.count,
+        link: ['logs', '', { category: r.category, hours: String(hours) }],
+      }))}
+    />
+    <TopList
+      title="Attacks by network"
+      rows={(stats.data.top_networks ?? []).map((r) => ({
+        label: r.network,
+        count: r.count,
+        link: ['logs', '', { network: r.network, hours: String(hours) }],
+      }))}
     />
   </div>
 {/if}

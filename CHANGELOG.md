@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed (events)
+- **The attack is an event's category; network, country and list rules are tags.** A datacenter client asking for
+  `/backup.sql.gz` (930130) was listed as "Datacenter / 4107053" and the attack was only visible in Explain. When a
+  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, the category and rule
+  are now the attack's; the others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
+  `ip-block`, `direct-ip`) - shown as tags in the UI and CLI. A request a network rule alone blocked keeps that
+  category. Events stored by older versions are re-derived on the first collector runs after the upgrade
+  (category, rule, network, tags; the action and score are kept).
+- Log filters for the attack type and the network: `--category` / `--network` (CLI), `category` / `network`
+  (`GET /api/logs`, MCP `logs`), and in the UI's Logs page. The overview counts attacks by network too
+  (`top_networks` in `GET /api/stats`).
+
+### Security (logs)
+- **Forged rule ids and tags in log events.** ModSecurity writes the matched argument name unescaped into its
+  messages, before the rule's metadata; the collector read `[id ...]` / `[tag ...]` from the whole message, so a
+  client could make an event look like another rule (for example a network rule) with an argument name. The
+  metadata is now read only from the rule's own section of the message. Older events are re-read by the same
+  conversion.
+
 ### Fixed (Let's Encrypt)
 - **Let's Encrypt HTTP-01 renewals failed with Tor / VPN / datacenter set to block.** Traefik answers
   `/.well-known/acme-challenge/` with its own router (`acme-http@internal`) behind the entrypoint middlewares, so the

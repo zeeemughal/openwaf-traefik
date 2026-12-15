@@ -16,6 +16,38 @@ export const GLOBAL_MODES: GlobalMode[] = ['block', 'monitor'];
 export const SITE_MODES: SiteMode[] = ['inherit', 'monitor', 'block', 'off'];
 export const MATCH_TYPES: MatchType[] = ['prefix', 'exact', 'regex'];
 export const LOG_ACTIONS: LogAction[] = ['attacks', 'blocked', 'monitored', 'counted', 'logged', 'all'];
+/** events.network: the Tor / VPN / datacenter lists (collector.NETWORKS) */
+export const LOG_NETWORKS = ['tor', 'vpn', 'datacenter'] as const;
+export type LogNetwork = (typeof LOG_NETWORKS)[number];
+/** every event category (collector.CATEGORIES; backend/tests/test_event_categories.py compares the two) */
+export const EVENT_CATEGORIES = [
+  'Rate limit',
+  'IP block list',
+  'Country block',
+  'Direct IP access',
+  'Tor',
+  'VPN',
+  'Datacenter',
+  'Access rule',
+  'Body limit',
+  'Too many fields',
+  'Not fully inspected',
+  'SQL injection',
+  'XSS',
+  'Remote code execution',
+  'Local file inclusion',
+  'Remote file inclusion',
+  'PHP injection',
+  'Java attack',
+  'Session fixation',
+  'SSRF',
+  'Generic injection',
+  'Protocol attack',
+  'Scanner',
+  'Data leakage',
+  'Protocol violation',
+  'Other',
+] as const;
 export const STORED_ACTIONS: StoredAction[] = ['blocked', 'monitored', 'counted', 'logged'];
 export const RATE_WINDOWS = [10, 30, 60, 120, 300, 600] as const;
 export const RATE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
@@ -258,6 +290,10 @@ export interface LogEvent {
   score: number;
   ua: string;
   unique_id: string;
+  /** tor | vpn | datacenter (comma-separated if several), "" = none */
+  network: string;
+  /** network, country or IP list rules the request also hit: the category is the attack when there was one */
+  tags: string[];
 }
 
 export interface RuleMessage {
@@ -320,6 +356,7 @@ export interface Stats {
   top_countries: { country: string; count: number }[];
   top_sites: { site: string; count: number }[];
   top_categories: { category: string; count: number }[];
+  top_networks: { network: string; count: number }[];
 }
 
 export interface AuditEntry {
@@ -414,6 +451,8 @@ export interface LogFilter {
   ip?: string;
   action?: LogAction;
   rule_id?: string;
+  category?: string;
+  network?: LogNetwork | '';
   hours?: number;
   limit?: number;
 }

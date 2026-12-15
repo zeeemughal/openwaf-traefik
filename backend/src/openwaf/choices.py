@@ -15,6 +15,7 @@ ACCESS_ACTIONS = ("only", "block")
 IP_LISTS = ("allow", "block")
 IP_OPS = ("add", "del")
 LOG_ACTIONS = ("attacks", "blocked", "monitored", "counted", "logged", "all")  # attacks = blocked+monitored+counted
+LOG_NETWORKS = ("tor", "vpn", "datacenter")  # events.network (collector.NETWORKS)
 STORED_ACTIONS = ("blocked", "monitored", "counted", "logged")
 ATTACK_ACTIONS = ("blocked", "monitored", "counted")
 LIST_NAMES = ("geo", "tor", "vpn", "datacenter", "crawlers", "relay")
@@ -69,6 +70,7 @@ MAX_AUDIT_ENTRIES = 1000
 GlobalMode = Literal[GLOBAL_MODES]  # type: ignore[valid-type]
 SiteMode = Literal[SITE_MODES]  # type: ignore[valid-type]
 LogAction = Literal[LOG_ACTIONS]  # type: ignore[valid-type]
+LogNetwork = Literal["", "tor", "vpn", "datacenter"]
 MatchType = Literal[MATCH_TYPES]  # type: ignore[valid-type]
 IpList = Literal[IP_LISTS]  # type: ignore[valid-type]
 IpOp = Literal[IP_OPS]  # type: ignore[valid-type]

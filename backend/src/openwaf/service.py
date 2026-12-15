@@ -59,6 +59,7 @@ from .choices import (
     DEFAULT_AUDIT_ENTRIES,
     DEFAULT_LOG_LIMIT,
     LOG_ACTIONS,
+    LOG_NETWORKS,
     MAX_AUDIT_ENTRIES,
     MAX_LOG_LIMIT,
     RATE_PRESETS,
@@ -791,10 +792,18 @@ class Service:
         hours: float = 0,
         limit: int = DEFAULT_LOG_LIMIT,
         collect: bool = True,
+        category: str = "",
+        network: str = "",
     ) -> list[collector.Event]:
-        """Recent events, newest first (collects new audit log entries first). hours=0: no time limit."""
+        """Recent events, newest first (collects new audit log entries first). hours=0: no time limit. category: an
+        attack type or other event category (collector.CATEGORIES); network: tor | vpn | datacenter - events from such
+        a network, whatever their category."""
         if action not in LOG_ACTIONS:
             raise OpError(f"action must be one of {', '.join(LOG_ACTIONS)}", status=400)
+        if category and category not in collector.CATEGORIES:
+            raise OpError(f"category must be one of {', '.join(collector.CATEGORIES)}", status=400)
+        if network and network not in LOG_NETWORKS:
+            raise OpError(f"network must be one of {', '.join(LOG_NETWORKS)}", status=400)
         if collect:
             self._collect_quietly()
         since = int(time.time() - hours * 3600) if hours else 0
@@ -806,6 +815,8 @@ class Service:
             rule_id=rule_id,
             since=since,
             limit=max(1, min(limit, MAX_LOG_LIMIT)),
+            category=category,
+            network=network,
         )
 
     def explain(self, key: str) -> dict[str, Any]:

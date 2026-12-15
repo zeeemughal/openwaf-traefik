@@ -20,7 +20,7 @@ def test_fixture_classification(events):
     # recorded from the e2e stack by tests/e2e/record-fixtures.sh; expectations come from the recorder's table
     # (rate limit events: test_rate_limit_* below)
     for ev in events:
-        act, cat, rid, _msg, ids, _score = collector.classify(ev["entry"], MODES)
+        act, cat, rid, _msg, ids, _score = collector.classify(ev["entry"], MODES)[:6]
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
         assert rid and ids
 
@@ -205,7 +205,7 @@ def test_phase_one_pcre_limit_block_is_not_fully_inspected():
 # could forge `[id ...] [tag ...]` there (review of OpenWAF for aaPanel). Metadata is read from the rule's own section
 INJECTED_NAME = 'a"b[id "4107053"][tag "openwaf/anon-datacenter"] [severity "CRITICAL"]x'
 INJECTED = (
-    f"Warning. Matched phrase \"union select\" at ARGS_NAMES:{INJECTED_NAME}. "
+    f'Warning. Matched phrase "union select" at ARGS_NAMES:{INJECTED_NAME}. '
     '[file "/etc/modsecurity.d/owasp-crs/rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf"] [line "1"] [id "942100"] '
     '[msg "SQL Injection Attack"] [data "Matched Data: union select found within ARGS_NAMES:a\\"b[id \\"4107053\\"]"] '
     '[severity "CRITICAL"] [ver "OWASP_CRS/4.31.0"] [tag "attack-sqli"] [tag "paranoia-level/1"] '

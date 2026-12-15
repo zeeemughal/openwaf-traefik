@@ -229,5 +229,32 @@ check "control: no exempt paths: applied" ow apply
 check "control: status warns that renewals will fail" sh -c "docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt renewals will fail\""
 expect "control: no exempt paths - the validator is blocked (403)"    403 $A "$U$ACME"
 expect "control: no exempt paths - bare-IP Host blocked (403)"        403 203.0.113.5 "$U$ACME"
+
+echo "== events: the attack is the category, the network a tag"
+printf 'mode: block\nsites: {%s: {mode: block}}\nanon: {datacenter: monitor}\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "datacenter = monitor: applied" ow apply
+expect "a datacenter client's SQL injection: blocked by the OWASP rules (403)" 403 $A "$U/e-cat/$SQLI_QS"
+# an argument NAME with forged rule metadata (ModSecurity writes argument names unescaped into its messages)
+FORGED='a%22b%5Bid%20%224107051%22%5D%5Btag%20%22openwaf%2Fanon-tor%22%5D%5Bseverity%20%22CRITICAL%22%5Dx'
+expect "an argument name with forged rule metadata, SQLi value: blocked (403)" 403 $A "$U/e-inj/?$FORGED=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+sleep 4 # the collector reads the audit log every 3 s
+event_of() { ow --json logs --site $A --action all --hours 1 --limit 200 | jq -c --arg p "$1" '[.[] | select(.uri | startswith($p))][0]'; }
+attack_tagged() {
+  event_of /e-cat/ | jq -e '.category == "SQL injection" and (.rule_id | startswith("942")) and .network == "datacenter" and .tags == ["datacenter"]' >/dev/null
+}
+check "logs: the SQL injection is the category, datacenter the network tag" attack_tagged
+filtered() { ow --json logs --site $A --hours 1 --network datacenter --category "SQL injection" | jq -e '[.[] | select(.uri | startswith("/e-cat/"))] | length == 1' >/dev/null; }
+check "logs --network datacenter --category 'SQL injection' finds it" filtered
+no_forgery() {
+  event_of /e-inj/ | jq -e '.rule_id != "4107051" and (.tags | index("tor") | not) and .category != "Tor"' >/dev/null &&
+    ow --json explain "$(event_of /e-inj/ | jq -r .unique_id)" |
+    jq -e '(.rule_ids | split(",") | index("4107051") | not) and ([.messages[].id] | index("4107051") | not)' >/dev/null
+}
+check "the forged id / tag in the argument name are not taken as rule metadata" no_forgery
+forged_text_reached_the_message() { # control: the engine really wrote the forged text into a message, unescaped
+  uid=$(event_of /e-inj/ | jq -r .unique_id)
+  ow --json explain "$uid" | jq -e '[.messages[].match | select(contains("[id \"4107051\"]"))] | length > 0' >/dev/null
+}
+check "control: the forged text is in the engine's message (unescaped, before the metadata)" forged_text_reached_the_message
 backend_config openwaf.yml
 check "back to the e2e config" ow apply

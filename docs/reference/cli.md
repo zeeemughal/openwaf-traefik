@@ -79,7 +79,8 @@ openwaf labels set [--allowed on|off] [--stricter-only on|off] [--exclude-rules 
 ## Logs
 
 ```
-openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all] [--hours N] [--limit N]
+openwaf logs [--tail] [--site H] [--ip IP] [--rule ID] [--action attacks|blocked|monitored|counted|logged|all]
+             [--category "SQL injection"] [--network tor|vpn|datacenter] [--hours N] [--limit N]
 openwaf explain <unique-id|event number|ip>   # for a blocked request: the narrowest exclusion, ready to run
 openwaf collect                      # read new audit log entries into the database now
 ```

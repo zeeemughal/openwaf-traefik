@@ -32,6 +32,7 @@ from .choices import (
     IpOp,
     ListName,
     LogAction,
+    LogNetwork,
     MatchType,
     RateAction,
     RatePreset,
@@ -155,10 +156,16 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         rule_id: str = "",
         hours: float = DEFAULT_LOG_HOURS,
         limit: int = DEFAULT_LOG_LIMIT,
+        category: str = "",
+        network: LogNetwork = "",
     ) -> dict[str, Any]:
         """Recent WAF events, newest first. Filter by host, client IP, action (attacks = blocked + monitored +
-        counted, i.e. rate limits in count mode) and rule id. hours=0: no time limit."""
-        events = _run(make().logs, site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit)
+        counted, i.e. rate limits in count mode), rule id, category (the attack type, e.g. "SQL injection") and
+        network (tor | vpn | datacenter: events from such a network, whatever the attack). hours=0: no time limit.
+        Each event has `category` (the attack when there was one), `network` and `tags` (network, country or IP
+        list rules the request also hit)."""
+        events = _run(make().logs, site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit,
+                      category=category, network=network)  # fmt: skip
         return {"events": events}
 
     @mcp.tool(annotations=READ)

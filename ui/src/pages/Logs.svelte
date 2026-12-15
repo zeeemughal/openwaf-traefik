@@ -2,7 +2,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { LOG_ACTIONS, type LogAction, type LogFilter } from '../lib/api/types';
+  import {
+    EVENT_CATEGORIES,
+    LOG_ACTIONS,
+    LOG_NETWORKS,
+    type LogAction,
+    type LogFilter,
+    type LogNetwork,
+  } from '../lib/api/types';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import EventTable from '../lib/components/EventTable.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -19,6 +26,11 @@
     ip: q.get('ip') ?? '',
     action: (LOG_ACTIONS.includes(q.get('action') as LogAction) ? q.get('action') : 'attacks') as LogAction,
     rule_id: q.get('rule_id') ?? '',
+    category: (EVENT_CATEGORIES as readonly string[]).includes(q.get('category') ?? '')
+      ? (q.get('category') ?? '')
+      : '',
+    network: (LOG_NETWORKS.includes(q.get('network') as LogNetwork) ? q.get('network') : '') as
+      LogNetwork | '',
     hours: numberParam('hours', 24), // 0 = no time limit
     limit: numberParam('limit', 100) || 100,
   });
@@ -59,6 +71,20 @@
       </select>
     </label>
     <label>Rule id <input bind:value={filter.rule_id} placeholder="942100" /></label>
+    <label>
+      Category
+      <select bind:value={filter.category}>
+        <option value="">any</option>
+        {#each EVENT_CATEGORIES as c (c)}<option value={c}>{c}</option>{/each}
+      </select>
+    </label>
+    <label>
+      Network
+      <select bind:value={filter.network}>
+        <option value="">any</option>
+        {#each LOG_NETWORKS as n (n)}<option value={n}>{n}</option>{/each}
+      </select>
+    </label>
     <label>Hours (0 = all) <input type="number" min="0" bind:value={filter.hours} /></label>
     <label>Limit <input type="number" min="1" max="1000" bind:value={filter.limit} /></label>
     <button class="primary" type="submit">Filter</button>

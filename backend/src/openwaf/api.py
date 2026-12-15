@@ -39,6 +39,7 @@ from .choices import (
     IpList,
     ListName,
     LogAction,
+    LogNetwork,
     MatchType,
     RateAction,
     RatePreset,
@@ -265,9 +266,13 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         rule_id: str = "",
         hours: float = Query(DEFAULT_LOG_HOURS, ge=0),
         limit: int = Query(DEFAULT_LOG_LIMIT, ge=1, le=MAX_LOG_LIMIT),
+        category: str = Query("", max_length=60),
+        network: LogNetwork = "",
         svc: Service = Depends(service),
     ) -> Any:
-        return {"events": svc.logs(site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit)}
+        events = svc.logs(site=site, ip=ip, action=action, rule_id=rule_id, hours=hours, limit=limit,
+                          category=category, network=network)  # fmt: skip
+        return {"events": events}
 
     @app.get("/api/explain/{key}")
     def explain(key: str, svc: Service = Depends(service)) -> Any:

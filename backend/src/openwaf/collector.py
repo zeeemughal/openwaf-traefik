@@ -28,7 +28,7 @@ from datetime import datetime
 from typing import Any, TypedDict
 
 from . import sites
-from .choices import ATTACK_ACTIONS, ENGINE_AUTH_STATUS, MAX_LOG_LIMIT, STORED_ACTIONS
+from .choices import ATTACK_ACTIONS, ENGINE_AUTH_STATUS, LOG_NETWORKS, MAX_LOG_LIMIT, STORED_ACTIONS
 from .config import Config
 from .util import norm_host
 
@@ -82,6 +82,36 @@ CATEGORY_TAGS = [
     ("attack-disclosure", "Data leakage"),
 ]
 
+# OpenWAF rules that say WHO sent a request (its network, country, a list), not WHAT it is: when a request also hit
+# attack rules (the CRS), the attack is the event's category and rule, and these become tags (events.network for the
+# Tor / VPN / datacenter lists, events.tags for all of them). Only these fixed values are stored - never tag text.
+CONTEXT_TAGS = {
+    "openwaf/anon-tor": "tor",
+    "openwaf/anon-vpn": "vpn",
+    "openwaf/anon-datacenter": "datacenter",
+    "openwaf/country": "country",
+    "openwaf/ip-block": "ip-block",
+    "openwaf/direct-ip": "direct-ip",
+}
+NETWORKS = LOG_NETWORKS
+# every category an event can have (log filters)
+CATEGORIES = tuple(
+    dict.fromkeys(
+        [name for _tag, name in CATEGORY_TAGS]
+        + [
+            "Body limit",
+            "Too many fields",
+            "Protocol violation",
+            "Scanner",
+            "Not fully inspected",
+            "Rate limit",
+            "Other",
+        ]
+    )
+)
+CONTEXT_VALUES = tuple(dict.fromkeys(CONTEXT_TAGS.values()))
+SCHEMA_VERSION = 2  # 2: events.network / events.tags, attack-first categories (backfilled: backfill())
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,7 +119,8 @@ CREATE TABLE IF NOT EXISTS events(
   ts INTEGER,
   site TEXT, ip TEXT, country TEXT, method TEXT, uri TEXT, status INTEGER,
   action TEXT, category TEXT, rule_id TEXT, rule_msg TEXT, rule_ids TEXT,
-  score INTEGER, ua TEXT, detail BLOB);
+  score INTEGER, ua TEXT, detail BLOB, network TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS ev_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ev_ip ON events(ip, ts);
 CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
@@ -143,6 +174,8 @@ class Event(TypedDict):
     score: int
     ua: str
     unique_id: str
+    network: str  # tor | vpn | datacenter (comma-separated if several), "" = none
+    tags: list[str]  # context rules the request also hit (CONTEXT_VALUES): network, country, IP list, direct IP
 
 
 class EventDetail(Event, total=False):
@@ -161,6 +194,13 @@ def open_db(path: str) -> sqlite3.Connection:
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")  # must be set before the first table exists
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
+    for column in ("network", "tags"):  # a database of 0.1.2 or older: CREATE IF NOT EXISTS adds no columns
+        if column not in columns:
+            conn.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS ev_category ON events(category, ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ev_network ON events(network, ts)")
+    conn.commit()
     return conn
 
 
@@ -271,8 +311,21 @@ def header(headers: Any, name: str) -> str:
     return ""
 
 
-def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int]:
-    """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score)."""
+def context_of(messages: list[Message]) -> tuple[str, str]:
+    """(network, tags) of the context rules among the messages: "datacenter", "country,datacenter"."""
+    found = {CONTEXT_TAGS[t] for m in messages for t in m["tags"] if t in CONTEXT_TAGS}
+    network = ",".join(n for n in NETWORKS if n in found)
+    return network, ",".join(v for v in CONTEXT_VALUES if v in found)
+
+
+def _context_rule(message: Message | dict[str, Any]) -> bool:
+    return any(t in CONTEXT_TAGS for t in message.get("tags") or [])
+
+
+def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:
+    """-> (action, category, top rule id, top rule msg, all rule ids, anomaly score, network, tags). When the request
+    hit attack rules as well as context rules (network, country, IP list: CONTEXT_TAGS), the attack is the category
+    and the rule - unless a context rule alone decided (a phase-1 block, no attack rule ran)."""
     audit_data = entry.get("audit_data", {}) or {}
     messages = parse_messages(audit_data.get("messages", []))
     action = audit_data.get("action", {}) or {}
@@ -316,6 +369,11 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         elif intercepted and blocker in ("949110", "959100"):
             pool = [m for m in real if not m["id"].startswith("41")] or real
 
+        # an attack seen together with a network / country / list rule: the attack describes the event
+        attacks = [m for m in pool if not _context_rule(m)]
+        if attacks and len(attacks) < len(pool):
+            pool = attacks
+
         def rank(message: Message) -> tuple[int, int]:
             return (SEVERITY_POINTS.get(message["severity"].upper(), 0), 1 if message["id"].startswith("41") else 0)
 
@@ -331,7 +389,8 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     for message in real:
         if message["id"] not in ids:
             ids.append(message["id"])
-    return label, category, str(top.get("id", "")), str(top.get("msg", "")), ",".join(ids), score
+    network, tags = context_of(real)
+    return label, category, str(top.get("id", "")), str(top.get("msg", "")), ",".join(ids), score, network, tags
 
 
 def parse_time(value: str) -> int:
@@ -361,7 +420,7 @@ def store(
     request = entry.get("request", {}) or {}
     response = entry.get("response", {}) or {}
     uid = transaction.get("transaction_id") or transaction.get("id") or ""
-    label, category, rule_id, rule_msg, rule_ids, score = classify(entry, modes)
+    label, category, rule_id, rule_msg, rule_ids, score, network, tags = classify(entry, modes)
     if label == "logged" and not low_score:
         return False
     line = request.get("request_line", "") or ""
@@ -387,7 +446,7 @@ def store(
     try:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO events(uid, ts, site, ip, country, method, uri, status, action, category, rule_id, "
-            "rule_msg, rule_ids, score, ua, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "rule_msg, rule_ids, score, ua, detail, network, tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 uid or None,
                 parse_time(transaction.get("time", "")),
@@ -405,6 +464,8 @@ def store(
                 score,
                 header(request.get("headers"), "user-agent")[:MAX_UA],
                 zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), ZLIB_LEVEL),
+                network,
+                tags,
             ),
         )
     except sqlite3.Error as error:
@@ -489,6 +550,13 @@ class Collector:
             log.warning("dropped %d audit log entries of requests without a valid engine key", self.refused)
             self.refused = 0
         self._maintenance(state, cfg)
+        try:  # events stored by 0.1.2 or older: attack-first categories, network / tags (a few runs for big logs)
+            with db(self.db_path) as conn:
+                converted = backfill(conn)
+            if converted:
+                log.info("log database: re-derived the category of %d older events", converted)
+        except sqlite3.Error as error:
+            log.warning("could not convert older events: %s", error)
         self._save(state)
         if stored:
             log.debug("stored %d events", stored)
@@ -550,7 +618,9 @@ class Collector:
 
 
 # ---------------------------------------------------------------- queries
-COLS = "id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua, uid"
+COLS = (
+    "id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua, uid, network, tags"
+)
 
 
 def _row(row: tuple[Any, ...]) -> Event:
@@ -571,6 +641,8 @@ def _row(row: tuple[Any, ...]) -> Event:
         "score": row[12],
         "ua": row[13],
         "unique_id": row[14] or "",
+        "network": row[15] or "",
+        "tags": [t for t in (row[16] or "").split(",") if t],
     }
 
 
@@ -582,9 +654,12 @@ def query(
     rule_id: str = "",
     since: int = 0,
     limit: int = 50,
+    category: str = "",
+    network: str = "",
 ) -> list[Event]:
     """Recent events, newest first. action: attacks (blocked + monitored + counted) | blocked | monitored | counted |
-    logged | all."""
+    logged | all. category: the event's category (e.g. "SQL injection"); network: tor | vpn | datacenter (events from
+    that network, whatever their category)."""
     where: list[str] = ["ts>=?"]
     params: list[Any] = [int(since)]
     if action == "attacks":
@@ -602,6 +677,12 @@ def query(
     if rule_id:
         where.append("(',' || rule_ids || ',') LIKE ?")
         params.append("%," + rule_id.strip() + ",%")
+    if category:
+        where.append("category=?")
+        params.append(category)
+    if network:
+        where.append("(',' || network || ',') LIKE ?")
+        params.append("%," + network + ",%")
     with db(db_path) as conn:
         rows = conn.execute(
             f"SELECT {COLS} FROM events WHERE {' AND '.join(where)} ORDER BY ts DESC, id DESC LIMIT ?",
@@ -632,6 +713,7 @@ class Stats(TypedDict):
     top_countries: list[dict[str, Any]]  # country, count
     top_sites: list[dict[str, Any]]  # site, count
     top_categories: list[dict[str, Any]]  # category, count
+    top_networks: list[dict[str, Any]]  # network (tor | vpn | datacenter), count - attacks from such networks
 
 
 def stats(db_path: str, since: int, until: int, bucket: int) -> Stats:
@@ -655,6 +737,7 @@ def stats(db_path: str, since: int, until: int, bucket: int) -> Stats:
         "top_countries": [],
         "top_sites": [],
         "top_categories": [],
+        "top_networks": [],
     }
     if not os.path.exists(db_path):
         out["series"] = list(series.values())
@@ -686,6 +769,13 @@ def stats(db_path: str, since: int, until: int, bucket: int) -> Stats:
         out["top_countries"] = [{"country": c, "count": n} for c, n in top(conn, "country")]
         out["top_sites"] = [{"site": s, "count": n} for s, n in top(conn, "site")]
         out["top_categories"] = [{"category": c, "count": n} for c, n in top(conn, "category")]
+        networks: dict[str, int] = {}
+        for value, n in top(conn, "network"):  # "tor,vpn" counts for both
+            for name in str(value).split(","):
+                networks[name] = networks.get(name, 0) + n
+        out["top_networks"] = [
+            {"network": name, "count": n} for name, n in sorted(networks.items(), key=lambda item: (-item[1], item[0]))
+        ]
     out["series"] = [series[ts] for ts in sorted(series)]
     return out
 
@@ -741,16 +831,66 @@ def detail(db_path: str, unique_id: str = "", event_id: int | None = None) -> Ev
         return None
     out: EventDetail = {**_row(row)}
     try:
-        stored = json.loads(zlib.decompress(row[16]).decode("utf-8", "replace"))
+        stored = json.loads(zlib.decompress(row[18]).decode("utf-8", "replace"))
     except (zlib.error, ValueError, TypeError):
         stored = {}
     audit_data = stored.get("audit_data", {}) or {}
     out.update(
         {
-            "rule_ids": row[15],
+            "rule_ids": row[17],
             "request": stored.get("request", {}),
             "messages": parse_messages(audit_data.get("messages", []) or []),
             "targets": suggest_targets(stored),
         }
     )
     return out
+
+
+BACKFILL_BATCH = 500
+BACKFILL_PER_RUN = 20000  # rows per collector run: a big database is converted over a few runs
+
+
+def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN) -> int:
+    """Re-derive category, rule, network and tags of events stored before SCHEMA_VERSION 2 (attack-first categories;
+    metadata read only from the rule section of a message) from their stored detail. `action` and `score` stay: they
+    depended on the mode and threshold at the time. Resumable (meta: backfill_v2 = last id done); returns rows done."""
+    state = conn.execute("SELECT value FROM meta WHERE key='backfill_v2'").fetchone()
+    if state and state[0] == "done":
+        return 0
+    last = int(state[0]) if state else 0
+    if not state:  # rows stored from now on are already right: convert up to the newest existing one
+        top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2_end', ?)", (str(top),))
+    end_row = conn.execute("SELECT value FROM meta WHERE key='backfill_v2_end'").fetchone()
+    end = int(end_row[0]) if end_row else 0
+    modes: sites.SiteModes = {"global_mode": "block", "hosts": {}, "thresholds": {}, "inbound_threshold": 5}
+    done = 0
+    while done < limit:
+        rows = conn.execute(
+            "SELECT id, detail FROM events WHERE id>? AND id<=? ORDER BY id LIMIT ?",
+            (last, end, min(BACKFILL_BATCH, limit - done)),
+        ).fetchall()
+        if not rows:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', 'done')")
+            conn.commit()
+            return done
+        for row_id, blob in rows:
+            try:
+                stored = json.loads(zlib.decompress(blob).decode("utf-8", "replace"))
+            except (zlib.error, ValueError, TypeError):
+                continue
+            entry = {
+                "audit_data": stored.get("audit_data") or {},
+                "response": stored.get("response") or {},
+                "request": stored.get("request") or {},
+            }
+            _label, category, rule_id, rule_msg, rule_ids, _score, network, tags = classify(entry, modes)
+            conn.execute(
+                "UPDATE events SET category=?, rule_id=?, rule_msg=?, rule_ids=?, network=?, tags=? WHERE id=?",
+                (category, rule_id, rule_msg[:MAX_MSG], rule_ids, network, tags, row_id),
+            )
+        last = rows[-1][0]
+        done += len(rows)
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', ?)", (str(last),))
+        conn.commit()
+    return done
