@@ -211,7 +211,8 @@ expect "the validator's GET reaches Traefik's ACME handler (404)"    404 $A "$U$
 expect "HEAD too (404)"                                               404 $A -I "$U$ACME"
 expect "Content-Length: 0 (404)"                                      404 $A -H 'Content-Length: 0' "$U$ACME"
 expect "with a query string: checked like any request (403)"          403 $A "$U$ACME?x=1"
-expect "with a bare ?: checked (403)"                                  403 $A "$U$ACME?"
+# exact request target: some curl versions drop an empty query from the URL
+expect "with a bare ?: checked (403)"                                  403 $A --request-target "$ACME?" "$U/"
 expect "POST: checked (403)"                                          403 $A -X POST --data x=1 "$U$ACME"
 expect "a GET with a body: checked (403)"                             403 $A -X GET --data x=1 "$U$ACME"
 expect "a chunked GET: checked (403)"                                 403 $A -X GET -H 'Transfer-Encoding: chunked' --data x=1 "$U$ACME"
