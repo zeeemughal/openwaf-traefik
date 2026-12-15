@@ -5,14 +5,33 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed (UI)
+- **Refresh shows what it does.** On Overview, Logs, Sites and the audit log the Refresh button reloads every part
+  of the page, says "Refreshing…" (disabled) while it loads, and shows the time of the last update
+  (`updated 14:03:27`). An e2e test checks that an event made after the page loaded appears after one click. The
+  UI gives up on a read the backend never answers after 30 s (an error with "try again"), so a stalled backend or
+  proxy cannot leave a page loading for ever; changes (apply, list downloads) are not cut off.
+- **Consistent layout** from phone (390 px) to desktop (1440 px), light and dark: one spacing scale and card style
+  for every page; cards side by side have the same height with their buttons at the bottom (Settings); the overview
+  lists keep the same column width on a short last row, their bars and counts line up and long names (a 52-character
+  sslip.io host, rule messages, IPv6) are cut with an ellipsis instead of squeezing the bar; the chart's legend no
+  longer runs into the plot on a phone; below 900 px (was 760 px) the menu moves to the top, so tablets get the full
+  width for tables; on Sites a row's buttons stack instead of being cut off, and the Logs table fits a desktop
+  card (a long host wraps after a dot or hyphen, a short one and IPs never wrap). `npm run layout` (CI) checks every page at five widths, light and dark,
+  with busy and empty data: no sideways scrolling, nothing overflowing its card, cards in a row of equal height.
+
 ### Changed (events)
 - **The attack is an event's category; network, country and list rules are tags.** A datacenter client asking for
   `/backup.sql.gz` (930130) was listed as "Datacenter / 4107053" and the attack was only visible in Explain. When a
-  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, the category and rule
-  are now the attack's; the others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
+  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, and its anomaly score
+  reaches the inbound threshold (or the OWASP rules blocked it), the category and rule are now the attack's (below
+  the threshold the network rule stays the category; the OWASP rule ids stay in the event's details). OpenWAF's own
+  rules (rate limit, body limit, ...), "not fully inspected" (200005) and custom rules seen with a network rule
+  describe the event at any score. The others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
   `ip-block`, `direct-ip`) - shown as tags in the UI and CLI. A request a network rule alone blocked keeps that
   category. Events stored by older versions are re-derived on the first collector runs after the upgrade
-  (category, rule, network, tags; the action and score are kept).
+  (category, rule, network, tags, with the current global and per-site inbound thresholds; the action and score are
+  kept).
 - Log filters for the attack type and the network: `--category` / `--network` (CLI), `category` / `network`
   (`GET /api/logs`, MCP `logs`), and in the UI's Logs page. The overview counts attacks by network too
   (`top_networks` in `GET /api/stats`).

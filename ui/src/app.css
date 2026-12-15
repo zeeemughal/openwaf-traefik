@@ -21,6 +21,13 @@
   --diff-add: #e3f3e7;
   --diff-del: #fbe6e7;
   --radius: 6px;
+  /* layout: one spacing scale for every page (gaps, card padding, stacks) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --card-pad: var(--space-4);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
@@ -153,8 +160,38 @@ button.link {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px 16px;
-  margin-bottom: 16px;
+  padding: var(--card-pad);
+  margin-bottom: var(--space-4);
+  min-width: 0;
+}
+
+/* a card whose content is a vertical stack, its actions at the bottom (cards side by side line up) */
+.card.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.card.stack > h2 {
+  margin: 0;
+}
+
+.card-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.card.stack > .card-actions {
+  margin-top: auto;
+}
+
+/* notices and errors at page level (between the header and the cards) get the cards' spacing; inside a card,
+   dialog or grid the container spaces them */
+main > .notice,
+main > .error {
+  margin-bottom: var(--space-3);
 }
 
 .muted {
@@ -163,20 +200,27 @@ button.link {
 
 .row {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
   flex-wrap: wrap;
 }
 
+/* cards side by side: as many columns of at least --grid-min as fit, sharing the width */
 .grid {
+  --grid-min: 280px;
   display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--grid-min)), 1fr));
+  margin-bottom: var(--space-4);
+}
+
+.grid > .card {
+  margin-bottom: 0;
 }
 
 .form {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   align-items: end;
 }

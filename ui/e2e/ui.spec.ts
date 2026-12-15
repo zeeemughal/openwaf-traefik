@@ -182,6 +182,53 @@ test('an attack shows up in Logs as text; Explain suggests an exclusion that can
   await expect(page.getByText('No exclusions.')).toBeVisible();
 });
 
+// Refresh, not a page reload: an event made after the pages loaded shows up after ONE click. Both pages (two tabs)
+// are open before the attack; the test waits for the collector (it reads the engine's audit log every few seconds)
+// through the API first, so a miss is Refresh's fault, not the collector's.
+test('Refresh re-fetches: a new event appears in Logs and on Overview, with the time of the update', async ({
+  page,
+  context,
+  request,
+}) => {
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const blocked = async () =>
+    (await (await request.get('/api/stats?hours=24', { headers: auth })).json()).totals.blocked as number;
+  await signIn(page);
+  await nav(page, 'Logs');
+  await expect(page.getByTestId('updated')).toHaveText(/^updated \d\d:\d\d:\d\d$/);
+  const overview = await context.newPage();
+  await signIn(overview);
+  await nav(overview, 'Overview');
+  const summary = overview.getByText(/^[\d,]+ attacks \(/);
+  const shown = (await summary.textContent()) ?? '';
+  const before = await blocked();
+
+  const marker = `refresh${Date.now()}`;
+  const attack = await request.get(`${WAF}/${marker}?q=1%27%20UNION%20SELECT%20password%20FROM%20users--`, {
+    headers: { Host: 'app.localhost' },
+  });
+  expect(attack.status()).toBe(403);
+  await expect(async () => {
+    const logs = await (await request.get('/api/logs?limit=50', { headers: auth })).json();
+    expect(JSON.stringify(logs.events)).toContain(marker);
+    expect(await blocked()).toBeGreaterThan(before);
+  }).toPass({ timeout: 30_000 }); // the collector has it
+
+  const row = page.getByRole('row').filter({ hasText: marker });
+  await expect(row).toHaveCount(0); // not there before the click
+  const stamp = await page.getByTestId('updated').textContent();
+  await page.waitForTimeout(1_100); // the next "updated" time differs by at least a second
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(row).toHaveCount(1, { timeout: 5_000 });
+  await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  await expect(page.getByTestId('updated')).not.toHaveText(stamp ?? '');
+
+  await expect(summary).toHaveText(shown); // Overview has not changed by itself
+  await overview.getByRole('button', { name: 'Refresh' }).click();
+  await expect(summary).not.toHaveText(shown, { timeout: 5_000 });
+  await overview.close();
+});
+
 // Through Traefik (public mode, ui-test.sh) the WAF in block mode sits in front of the dashboard: its own requests
 // carry rule text, attack strings and large bodies, and use PUT / DELETE - they must all get through.
 test('attack-like dashboard content is saved: custom rules near the body limit, an exclusion', async ({

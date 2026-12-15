@@ -5,6 +5,7 @@
   import { href } from '../router.svelte';
   import ActionBadge from './ActionBadge.svelte';
   import Badge from './Badge.svelte';
+  import Breakable from './Breakable.svelte';
 
   let { events }: { events: LogEvent[] } = $props();
 </script>
@@ -27,14 +28,17 @@
       <tbody>
         {#each events as event (event.id)}
           <tr>
-            <td class="nowrap">{event.time}</td>
+            <td class="time">
+              <span>{event.time.split(' ')[0]}</span>
+              <span>{event.time.split(' ').slice(1).join(' ')}</span>
+            </td>
             <td><ActionBadge action={event.action} /></td>
-            <td class="wrap">{event.site}</td>
-            <td class="nowrap">
+            <td><Breakable text={event.site} /></td>
+            <td class="client">
               <a href={href('explain', event.ip)}>{event.ip}</a>
               {#if event.country}<span class="muted">{event.country}</span>{/if}
             </td>
-            <td class="wrap request">
+            <td class="request">
               <span class="mono">{event.method} {event.uri}</span>
               {#if event.ua}<div class="muted ua">{event.ua}</div>{/if}
             </td>
@@ -66,18 +70,27 @@
     margin-top: 2px;
   }
 
-  .nowrap {
+  /* date over time on narrow screens */
+  .time {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .time span {
+    white-space: nowrap;
+  }
+
+  .client {
     white-space: nowrap;
   }
 
   .request {
-    min-width: 240px;
+    min-width: 180px;
     max-width: 480px;
-    overflow-wrap: anywhere;
+    overflow-wrap: anywhere; /* a path or query string: any character */
   }
 
   .rule {
-    min-width: 220px;
+    min-width: 160px;
   }
 
   .ua {

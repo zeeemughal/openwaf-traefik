@@ -13,6 +13,7 @@
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import EventTable from '../lib/components/EventTable.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import RefreshButton from '../lib/components/RefreshButton.svelte';
   import { Resource } from '../lib/resource.svelte';
   import { router } from '../lib/router.svelte';
 
@@ -57,7 +58,7 @@
   title="Logs"
   description="Requests rules matched (newest first). Explain one to see why and how to allow it."
 >
-  {#snippet actions()}<button type="button" onclick={() => logs.reload()}>Refresh</button>{/snippet}
+  {#snippet actions()}<RefreshButton resources={[logs]} />{/snippet}
 </PageHeader>
 
 <section class="card">

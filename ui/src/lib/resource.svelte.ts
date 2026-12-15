@@ -13,6 +13,8 @@ export class Resource<T> {
   data = $state<T | undefined>(undefined);
   error = $state('');
   loading = $state(false);
+  /** When the data was last loaded successfully (ms since the epoch, 0 = never). */
+  updated = $state(0);
   readonly #load: () => Promise<T>;
   #latest = 0;
 
@@ -28,6 +30,7 @@ export class Resource<T> {
       if (request !== this.#latest) return; // a newer reload() started meanwhile: its answer wins
       this.data = data;
       this.error = '';
+      this.updated = Date.now();
     } catch (error) {
       if (request === this.#latest) this.error = messageOf(error);
     } finally {

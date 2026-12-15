@@ -136,6 +136,9 @@ jobs:
       - name: install (lock file, no install scripts) + chromium
         working-directory: ui
         run: npm ci && npx playwright install --with-deps chromium
+      - name: UI layout (mocked API, 390 to 1440 px, light + dark)
+        working-directory: ui
+        run: npm run layout
       - name: UI end-to-end
         run: tests/e2e/ui-test.sh
       - name: Logs on failure
@@ -146,5 +149,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: playwright-traces
-          path: ui/test-results/
+          path: |
+            ui/test-results/
+            ui/test-results-layout/
           retention-days: 7

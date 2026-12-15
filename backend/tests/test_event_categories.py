@@ -151,11 +151,11 @@ def test_backfill_of_older_events(settings):
     rows.append(entry([ANON["datacenter"]], intercepted=True, blocker="4107053"))
     old_database(settings.db_file, rows)
     conn = collector.open_db(settings.db_file)  # adds the columns
-    assert collector.backfill(conn, limit=3) == 3  # resumable, in batches
+    assert collector.backfill(conn, MODES, limit=3) == 3  # resumable, in batches
     first = collector.query(settings.db_file, action="all", limit=100)
     assert sum(1 for e in first if e["category"] == "Local file inclusion") == 3
-    assert collector.backfill(conn, limit=100) == 5
-    assert collector.backfill(conn) == 0  # done
+    assert collector.backfill(conn, MODES, limit=100) == 5
+    assert collector.backfill(conn, MODES) == 0  # done
     conn.close()
     events = collector.query(settings.db_file, action="all", limit=100)
     assert sum(1 for e in events if e["category"] == "Local file inclusion") == 7
@@ -249,8 +249,8 @@ def test_old_database_opened_twice_at_once(settings):
 def test_backfill_is_time_boxed(settings):
     old_database(settings.db_file, [entry([ANON["tor"], SQLI], intercepted=False) for _ in range(5)])
     conn = collector.open_db(settings.db_file)
-    assert collector.backfill(conn, seconds=0) == 0  # nothing done, resumes next run
-    assert collector.backfill(conn) == 5
+    assert collector.backfill(conn, MODES, seconds=0) == 0  # nothing done, resumes next run
+    assert collector.backfill(conn, MODES) == 5
     conn.close()
 
 
@@ -261,3 +261,105 @@ def test_targets_are_the_variables_the_engine_names():
     plain = SQLI.replace('[data ""]', '[data "Matched Data: union found within ARGS:q: 1 union select"]')
     stored = {"audit_data": {"messages": [INJECTED, forged, plain]}}
     assert collector.suggest_targets(stored) == ["ARGS:q"]  # nothing from the forged names
+
+
+def test_a_network_event_with_crs_noise_below_the_threshold_stays_the_network_event():
+    """Review of #44, L1 (as in OpenWAF for aaPanel): a monitored datacenter request with one WARNING (score 3, under
+    the threshold 5) is not an attack - the event stays Datacenter; the CRS rule is kept in rule_ids."""
+    warning = msg("920350", "Host header is a numeric IP address", ["attack-protocol"], severity="WARNING")
+    label, category, rule_id, _msg, rule_ids, score, network, tags = collector.classify(
+        entry([ANON["datacenter"], warning], intercepted=False), MODES
+    )
+    assert (label, category, rule_id, score, network, tags) == (
+        "monitored", "Datacenter", "4107053", 3, "datacenter", "datacenter")  # fmt: skip
+    assert rule_ids == "4107053,920350"
+    # at the threshold it is the attack
+    two = [warning, msg("920280", "Request Missing a Host Header", ["attack-protocol"], severity="WARNING")]
+    assert collector.classify(entry([ANON["datacenter"], *two], intercepted=False), MODES)[1] == "Protocol attack"
+    # a site with a higher threshold: not yet
+    high = {**MODES, "thresholds": {"a.example.com": 10}}
+    assert collector.classify(entry([ANON["datacenter"], SQLI], intercepted=False), high)[1] == "Datacenter"
+
+
+# Review of #45, M-2: the threshold gate applies to CRS rules only. OpenWAF's own rules and 200005 seen with a network
+# rule still describe the event (as before #45).
+RATE_COUNT = msg("4104024", "Rate limit exceeded [API count]: more than 2 requests in 10 s",
+                 ["openwaf", "openwaf/ratelimit"])  # fmt: skip
+NOT_INSPECTED = (
+    'Warning. Match of "streq 0" against "TX:MSC_PCRE_LIMITS_EXCEEDED" required. [file "/etc/modsecurity.d/'
+    'modsecurity.conf"] [line "68"] [id "200005"] '
+    '[msg "ModSecurity internal error flagged: TX:MSC_PCRE_LIMITS_EXCEEDED"]'
+)
+
+
+def test_own_rules_with_a_network_rule_are_not_gated_by_the_threshold():
+    # a datacenter client counted by a rate limit (count mode, not intercepted): the rate limit is the event
+    label, category, rule_id, *_rest, network, _tags = collector.classify(
+        entry([ANON["datacenter"], RATE_COUNT], intercepted=False), MODES
+    )
+    assert (label, category, rule_id, network) == ("counted", "Rate limit", "4104024", "datacenter")
+    # a monitored request from a datacenter not fully inspected (PCRE limit): a security signal, not "Datacenter"
+    label, category, rule_id, *_rest, network, _tags = collector.classify(
+        entry([ANON["datacenter"], NOT_INSPECTED], intercepted=False), MODES
+    )
+    assert (label, category, rule_id, network) == ("monitored", "Not fully inspected", "200005", "datacenter")
+    # ... and the CRS cases of L1 still hold: below the threshold the network rule, at it the attack
+    warning = msg("920350", "Host header is a numeric IP address", ["attack-protocol"], severity="WARNING")
+    assert collector.classify(entry([ANON["datacenter"], warning], intercepted=False), MODES)[1] == "Datacenter"
+    assert collector.classify(entry([ANON["datacenter"], SQLI], intercepted=False), MODES)[1] == "SQL injection"
+    # a rate limit and CRS noise together: the rate limit (the CRS noise does not decide)
+    e = entry([ANON["tor"], warning, RATE_COUNT], intercepted=False)
+    assert collector.classify(e, MODES)[1:3] == ("Rate limit", "4104024")
+
+
+# Review of #45, M-1: the backfill uses the configured thresholds, like live events
+@pytest.mark.parametrize(
+    "yaml",
+    ["inbound_threshold: 10\n", "sites:\n  a.example.com:\n    inbound_threshold: 10\n"],
+    ids=["global", "per-site"],
+)
+def test_backfill_and_live_agree_with_a_higher_threshold(settings, yaml):
+    from openwaf import config, sites
+
+    cfg = config.loads(yaml)
+    modes = sites.site_modes(cfg)
+    e = entry([ANON["datacenter"], SQLI], intercepted=False)  # score 5: under 10, so not an attack
+    live = collector.classify(e, modes)[1]
+    assert live == "Datacenter"
+    old_database(settings.db_file, [e])
+    conn = collector.open_db(settings.db_file)
+    conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")  # as v2 (threshold 5) left it
+    conn.commit()
+    assert collector.backfill(conn, modes) == 1
+    conn.close()
+    (event,) = collector.query(settings.db_file, action="all")
+    assert (event["category"], event["rule_id"]) == (live, "4107053")
+
+
+def test_the_collector_backfills_with_the_configured_threshold(settings):
+    from openwaf import config
+
+    old_database(settings.db_file, [entry([ANON["datacenter"], SQLI], intercepted=False)])
+    coll = collector.Collector(settings.audit_log, settings.db_file, settings.state_dir)
+    coll.run(config.loads("inbound_threshold: 10\n"))
+    (event,) = collector.query(settings.db_file, action="all")
+    assert event["category"] == "Datacenter"  # score 5 < 10: as a live event
+
+
+def test_backfill_v3_redoes_rows_v2_already_converted(settings):
+    """A database converted by the unreleased v2 (threshold 5 hard-coded): v3 re-derives those rows once,
+    resumable and idempotent; rows stored after it started are not touched again."""
+    modes = {**MODES, "inbound_threshold": 10}
+    old_database(settings.db_file, [entry([ANON["datacenter"], SQLI], intercepted=False) for _ in range(4)])
+    conn = collector.open_db(settings.db_file)
+    conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', 'done')")
+    conn.commit()
+    assert collector.backfill(conn, modes, limit=3) == 3  # resumable
+    assert collector.store(conn, entry([ANON["tor"], SQLI], intercepted=False), MODES, lambda ip: "")
+    conn.commit()  # a live row after v3 started (stored with threshold 5): outside the backfill range
+    assert collector.backfill(conn, modes) == 1
+    assert collector.backfill(conn, modes) == 0  # done: idempotent
+    conn.close()
+    events = collector.query(settings.db_file, action="all", limit=10)
+    assert sorted(e["category"] for e in events) == ["Datacenter"] * 4 + ["SQL injection"]

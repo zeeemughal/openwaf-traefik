@@ -12,11 +12,13 @@
   } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import Badge from '../lib/components/Badge.svelte';
+  import Breakable from '../lib/components/Breakable.svelte';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import LabelChain from '../lib/components/LabelChain.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import RefreshButton from '../lib/components/RefreshButton.svelte';
   import { Resource } from '../lib/resource.svelte';
   import { href } from '../lib/router.svelte';
 
@@ -129,7 +131,7 @@
 </script>
 
 <PageHeader title="Sites" description="Mode and paranoia per host, and what the per-app label settings do.">
-  {#snippet actions()}<button type="button" onclick={() => sites.reload()}>Refresh</button>{/snippet}
+  {#snippet actions()}<RefreshButton resources={[sites]} />{/snippet}
 </PageHeader>
 
 {#if sites.error}<ErrorNote message={sites.error} />{/if}
@@ -151,7 +153,7 @@
           <tbody>
             {#each Object.entries(data.configured) as [host, site] (host)}
               <tr>
-                <td class="wrap">{host}</td>
+                <td><Breakable text={host} /></td>
                 <td><Badge text={site.mode} tone={modeTone(site.mode)} /></td>
                 <td>{site.paranoia || 'inherit'}</td>
                 <td>{site.inbound_threshold || 'inherit'}</td>
@@ -231,8 +233,8 @@
               {@const labels = labelSummary(site)}
               {@const open = expanded[site.host] ?? false}
               <tr class:partial={site.inspected !== 'yes'}>
-                <td class="wrap">
-                  <a href={href('logs', '', { site: site.host })}>{site.host}</a>
+                <td>
+                  <a href={href('logs', '', { site: site.host })}><Breakable text={site.host} /></a>
                   {#if site.auto_domain}<Badge text="auto domain" />{/if}
                 </td>
                 <td>
@@ -461,17 +463,18 @@
 />
 
 <style>
+  /* the row's buttons sit side by side, and stack when the table is narrow (no clipped button) */
   .actions {
-    white-space: nowrap;
     text-align: right;
+  }
+
+  .actions button {
+    white-space: nowrap;
+    margin: 0 0 var(--space-1) var(--space-1);
   }
 
   .small {
     font-size: 12px;
-  }
-
-  .actions button + button {
-    margin-left: 4px;
   }
 
   .ignored {

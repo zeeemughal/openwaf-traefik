@@ -10,7 +10,7 @@
 <style>
   .notice {
     border-radius: var(--radius);
-    padding: 8px 12px;
+    padding: var(--space-2) var(--space-3);
     border: 1px solid;
     word-break: break-word;
   }

@@ -70,7 +70,12 @@ export interface ApiOptions {
   getToken: () => string | null;
   onUnauthorized: () => void;
   fetch?: typeof fetch;
+  /** Reads (GET) give up after this long, so a stalled backend or proxy cannot leave a page loading for ever.
+   * Changes have no limit: apply and list downloads can take a while, and giving up would not undo them. */
+  readTimeoutMs?: number;
 }
+
+export const READ_TIMEOUT_MS = 30_000;
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
@@ -115,22 +120,41 @@ export function createApi(options: ApiOptions) {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-    let response: Response;
-    try {
-      response = await doFetch(withQuery(path, opts.query), {
-        method,
-        headers,
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
+    const timeout = method === 'GET' ? (options.readTimeoutMs ?? READ_TIMEOUT_MS) : 0;
+    const abort = new AbortController();
+    const timer = timeout ? setTimeout(() => abort.abort(), timeout) : undefined;
+    const timedOut = () =>
+      new ApiError(0, {
+        error: `no answer from the backend within ${Math.round(timeout / 1000)} s - try again`,
       });
-    } catch {
-      throw new ApiError(0, { error: 'network error: the UI container or the backend is not reachable' });
+    let response: Response;
+    let text: string;
+    try {
+      try {
+        response = await doFetch(withQuery(path, opts.query), {
+          method,
+          headers,
+          body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          signal: abort.signal,
+        });
+      } catch {
+        if (abort.signal.aborted) throw timedOut();
+        throw new ApiError(0, { error: 'network error: the UI container or the backend is not reachable' });
+      }
+      try {
+        text = await response.text(); // the body can stall too
+      } catch {
+        if (abort.signal.aborted) throw timedOut();
+        throw new ApiError(0, { error: 'network error: the answer was cut off' });
+      }
+    } finally {
+      clearTimeout(timer);
     }
     let body: unknown = null;
-    const text = await response.text();
     if (text) {
       try {
         body = JSON.parse(text);

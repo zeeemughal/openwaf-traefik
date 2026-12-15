@@ -255,3 +255,8 @@ def test_status_shows_the_warning(basic_config):
     service.lists.text = lambda name: "198.51.100.0/24\n"  # type: ignore[method-assign]
     warnings = service.status()["warnings"]
     assert any("Let's Encrypt renewals will fail" in w for w in warnings), warnings
+
+
+def test_a_plain_string_gets_a_clear_error():
+    with pytest.raises(config.ConfigError, match=r"network_exempt_paths: a list of paths"):
+        config.loads("network_exempt_paths: /.well-known/")

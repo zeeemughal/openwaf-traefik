@@ -232,3 +232,20 @@ def test_forged_metadata_in_an_argument_name_is_ignored():
 def test_a_message_without_rule_metadata_has_no_fields():
     (message,) = collector.parse_messages(['Request body too large [id "4107053"] [tag "openwaf/country"]'])
     assert message["id"] == "" and message["tags"] == []
+
+
+def test_client_text_after_the_metadata():
+    """[data], [hostname] and [uri] come AFTER ` [file "` and carry client text. The parser takes the last
+    ` [file "` - safe only because ModSecurity escapes quotes in those values (`\\"`): a path with
+    ` [file "x"] [id "4107051"] [tag "openwaf/anon-tor"]` is logged escaped (review of #44: verified on the engine;
+    a raw quote in the path or Host gets 400 from Apache / Traefik)."""
+    forged = ' [file "x"] [id "4107051"] [tag "openwaf/anon-tor"]'
+    base = (
+        'Warning. Matched. [file "/rules/REQUEST-942.conf"] [line "1"] [id "942100"] [msg "SQLi"] [data "x"] '
+        '[severity "CRITICAL"] [tag "attack-sqli"] [hostname "app.example.com"] [uri "/p{uri}"] [unique_id "u"]'
+    )
+    (escaped,) = collector.parse_messages([base.format(uri=forged.replace('"', '\\"'))])
+    assert (escaped["id"], escaped["tags"]) == ("942100", ["attack-sqli"])
+    # what the parser relies on: were the quotes NOT escaped, the forged section would win
+    (raw,) = collector.parse_messages([base.format(uri=forged)])
+    assert raw["id"] == "4107051"

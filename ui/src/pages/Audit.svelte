@@ -5,6 +5,7 @@
   import Badge from '../lib/components/Badge.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import RefreshButton from '../lib/components/RefreshButton.svelte';
   import { pretty } from '../lib/format';
   import { Resource } from '../lib/resource.svelte';
 
@@ -25,7 +26,7 @@
         {#each [50, 200, 1000] as n (n)}<option value={n}>{n}</option>{/each}
       </select>
     </label>
-    <button type="button" onclick={() => audit.reload()}>Refresh</button>
+    <RefreshButton resources={[audit]} />
   {/snippet}
 </PageHeader>
 

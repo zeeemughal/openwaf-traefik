@@ -6,6 +6,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: 'e2e',
   testMatch: 'screenshots.spec.ts',
+  outputDir: 'test-results-screenshots',
   workers: 1,
   reporter: [['list']],
   use: {

@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'e2e',
-  testIgnore: 'screenshots.spec.ts',
+  testMatch: 'ui.spec.ts', // the real stack; screenshots and layout have their own configs (mocked API)
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

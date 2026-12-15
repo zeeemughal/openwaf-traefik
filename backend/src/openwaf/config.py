@@ -820,6 +820,8 @@ class Config(Strict):
     @field_validator("network_exempt_paths", mode="before")
     @classmethod
     def _exempt(cls, value: Any) -> Any:
+        if value is not None and not isinstance(value, list):
+            raise ValueError("network_exempt_paths: a list of paths, e.g. [/.well-known/] (one path is [/x/])")
         value = [str(p).strip() for p in value or [] if str(p).strip()]
         _limit("network_exempt_paths", value, exempt.MAX)
         for path in value:

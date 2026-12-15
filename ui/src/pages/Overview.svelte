@@ -6,6 +6,7 @@
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import RefreshButton from '../lib/components/RefreshButton.svelte';
   import StatTile from '../lib/components/StatTile.svelte';
   import TimeChart from '../lib/components/TimeChart.svelte';
   import TopList from '../lib/components/TopList.svelte';
@@ -65,15 +66,7 @@
     <button type="button" onclick={runCanary} disabled={testing}>
       {testing ? 'Testing…' : 'Test protection'}
     </button>
-    <button
-      type="button"
-      onclick={() => {
-        status.reload();
-        stats.reload();
-      }}
-    >
-      Refresh
-    </button>
+    <RefreshButton resources={[status, stats]} />
   {/snippet}
 </PageHeader>
 
@@ -143,7 +136,7 @@
 </section>
 
 {#if stats.data}
-  <div class="grid">
+  <div class="grid lists">
     <TopList
       title="Top rules"
       rows={stats.data.top_rules.map((r) => ({
@@ -196,9 +189,13 @@
 <style>
   .tiles {
     display: grid;
-    gap: 12px;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    margin: 12px 0 16px;
+    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+    margin-bottom: var(--space-4);
+  }
+
+  .lists {
+    --grid-min: 320px;
   }
 
   .head {
