@@ -211,7 +211,12 @@ Per path (`sites.<host>.limits.paths`, at most 199 in all sites):
 
 A path limit **above** the site's applies only when the request's raw path is exactly the configured path: no
 encoded characters (`%`), backslashes, `;` path parameters, empty segments (`//`) or dot segments (`/./`, `/../`),
-case-sensitive. `/UPLOAD`, `/%75pload`, `//upload` or `/x/../upload` get the site's limit. A path limit **below** the
+case-sensitive. Sent to the engine as they are, `/UPLOAD`, `/%75pload`, `//upload` or `/x/../upload` get the site's
+limit. Behind Traefik v3 (its default path sanitising) `//`, dot segments (`/x/../`) and encoded unreserved characters
+(`%75`) are normalised by Traefik **before** the WAF, and your app receives the same normalised path - so
+`//upload`, `/x/../upload` and `/%75pload` arrive as `/upload` and get its raised limit. That is not a bypass: the
+app handles exactly the path the limit was raised for. A different case, `;` parameters, a backslash and other
+encoded characters reach the WAF as sent and get the site's limit. A path limit **below** the
 site's applies to every spelling of the path (decoded, normalised, case-insensitive) and matches more broadly:
 `prefix` = every path starting with it (`/tiny` also lowers `/tinything`), `exact` = also with a trailing slash or
 `;` parameters, `regex` = found anywhere in the path. When

@@ -115,10 +115,13 @@ start (its internal router starts before the file provider has loaded); ignore t
 - **Monitor mode no longer refuses large bodies**; it logs them. Check the logs (category "Body limit" / "Too many
   fields") before switching a site to block.
 - `engine/waf-vhosts.conf` changed (the gate judges the raw request path): the `--force-recreate openwaf-engine` step
-  below loads it. With the old file no path limit is raised (the site's limit applies).
+  [above](#steps) loads it. **Do not skip that step for 0.1.2**: its `up -d` does not re-create the engine (the
+  engine's compose settings did not change). With the old file no path limit is raised (the site's limit applies).
+- **The first limit change writes `limits:`** at the top level and under every site of `openwaf.yml` (the preview's
+  diff does not show that); 0.1.1 refuses such a file - see the rollback note below.
 - **Rolling back to 0.1.1:** 0.1.1 refuses an `openwaf.yml` with `limits:` (unknown keys are errors), and every change
-  made with the new version writes `limits:` for the global settings and every site. Remove those keys (or restore
-  your copy of the file) before you start the 0.1.1 backend.
+  made with 0.1.2 writes `limits:` for the global settings and every site. Remove those keys (or restore your copy
+  of the file) before you start the 0.1.1 backend - see [Roll back](#roll-back) for the check.
 
 ## Upgrading an install from before 0.1.0
 
@@ -164,6 +167,19 @@ Other changes in 0.1.0:
 - The engine's rate-limit counters always start from zero when the engine container restarts.
 
 ## Roll back
+
+!!! warning "Back to 0.1.1 from 0.1.2"
+    First remove every `limits:` mapping - at the top level **and** under each site - from
+    `data/backend/openwaf.yml` (or restore your copy of the file). Then check the file with the **released** 0.1.1
+    image:
+
+    ```sh
+    docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.1
+    docker run --rm -i --entrypoint openwaf ghcr.io/zeeemughal/openwaf-backend:0.1.1 validate - < data/backend/openwaf.yml
+    ```
+
+    Pull it first: if you built from source, your local `:0.1.1` tag may be a newer build, which accepts
+    `limits:` and so proves nothing.
 
 Rolling back from 0.1.x to a version before 0.1.0 brings back an engine without the key gate and a plugin that ignores
 `engineKeyFile`; rolling forward again has the same `511` window as the upgrade. As for the upgrade, take the WAF

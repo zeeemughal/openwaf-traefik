@@ -54,7 +54,13 @@ sites:
 
 The same from the [web UI's API](rest-api.md) (`PUT /api/limits`, `PUT /api/sites/{host}/limits`,
 `POST` / `DELETE /api/sites/{host}/limits/paths`, each with `?dry_run=true` for a preview) and the
-[MCP tools](mcp.md) `limits`, `limits_set`, `limit_path_add`, `limit_path_remove`.
+[MCP tools](mcp.md) `limits`, `limits_set`, `limit_path_add`, `limit_path_remove`. The CLI has no dry run (only
+`--no-apply`, which saves without applying): to preview a change, use the web UI or the REST API's `?dry_run=true`.
+
+!!! warning "The first limit change writes `limits:` for every site"
+    Saving any limit change writes a `limits:` mapping at the top level and under each site of `openwaf.yml` (with
+    the defaults filled in). The preview's diff does not show this - its context already shows those blocks. An
+    `openwaf.yml` with `limits:` is refused by 0.1.1: see [Roll back](../operations/upgrade.md#roll-back).
 
 ## Path limits
 
@@ -63,8 +69,13 @@ apply to a host configured as a site of its own.
 
 - **A raised limit** (above the site's) applies only when the request path is exactly the configured path as the
   client sent it: no encoded characters (`%`), no backslash, no `;`, no empty segment (`//`), no `/./` or `/../`, and
-  the same case. `/UPLOAD`, `/%75pload`, `//upload`, `/upload;x` and `/x/../upload` get the site's limit. So
-  nobody can borrow a large limit for another path by spelling it differently.
+  the same case. Sent to the engine as they are, `/UPLOAD`, `/%75pload`, `//upload`, `/upload;x` and
+  `/x/../upload` get the site's limit. So nobody can borrow a large limit for another path by spelling it
+  differently. Behind Traefik v3 (its default path sanitising) `//`, dot segments (`/x/../`) and encoded unreserved characters
+  (`%75`) are normalised by Traefik **before** the WAF, and your app receives the same normalised path - so
+  `//upload`, `/x/../upload` and `/%75pload` arrive as `/upload` and get its raised limit. That is not a bypass: the
+  app handles exactly the path the limit was raised for. A different case, `;` parameters, a backslash and other
+  encoded characters reach the WAF as sent and get the site's limit.
 - For a raised limit, `prefix` matches the path and everything below it at a segment boundary (`/api` matches `/api`
   and `/api/v1`, not `/apix`); `exact` only the path; `regex` is anchored at both ends.
 - **A lowered limit** applies to every spelling of the path (decoded, normalised, any case), and more broadly:
