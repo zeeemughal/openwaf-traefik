@@ -27,10 +27,10 @@
       <tbody>
         {#each events as event (event.id)}
           <tr>
-            <td class="nowrap">{event.time}</td>
+            <td class="time">{event.time}</td>
             <td><ActionBadge action={event.action} /></td>
             <td class="wrap">{event.site}</td>
-            <td class="nowrap">
+            <td class="wrap">
               <a href={href('explain', event.ip)}>{event.ip}</a>
               {#if event.country}<span class="muted">{event.country}</span>{/if}
             </td>
@@ -66,18 +66,19 @@
     margin-top: 2px;
   }
 
-  .nowrap {
-    white-space: nowrap;
+  /* date over time on narrow screens */
+  .time {
+    min-width: 6.5em;
+    font-variant-numeric: tabular-nums;
   }
 
   .request {
-    min-width: 240px;
+    min-width: 200px;
     max-width: 480px;
-    overflow-wrap: anywhere;
   }
 
   .rule {
-    min-width: 220px;
+    min-width: 180px;
   }
 
   .ua {

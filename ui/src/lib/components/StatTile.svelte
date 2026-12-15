@@ -20,7 +20,7 @@
     border: 1px solid var(--border);
     border-left-width: 4px;
     border-radius: var(--radius);
-    padding: 10px 14px;
+    padding: var(--space-3) var(--space-4);
     min-width: 0;
   }
 

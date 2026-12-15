@@ -71,7 +71,7 @@
     max-width: 1400px;
   }
 
-  @media (width <= 760px) {
+  @media (width <= 900px) {
     .layout {
       grid-template-columns: 1fr;
     }

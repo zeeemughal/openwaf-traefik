@@ -17,6 +17,7 @@
   import LabelChain from '../lib/components/LabelChain.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import RefreshButton from '../lib/components/RefreshButton.svelte';
   import { Resource } from '../lib/resource.svelte';
   import { href } from '../lib/router.svelte';
 
@@ -129,7 +130,7 @@
 </script>
 
 <PageHeader title="Sites" description="Mode and paranoia per host, and what the per-app label settings do.">
-  {#snippet actions()}<button type="button" onclick={() => sites.reload()}>Refresh</button>{/snippet}
+  {#snippet actions()}<RefreshButton resources={[sites]} />{/snippet}
 </PageHeader>
 
 {#if sites.error}<ErrorNote message={sites.error} />{/if}
@@ -461,17 +462,18 @@
 />
 
 <style>
+  /* the row's buttons sit side by side, and stack when the table is narrow (no clipped button) */
   .actions {
-    white-space: nowrap;
     text-align: right;
+  }
+
+  .actions button {
+    white-space: nowrap;
+    margin: 0 0 var(--space-1) var(--space-1);
   }
 
   .small {
     font-size: 12px;
-  }
-
-  .actions button + button {
-    margin-left: 4px;
   }
 
   .ignored {

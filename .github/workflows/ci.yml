@@ -136,6 +136,9 @@ jobs:
       - name: install (lock file, no install scripts) + chromium
         working-directory: ui
         run: npm ci && npx playwright install --with-deps chromium
+      - name: UI layout (mocked API, 390 to 1440 px, light + dark)
+        working-directory: ui
+        run: npm run layout
       - name: UI end-to-end
         run: tests/e2e/ui-test.sh
       - name: Logs on failure

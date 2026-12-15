@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed (UI)
+- **Refresh shows what it does.** On Overview, Logs, Sites and the audit log the Refresh button reloads every part
+  of the page, says "Refreshing…" (disabled) while it loads, and shows the time of the last update
+  (`updated 14:03:27`). An e2e test checks that an event made after the page loaded appears after one click.
+- **Consistent layout** from phone (390 px) to desktop (1440 px), light and dark: one spacing scale and card style
+  for every page; cards side by side have the same height with their buttons at the bottom (Settings); the overview
+  lists keep the same column width on a short last row, their bars and counts line up and long names (a 52-character
+  sslip.io host, rule messages, IPv6) are cut with an ellipsis instead of squeezing the bar; the chart's legend no
+  longer runs into the plot on a phone; below 900 px (was 760 px) the menu moves to the top, so tablets get the full
+  width for tables; on Sites a row's buttons stack instead of being cut off, and the Logs table fits a desktop
+  card (long hosts and IPv6 addresses wrap). `npm run layout` (CI) checks every page at five widths, light and dark,
+  with busy and empty data: no sideways scrolling, nothing overflowing its card, cards in a row of equal height.
+
 ### Changed (events)
 - **The attack is an event's category; network, country and list rules are tags.** A datacenter client asking for
   `/backup.sql.gz` (930130) was listed as "Datacenter / 4107053" and the attack was only visible in Explain. When a

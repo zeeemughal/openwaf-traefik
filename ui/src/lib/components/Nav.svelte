@@ -69,7 +69,7 @@
     margin-top: auto;
   }
 
-  @media (width <= 760px) {
+  @media (width <= 900px) {
     nav {
       min-height: 0;
       position: static;

@@ -38,18 +38,21 @@
 </section>
 
 <style>
+  /* one grid for the whole list (rows share it through subgrid): the bars and counts of every row line up; the
+     label gets the room, then a short bar, then the widest count */
   ol {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 6px;
+    grid-template-columns: minmax(0, 1fr) clamp(40px, 22%, 88px) auto;
+    gap: var(--space-2);
   }
 
   li {
+    grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 80px 48px;
-    gap: 8px;
+    grid-template-columns: subgrid;
     align-items: center;
   }
 

@@ -24,7 +24,8 @@ export function timeSeriesOption(buckets: StatsBucket[], bucketSeconds: number, 
     animation: false,
     textStyle: { color: textColor },
     grid: { left: 44, right: 16, top: 36, bottom: 28 },
-    legend: { top: 0, textStyle: { color: textColor } },
+    // one line that scrolls on a narrow screen: a wrapped legend would run into the plot
+    legend: { type: 'scroll', top: 0, textStyle: { color: textColor }, pageTextStyle: { color: textColor } },
     tooltip: { trigger: 'axis', renderMode: 'richText', confine: true },
     xAxis: {
       type: 'time',

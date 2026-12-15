@@ -17,7 +17,8 @@
     "format": "prettier --write . && eslint --fix .",
     "test": "vitest run",
     "e2e": "playwright test",
-    "screenshots": "playwright test -c playwright.screenshots.config.ts"
+    "screenshots": "playwright test -c playwright.screenshots.config.ts",
+    "layout": "playwright test -c playwright.layout.config.ts"
   },
   "dependencies": {
     "echarts": "6.1.0"

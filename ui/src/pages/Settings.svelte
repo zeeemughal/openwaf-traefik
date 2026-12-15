@@ -119,15 +119,16 @@
 {#if config.error}<ErrorNote message={config.error} />{/if}
 
 <div class="grid">
-  <section class="card">
+  <section class="card stack">
     <h2>Global mode</h2>
-    <div class="row">
-      <label>
-        Mode
-        <select bind:value={mode}>
-          {#each GLOBAL_MODES as m (m)}<option value={m}>{m}</option>{/each}
-        </select>
-      </label>
+    <p class="muted">Block attacks, or only log them (monitor) while you tune exclusions.</p>
+    <label>
+      Mode
+      <select bind:value={mode}>
+        {#each GLOBAL_MODES as m (m)}<option value={m}>{m}</option>{/each}
+      </select>
+    </label>
+    <div class="card-actions">
       <button
         type="button"
         class="primary"
@@ -139,8 +140,9 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card stack">
     <h2>Per-app settings (labels)</h2>
+    <p class="muted">What apps may change with their Traefik / Docker labels.</p>
     {#if status.data && !status.data.engine_key}
       <Notice tone="warn">
         No engine key: the engine refuses every request (sites answer the plugin's error status, or pass
@@ -148,7 +150,7 @@
         the key file that the plugin reads (<code>engineKeyFile</code>).
       </Notice>
     {/if}
-    <form onsubmit={saveLabels} class="stack">
+    <form onsubmit={saveLabels} class="fields">
       <label class="check">
         <input type="checkbox" bind:checked={labels.allowed} /> Apps may set mode / paranoia with labels
       </label>
@@ -159,13 +161,16 @@
         Rules apps may exclude (ids or tags)
         <input bind:value={labels.exclude_rules} placeholder="942100, tag:attack-sqli" />
       </label>
-      <div><button type="submit" class="primary" disabled={!config.data}>Preview change</button></div>
+      <div class="card-actions">
+        <button type="submit" class="primary" disabled={!config.data}>Preview change</button>
+      </div>
     </form>
   </section>
 
-  <section class="card">
+  <section class="card stack">
     <h2>Engine</h2>
-    <div class="row">
+    <p class="muted">Check openwaf.yml, send a harmless test attack, or apply openwaf.yml to the engine.</p>
+    <div class="card-actions">
       <button type="button" onclick={() => validate()} disabled={busy !== ''}>Validate openwaf.yml</button>
       <button type="button" onclick={test} disabled={busy !== ''}>
         {busy === 'test' ? 'Testing…' : 'Test protection'}
@@ -185,17 +190,17 @@
   </section>
 </div>
 
-<section class="card">
+<section class="card stack">
   <h2>Check YAML</h2>
   <p class="muted">Paste an openwaf.yml to check it (nothing is saved).</p>
   <textarea rows="8" spellcheck="false" bind:value={yaml} aria-label="YAML to check"></textarea>
-  <div class="row end">
+  <div class="card-actions">
     <button type="button" onclick={() => validate(yaml)} disabled={!yaml.trim() || busy !== ''}>Check</button>
   </div>
 </section>
 
 {#if config.data}
-  <section class="card">
+  <section class="card stack">
     <h2>Effective configuration</h2>
     <p class="muted">openwaf.yml with every default filled in.</p>
     <pre class="config">{pretty(config.data)}</pre>
@@ -211,23 +216,27 @@
 />
 
 <style>
-  .stack {
-    display: grid;
-    gap: 8px;
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    flex: 1;
   }
 
-  .results {
-    display: grid;
-    gap: 8px;
-    margin-top: 10px;
+  .fields > .card-actions {
+    margin-top: auto;
   }
 
-  .end {
-    justify-content: flex-end;
-    margin-top: 8px;
+  .results:empty {
+    display: none;
+  }
+
+  .muted {
+    margin: 0;
   }
 
   .config {
+    margin: 0;
     max-height: 480px;
     overflow: auto;
     background: var(--surface-2);

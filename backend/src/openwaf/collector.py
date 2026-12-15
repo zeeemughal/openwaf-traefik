@@ -384,9 +384,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         # are noise the network rule happened to let through: the event stays the network rule's (the CRS rule ids
         # remain in rule_ids / Explain)
         attacks = [m for m in pool if not _context_rule(m)]
-        attack_level = score >= sites.host_threshold(modes, host) or (
-            intercepted and blocker in ("949110", "959100")
-        )
+        attack_level = score >= sites.host_threshold(modes, host) or (intercepted and blocker in ("949110", "959100"))
         if attacks and len(attacks) < len(pool) and attack_level:
             pool = attacks
 
