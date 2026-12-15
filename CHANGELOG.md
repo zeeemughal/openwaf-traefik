@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed (Let's Encrypt)
+- **Let's Encrypt HTTP-01 renewals failed with Tor / VPN / datacenter set to block.** Traefik answers
+  `/.well-known/acme-challenge/` with its own router (`acme-http@internal`) behind the entrypoint middlewares, so the
+  WAF sees every validation request - and validators run in datacenters. The network rules had no path exemption
+  (checked on the e2e stack: 403). Country rules and direct-IP blocking already skipped `/.well-known/`.
+- **One setting for exempt paths:** `network_exempt_paths` (top level of `openwaf.yml`, default `/.well-known/`)
+  is shared by the country, Tor / VPN / datacenter and direct-IP rules (same design as OpenWAF for aaPanel 1.6.1).
+  It skips only those three rule groups: the IP block list, access rules, URL allowlist, rate limits and the OWASP
+  rules still apply. **Only plain validation fetches skip:** `GET` / `HEAD`, no query string (not even `?`), no body,
+  and a plain path (no `%`, `;`, `\`, `//`, dot segments; case-sensitive). This is narrower than before for the
+  country and direct-IP rules, which exempted any request under `/.well-known/` (e.g.
+  `/.well-known/webfinger?resource=...` is now checked). An entry without a trailing `/` covers whole segments only.
+- `openwaf status` (and the UI overview) warns when a blocking country, network or direct-IP rule is on and no entry
+  covers `/.well-known/acme-challenge/` ("Let's Encrypt renewals will fail").
+- Upgrade: `countries.exempt_paths` moves to `network_exempt_paths` automatically (and now also applies to the
+  network rules); `/.well-known/` is kept while direct-IP blocking is on; entries the new check refuses (`/`, `;`,
+  `+`, `%`, `//`, dot segments) are dropped with a log line - an upgrade never makes `openwaf.yml` invalid. Rolling
+  back to 0.1.2: rename `network_exempt_paths` to `countries.exempt_paths` first (0.1.2 refuses the new key).
+
 ### Added
 - **Publish the web UI on a domain like any Dokploy app** (`deploy/docker-compose.ui-public.yml`): the UI container
   joins the Traefik network with Traefik labels - HTTPS with your certificate resolver (`OPENWAF_UI_CERTRESOLVER`,

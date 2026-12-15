@@ -124,12 +124,12 @@ export interface Config {
   block_direct_ip: boolean;
   ip_allow: string[];
   ip_block: string[];
+  network_exempt_paths: string[];
   access_rules: Record<string, unknown>[];
   url_allow: Record<string, unknown>[];
   countries: {
     mode: 'off' | 'block' | 'allow';
     list: string[];
-    exempt_paths: string[];
     database: string;
     sites: Record<string, Record<string, unknown>>;
   };

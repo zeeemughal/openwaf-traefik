@@ -6,7 +6,7 @@ import itertools
 
 import pytest
 
-from openwaf import config, ruleids
+from openwaf import config, exempt, ruleids
 from openwaf.config import ConfigError
 
 
@@ -36,10 +36,11 @@ def test_sites_limit():
 
 
 def test_country_limits():
-    with pytest.raises(ConfigError, match="exempt_paths: at most"):
-        config.parse(
-            {"countries": {"exempt_paths": [f"/p{i}" for i in range(ruleids.LIMITS["country_exempt_paths"] + 1)]}}
-        )
+    with pytest.raises(ConfigError, match="network_exempt_paths: at most"):
+        config.parse({"network_exempt_paths": [f"/p{i}" for i in range(exempt.MAX + 1)]})
+    # an older file's countries.exempt_paths is moved, never refused: cut to the limit
+    old = config.parse({"countries": {"exempt_paths": [f"/p{i}" for i in range(exempt.MAX + 5)]}})
+    assert len(old.network_exempt_paths) == exempt.MAX
     with pytest.raises(ConfigError, match=r"countries\.sites: at most"):
         config.parse(
             {

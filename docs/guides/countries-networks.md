@@ -29,7 +29,6 @@ These settings have no CLI command yet (the web UI shows them read-only). Add th
 countries:
   mode: block            # off | block (deny these) | allow (only these; private networks always allowed)
   list: [XX, YY]         # two-letter country codes
-  exempt_paths: [/.well-known/]   # certificates keep working
   database: user         # user (ip-location-db, daily, public domain) | dbip (DB-IP Lite, monthly, CC BY 4.0)
 ```
 
@@ -57,6 +56,27 @@ anon:
   paths: [/login, /wp-login.php]   # optional: only these path prefixes (empty = all)
   exempt_sites: [api.example.com]  # optional
 ```
+
+### Let's Encrypt and other validators
+
+Traefik answers Let's Encrypt's HTTP-01 challenge (`/.well-known/acme-challenge/...`) with its own router, behind the
+entrypoint middlewares - so the WAF sees every validation request, and validators connect from datacenters in many
+countries (and, for IP certificates, to the bare IP address). `network_exempt_paths` (default `/.well-known/`) skips
+the country, Tor / VPN / datacenter and direct-IP rules for these paths:
+
+```yaml
+network_exempt_paths: [/.well-known/]   # the default; [] = no exemption
+```
+
+- Only plain validation fetches skip them: `GET` or `HEAD`, no query string (not even a bare `?`), no request body.
+  `/.well-known/x?rest_route=...` (routed into WordPress by its front controller) or a `POST` is checked like any
+  request.
+- The path must be plain: a request whose path has `%`-encoding, `;`, a backslash, `//` or dot segments is never
+  exempt (validators send plain paths). Matching is case-sensitive.
+- Only those three rule groups are skipped: the IP block list, access rules, URL allowlist, rate limits and the OWASP
+  rules still apply.
+- `openwaf status` (and the UI overview) warns when a blocking country, network or direct-IP rule is on and no entry
+  covers `/.well-known/acme-challenge/` ("Let's Encrypt renewals will fail").
 
 !!! tip
     Start with `monitor` and check `openwaf logs --action monitored` before you block VPNs or datacenters: many

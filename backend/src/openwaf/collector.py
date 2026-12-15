@@ -106,6 +106,7 @@ SECRET_HEADERS = frozenset({SECRET_HEADER, "authorization", "proxy-authorization
 # audit log entry at all; this is the defence in depth (hand-written rules, SecAuditEngine forced on). The response
 # status is the engine's, never the client's, unlike anything in the messages or the request.
 REFUSED_STATUS = ENGINE_AUTH_STATUS
+METADATA_START = ' [file "'  # where ModSecurity's rule metadata starts in a message (parse_messages)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -197,14 +198,18 @@ def parse_messages(messages: Any) -> list[Message]:
             continue
         fields: dict[str, str] = {}
         tags = []
-        for key, value in MSG_FIELD_RE.findall(message):
+        # ModSecurity writes the matched argument NAME into the text before the metadata unescaped, so a client can
+        # put `[id "..."] [tag "..."]` there: the metadata is read only from the rule's own section, which starts at
+        # the last ` [file "` (inside it every value has its quotes escaped, so no client text can start another)
+        start = message.rfind(METADATA_START)
+        metadata = message[start:] if start >= 0 else ""
+        for key, value in MSG_FIELD_RE.findall(metadata):
             value = value.replace('\\"', '"')
             if key == "tag":
                 tags.append(value)
             elif key not in fields:
                 fields[key] = value
-        first = message.find(" [")
-        prefix = message[:first] if first > 0 else message
+        prefix = message[:start] if start >= 0 else message
         severity = fields.get("severity", "")
         out.append(
             {

@@ -29,9 +29,12 @@ def test_collector_labels_wildcard_site_events():
         "response": {"status": 200},
         "audit_data": {
             "messages": [
-                'Warning. x [id "942100"] [msg "SQLi"] [severity "CRITICAL"] [tag "attack-sqli"]',
-                'Warning. y [id "942190"] [msg "SQLi 2"] [severity "CRITICAL"] [tag "attack-sqli"]',
-                'Warning. z [id "942200"] [msg "SQLi 3"] [severity "CRITICAL"] [tag "attack-sqli"]',
+                'Warning. x [file "/x.conf"] [line "1"] [id "942100"] [msg "SQLi"] '
+                '[severity "CRITICAL"] [tag "attack-sqli"]',
+                'Warning. y [file "/x.conf"] [line "1"] [id "942190"] [msg "SQLi 2"] '
+                '[severity "CRITICAL"] [tag "attack-sqli"]',
+                'Warning. z [file "/x.conf"] [line "1"] [id "942200"] [msg "SQLi 3"] '
+                '[severity "CRITICAL"] [tag "attack-sqli"]',
             ]
         },
     }

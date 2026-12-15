@@ -191,3 +191,43 @@ canary_defaults() { # no OPENWAF_TEST_URL / OPENWAF_TEST_HOST: Traefik's host + 
 }
 check "canary without --url/--host uses Traefik and a discovered site" canary_defaults
 check "openwaf mcp-check (generic MCP self-check)" ow mcp-check
+
+echo "== Let's Encrypt HTTP-01 behind country / network / bare-IP blocks (network_exempt_paths)"
+# Traefik's acme-http@internal router answers /.well-known/acme-challenge/ (404 for an unknown token) - behind the
+# entrypoint WAF. The client (this host, through Docker) has a private address: put it in the datacenter list.
+# shellcheck disable=SC2016  # $l is expanded in the container
+dc exec -T backend sh -c 'mkdir -p /data/lists && printf "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n" > /data/lists/datacenter.txt &&
+  for l in tor vpn crawlers relay; do echo 203.0.113.0/24 > /data/lists/$l.txt; done'
+acme_config() { # [network_exempt_paths]
+  printf 'mode: block\nsites: {%s: {mode: block}}\nanon: {datacenter: block}\n%s\n' $A "${1:+network_exempt_paths: $1}" |
+    dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+}
+ACME=/.well-known/acme-challenge/e2e-token
+acme_config
+check "datacenter = block, default exempt paths: applied" ow apply
+check "status warns about nothing for Let's Encrypt" sh -c "! docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt\""
+expect "control: a datacenter client is blocked elsewhere (403)"      403 $A "$U/"
+expect "the validator's GET reaches Traefik's ACME handler (404)"    404 $A "$U$ACME"
+expect "HEAD too (404)"                                               404 $A -I "$U$ACME"
+expect "Content-Length: 0 (404)"                                      404 $A -H 'Content-Length: 0' "$U$ACME"
+expect "with a query string: checked like any request (403)"          403 $A "$U$ACME?x=1"
+expect "with a bare ?: checked (403)"                                  403 $A "$U$ACME?"
+expect "POST: checked (403)"                                          403 $A -X POST --data x=1 "$U$ACME"
+expect "a GET with a body: checked (403)"                             403 $A -X GET --data x=1 "$U$ACME"
+expect "chunked: checked (403)"                                       403 $A -H 'Transfer-Encoding: chunked' --data x=1 "$U$ACME"
+# Traefik cleans the path (sanitizePath) before its middlewares and its routers see it: the WAF and the ACME handler
+# get the same path - `//.well-known/...` and `/%2ewell-known/...` ARE the challenge path then, and `/.well-known/../x`
+# is /x (the engine itself fails closed on such raw paths: tests/test_exempt.py)
+expect "//.well-known/... is cleaned by Traefik: the challenge path (404)"   404 $A --path-as-is "$U/$ACME"
+expect "/%2ewell-known/... is cleaned by Traefik: the challenge path (404)" 404 $A --path-as-is "$U/%2ewell-known/acme-challenge/x"
+expect "/.well-known/../x is /x: checked (403)"                              403 $A --path-as-is "$U/.well-known/../x"
+expect "upper case: checked (403)"                                    403 $A "$U/.WELL-KNOWN/acme-challenge/x"
+expect "bare-IP Host, the validator's GET (404)"                      404 203.0.113.5 "$U$ACME"
+expect "bare-IP Host, POST: the direct-IP rule (403)"                 403 203.0.113.5 -X POST --data x=1 "$U$ACME"
+acme_config "[]"
+check "control: no exempt paths: applied" ow apply
+check "control: status warns that renewals will fail" sh -c "docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt renewals will fail\""
+expect "control: no exempt paths - the validator is blocked (403)"    403 $A "$U$ACME"
+expect "control: no exempt paths - bare-IP Host blocked (403)"        403 203.0.113.5 "$U$ACME"
+backend_config openwaf.yml
+check "back to the e2e config" ow apply

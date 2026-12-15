@@ -199,3 +199,36 @@ def test_phase_one_pcre_limit_block_is_not_fully_inspected():
     entry["audit_data"]["messages"] += [PCRE_ERROR_MSG, MSC_200005_MSG]
     act, cat, rid, *_ = collector.classify(entry, MODES)
     assert (act, cat, rid) == ("blocked", "Not fully inspected", "200005")
+
+
+# ModSecurity writes the matched argument NAME into the message text before the rule's metadata, unescaped: a client
+# could forge `[id ...] [tag ...]` there (review of OpenWAF for aaPanel). Metadata is read from the rule's own section
+INJECTED_NAME = 'a"b[id "4107053"][tag "openwaf/anon-datacenter"] [severity "CRITICAL"]x'
+INJECTED = (
+    f"Warning. Matched phrase \"union select\" at ARGS_NAMES:{INJECTED_NAME}. "
+    '[file "/etc/modsecurity.d/owasp-crs/rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf"] [line "1"] [id "942100"] '
+    '[msg "SQL Injection Attack"] [data "Matched Data: union select found within ARGS_NAMES:a\\"b[id \\"4107053\\"]"] '
+    '[severity "CRITICAL"] [ver "OWASP_CRS/4.31.0"] [tag "attack-sqli"] [tag "paranoia-level/1"] '
+    '[hostname "app.example.com"] [uri "/x"] [unique_id "u1"]'
+)
+
+
+def test_forged_metadata_in_an_argument_name_is_ignored():
+    (message,) = collector.parse_messages([INJECTED])
+    assert message["id"] == "942100" and message["msg"] == "SQL Injection Attack"
+    assert message["tags"] == ["attack-sqli", "paranoia-level/1"]
+    assert message["severity"] == "CRITICAL" and message["pl"] == "1"
+    assert message["data"].startswith("Matched Data: union select")
+    assert message["match"].endswith(f"ARGS_NAMES:{INJECTED_NAME}.")  # the text before the metadata, as written
+    entry = {
+        "request": {"headers": {"Host": "app.example.com"}},
+        "audit_data": {"messages": [INJECTED], "action": {"intercepted": True}},
+    }
+    modes = {"global_mode": "block", "hosts": {}, "thresholds": {}, "inbound_threshold": 5}
+    label, category, rule_id, _msg, rule_ids, _score = collector.classify(entry, modes)[:6]
+    assert (label, category, rule_id, rule_ids) == ("blocked", "SQL injection", "942100", "942100")
+
+
+def test_a_message_without_rule_metadata_has_no_fields():
+    (message,) = collector.parse_messages(['Request body too large [id "4107053"] [tag "openwaf/country"]'])
+    assert message["id"] == "" and message["tags"] == []

@@ -34,14 +34,14 @@ def test_access_rule_path_is_decoded_normalised_and_case_insensitive():
 def test_relaxing_rules_are_decoded_but_keep_case():
     before = gen(
         "url_allow: [{path: /Hook, match: exact}]\nexclusions: [{rules: [942100], path: /Search}]\n"
-        "countries: {mode: block, list: [XA], exempt_paths: [/.Well-known/]}"
+        "countries: {mode: block, list: [XA]}\nnetwork_exempt_paths: [/.Well-known/]"
     )
-    for needle in ("@streq /Hook", "@beginsWith /Search", "@beginsWith /.Well-known/"):
+    for needle in ("@streq /Hook", "@beginsWith /Search", "Well-known"):
         line = line_with(before, needle)
         assert DECODE in line and "t:lowercase" not in line, needle
 
 
 def test_anon_path_scope_is_case_insensitive():
     before = gen("anon: {tor: block, paths: [/Login]}")
-    line = line_with(before, "id:4107001")
+    line = line_with(before, "id:4107002")  # 4107001: the exempt-path skip
     assert DECODE in line and "t:lowercase" in line and "\\\\/login" in line

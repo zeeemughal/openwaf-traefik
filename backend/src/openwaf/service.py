@@ -45,6 +45,7 @@ from . import (
     discovery,
     enginekey,
     engineprobe,
+    exempt,
     generator,
     hostgroups,
     labels,
@@ -557,6 +558,9 @@ class Service:
         )
         out["limits"] = limits_summary(cfg)
         out["warnings"] += self._label_warnings(cfg)
+        acme = exempt.acme_warning(cfg)
+        if acme:
+            out["warnings"].append(acme)
         try:
             expected = {k: v.encode() for k, v in self.generate(cfg).items()}
             out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected

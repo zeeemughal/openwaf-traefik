@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import countries, ruleids
+from . import countries, exempt, ruleids
 from .choices import DEFAULT_ARGS, DEFAULT_BODY_BYTES
 from .config import HOST_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
 from .config import custom_rule_patterns as config_patterns
@@ -217,6 +217,50 @@ def access_rules(build: _Build) -> list[str]:
     return out
 
 
+EXEMPT_VAR = "TX:OPENWAF_EXEMPT"
+
+
+def exempt_request_rules(build: _Build) -> list[str]:
+    """tx.openwaf_exempt=1 for a plain validation fetch of an exempt path (network_exempt_paths, exempt.py): the
+    decoded, normalised path matches (case-sensitive) and the raw path is clean (generator.strict_path_conds' rule for
+    paths that relax protection), GET or HEAD, no "?" in the request line, no Transfer-Encoding, Content-Length
+    absent or 0. Runs once, before the direct-IP, country and Tor / VPN / datacenter blocks; each of those skips
+    only itself (exempt_skip)."""
+    expression = exempt.rx(build.cfg.network_exempt_paths)
+    if not expression:
+        return []
+    reset, match, body = ruleids.EXEMPT
+    return [
+        f'SecAction "id:{reset},phase:1,t:none,pass,nolog,setvar:tx.openwaf_exempt=0"',
+        *chain(
+            match,
+            [
+                ("REQUEST_FILENAME", "@rx " + esc(expression), PATH_T),
+                ("REQUEST_URI_RAW", "!@rx " + esc(PATH_CONFUSION_RX), "t:none"),
+                (RAW_PATH_HEADER, "@streq clean", "t:none"),
+                ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
+                ("REQUEST_LINE", "!@contains ?", "t:none"),
+                ("&REQUEST_HEADERS:Transfer-Encoding", "@eq 0", "t:none"),
+            ],
+            "pass,nolog",
+            "setvar:tx.openwaf_exempt=1",
+        ),
+        *chain(
+            body,
+            [("REQUEST_HEADERS:Content-Length", "!@rx ^0*$", "t:none")],
+            "pass,nolog,setvar:tx.openwaf_exempt=0",
+        ),
+    ]
+
+
+def exempt_skip(build: _Build, rule_id: int, end_marker: str) -> list[str]:
+    """The shared exempt-path skip: jumps to `end_marker` only - past the one rule block it opens (country, Tor /
+    VPN / datacenter or direct IP), never past anything else."""
+    if not exempt.rx(build.cfg.network_exempt_paths):
+        return []
+    return chain(rule_id, [(EXEMPT_VAR, "@eq 1", "t:none")], f"pass,nolog,skipAfter:{end_marker}")
+
+
 def direct_ip_rules(build: _Build) -> list[str]:
     """No Host header or a bare IP address as Host (scanners). Enforced in monitor mode too."""
     if not build.cfg.block_direct_ip:
@@ -229,8 +273,7 @@ def direct_ip_rules(build: _Build) -> list[str]:
         "SecMarker OPENWAF_DIRECTIP_BEGIN",
         f'SecRule REMOTE_ADDR "@ipMatch 127.0.0.1,::1" "id:{loopback},phase:1,t:none,pass,nolog,'
         'skipAfter:OPENWAF_DIRECTIP_END"',
-        f'SecRule REQUEST_FILENAME "@beginsWith /.well-known/" "id:{well_known},phase:1,{PATH_T},pass,nolog,'
-        'skipAfter:OPENWAF_DIRECTIP_END"',
+        *exempt_skip(build, well_known, "OPENWAF_DIRECTIP_END"),
         f'SecRule &REQUEST_HEADERS:Host "@eq 0" "id:{no_host},phase:1,t:none,'
         f'{deny_actions(build.deny, "Direct IP access: no Host header", "direct-ip")}"',
         'SecRule REQUEST_HEADERS:Host "@rx ^(?:\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:.]+\\]|)(?::\\d+)?$" '
@@ -310,12 +353,10 @@ def country_rules(build: _Build) -> list[str]:
         group_of[name] = groups[key]
     if global_mode == "off" and not groups:
         return []
-    out = ["SecMarker OPENWAF_COUNTRY_BEGIN"]
-    for n, path in enumerate(cfg.countries.exempt_paths, start=1):
-        out.append(
-            f'SecRule REQUEST_FILENAME "@beginsWith {esc(path)}" "id:{BLOCKS["country_exempt_paths"].id(n)},phase:1,'
-            f'{PATH_T},pass,nolog,skipAfter:OPENWAF_COUNTRY_END"'
-        )
+    out = [
+        "SecMarker OPENWAF_COUNTRY_BEGIN",
+        *exempt_skip(build, BLOCKS["country_exempt_paths"].id(1), "OPENWAF_COUNTRY_END"),
+    ]
     if group_of:
         out.append(f'SecAction "id:{ruleids.COUNTRY_SITE_RESET},phase:1,t:none,pass,nolog,setvar:tx.openwaf_geo=0"')
         for n, name in enumerate(sorted(group_of), start=1):
@@ -361,8 +402,8 @@ def anon_rules(build: _Build) -> list[str]:
             )
         paths[cat] = build.list_file(f"{cat}.txt", text)
     skips = BLOCKS["anon_skips"]
-    n = 0
-    out = ["SecMarker OPENWAF_ANON_BEGIN"]
+    n = 1
+    out = ["SecMarker OPENWAF_ANON_BEGIN", *exempt_skip(build, skips.id(n), "OPENWAF_ANON_END")]
     exempt = [d for site in anon.exempt_sites for d in domains_for(build.hosts, site)]
     if exempt:
         n += 1
@@ -1029,6 +1070,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),
+        *exempt_request_rules(build),
         *direct_ip_rules(build),
         *url_allow_rules(build),
         *sites_off_rules(build),
