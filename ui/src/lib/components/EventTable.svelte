@@ -5,6 +5,7 @@
   import { href } from '../router.svelte';
   import ActionBadge from './ActionBadge.svelte';
   import Badge from './Badge.svelte';
+  import Breakable from './Breakable.svelte';
 
   let { events }: { events: LogEvent[] } = $props();
 </script>
@@ -29,12 +30,12 @@
           <tr>
             <td class="time">{event.time}</td>
             <td><ActionBadge action={event.action} /></td>
-            <td class="wrap">{event.site}</td>
-            <td class="wrap">
+            <td><Breakable text={event.site} /></td>
+            <td class="client">
               <a href={href('explain', event.ip)}>{event.ip}</a>
               {#if event.country}<span class="muted">{event.country}</span>{/if}
             </td>
-            <td class="wrap request">
+            <td class="request">
               <span class="mono">{event.method} {event.uri}</span>
               {#if event.ua}<div class="muted ua">{event.ua}</div>{/if}
             </td>
@@ -72,9 +73,14 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .client {
+    white-space: nowrap;
+  }
+
   .request {
     min-width: 200px;
     max-width: 480px;
+    overflow-wrap: anywhere; /* a path or query string: any character */
   }
 
   .rule {

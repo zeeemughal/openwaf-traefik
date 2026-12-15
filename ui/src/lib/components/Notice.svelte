@@ -11,7 +11,6 @@
   .notice {
     border-radius: var(--radius);
     padding: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-3);
     border: 1px solid;
     word-break: break-word;
   }

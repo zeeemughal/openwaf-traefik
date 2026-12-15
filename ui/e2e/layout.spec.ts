@@ -6,7 +6,17 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockApi, type Variant } from './mock-api';
 
 const WIDTHS = [1440, 1280, 1024, 768, 390];
-const PAGES = ['overview', 'settings', 'sites', 'logs'];
+const PAGES = ['overview', 'settings', 'sites', 'logs']; // busy and fresh data
+// the other pages share the same cards and grid: busy data only
+const OTHER = [
+  'ip-lists',
+  'exclusions',
+  'countries',
+  'custom-rules',
+  'rate-limits',
+  'audit',
+  'explain/aZkrsQx7',
+];
 const SHOTS = process.env.LAYOUT_SHOTS;
 
 async function open(page: Page, hash: string, variant: Variant) {
@@ -61,6 +71,12 @@ async function problems(page: Page): Promise<string[]> {
         if (heights.size > 1)
           out.push(`${grid.className}: cards in one row differ in height (${[...heights]})`);
       }
+      // a single row fills the width (no empty column at the right)
+      const last = grid.lastElementChild;
+      if (rows.size === 1 && last) {
+        const gap = grid.getBoundingClientRect().right - last.getBoundingClientRect().right;
+        if (gap > 2) out.push(`${grid.className}: ${Math.round(gap)}px empty at the right of its row`);
+      }
     }
     return out;
   });
@@ -85,6 +101,16 @@ for (const scheme of ['light', 'dark'] as const) {
             expect(await problems(page)).toEqual([]);
           });
         }
+      }
+      for (const hash of OTHER) {
+        const name = hash.split('/')[0];
+        test(`${name} rich ${width}px`, async ({ page }) => {
+          await page.setViewportSize({ width, height: 900 });
+          await open(page, hash, 'rich');
+          if (SHOTS)
+            await page.screenshot({ path: `${SHOTS}/${name}-rich-${width}-${scheme}.png`, fullPage: true });
+          expect(await problems(page)).toEqual([]);
+        });
       }
     }
   });

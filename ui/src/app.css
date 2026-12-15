@@ -187,6 +187,13 @@ button.link {
   margin-top: auto;
 }
 
+/* notices and errors at page level (between the header and the cards) get the cards' spacing; inside a card,
+   dialog or grid the container spaces them */
+main > .notice,
+main > .error {
+  margin-bottom: var(--space-3);
+}
+
 .muted {
   color: var(--muted);
 }
@@ -198,13 +205,12 @@ button.link {
   flex-wrap: wrap;
 }
 
-/* cards side by side: as many columns of at least --grid-min as fit, all the same width (a short last row keeps
-   the column width) */
+/* cards side by side: as many columns of at least --grid-min as fit, sharing the width */
 .grid {
   --grid-min: 280px;
   display: grid;
   gap: var(--space-4);
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--grid-min)), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--grid-min)), 1fr));
   margin-bottom: var(--space-4);
 }
 
@@ -253,9 +259,8 @@ th {
   color: var(--muted);
 }
 
-/* long hosts, paths and names break anywhere, so a table column can still get narrow */
 .wrap {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .table-scroll {

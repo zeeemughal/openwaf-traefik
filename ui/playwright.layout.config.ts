@@ -5,7 +5,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'e2e',
-  testMatch: 'layout.spec.ts',
+  testMatch: ['layout.spec.ts', 'refresh.spec.ts'],
   outputDir: 'test-results-layout', // its own: runs in parallel do not delete each other's traces
   workers: 2,
   reporter: [['list']],

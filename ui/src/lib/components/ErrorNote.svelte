@@ -15,7 +15,6 @@
 
 <style>
   .error {
-    margin-bottom: var(--space-3);
     background: var(--danger-bg);
     border: 1px solid var(--danger);
     border-radius: var(--radius);

@@ -7,7 +7,7 @@
 
   const loading = $derived(resources.some((r) => r.loading));
   const updated = $derived(Math.min(...resources.map((r) => r.updated)));
-  const time = $derived(updated ? new Date(updated).toLocaleTimeString([], { hour12: false }) : '');
+  const time = $derived(updated ? new Date(updated).toLocaleTimeString([], { hourCycle: 'h23' }) : '');
 
   function refresh() {
     for (const resource of resources) void resource.reload();

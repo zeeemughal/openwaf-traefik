@@ -12,6 +12,7 @@
   } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import Badge from '../lib/components/Badge.svelte';
+  import Breakable from '../lib/components/Breakable.svelte';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import LabelChain from '../lib/components/LabelChain.svelte';
@@ -152,7 +153,7 @@
           <tbody>
             {#each Object.entries(data.configured) as [host, site] (host)}
               <tr>
-                <td class="wrap">{host}</td>
+                <td><Breakable text={host} /></td>
                 <td><Badge text={site.mode} tone={modeTone(site.mode)} /></td>
                 <td>{site.paranoia || 'inherit'}</td>
                 <td>{site.inbound_threshold || 'inherit'}</td>
@@ -232,8 +233,8 @@
               {@const labels = labelSummary(site)}
               {@const open = expanded[site.host] ?? false}
               <tr class:partial={site.inspected !== 'yes'}>
-                <td class="wrap">
-                  <a href={href('logs', '', { site: site.host })}>{site.host}</a>
+                <td>
+                  <a href={href('logs', '', { site: site.host })}><Breakable text={site.host} /></a>
                   {#if site.auto_domain}<Badge text="auto domain" />{/if}
                 </td>
                 <td>
