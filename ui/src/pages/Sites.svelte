@@ -2,12 +2,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { SITE_MODES, type SiteMode } from '../lib/api/types';
+  import {
+    SITE_MODES,
+    type DiscoveredSite,
+    type LabelSettings,
+    type OpenWafMiddleware,
+    type SiteMode,
+  } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import Badge from '../lib/components/Badge.svelte';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import LabelChain from '../lib/components/LabelChain.svelte';
+  import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import { Resource } from '../lib/resource.svelte';
   import { href } from '../lib/router.svelte';
@@ -54,7 +61,59 @@
   }
 
   function modeTone(mode: string | undefined) {
-    return mode === 'block' ? 'ok' : mode === 'off' ? 'danger' : mode === 'monitor' ? 'warn' : 'neutral';
+    return mode === 'block'
+      ? 'ok'
+      : mode === 'off' || mode === 'none'
+        ? 'danger'
+        : mode === 'monitor'
+          ? 'warn'
+          : 'neutral';
+  }
+
+  // hosts whose routers are shown (one row per host; its routers on demand)
+  let expanded = $state<Record<string, boolean>>({});
+
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  function showSetting(value: unknown): string {
+    return Array.isArray(value) ? value.join(',') : String(value);
+  }
+
+  /** Per-app settings applied on any router of the host (deduplicated) and how many were ignored. */
+  function labelSummary(site: DiscoveredSite): { applied: string[]; ignored: number } {
+    const applied: string[] = [];
+    let ignored = 0;
+    for (const router of site.routers) {
+      if (!router.labels) continue;
+      for (const [key, value] of Object.entries(router.labels.applied as LabelSettings)) {
+        const item = `${key}=${showSetting(value)}`;
+        if (!applied.includes(item)) applied.push(item);
+      }
+      ignored += router.labels.ignored.length;
+    }
+    return { applied, ignored };
+  }
+
+  function modeDetail(site: DiscoveredSite): string {
+    return Object.entries(site.modes)
+      .map(([mode, count]) => `${mode} ${count}`)
+      .join(' · ');
+  }
+
+  function middlewareOptions(info: OpenWafMiddleware): string[] {
+    if (info.settings_only) {
+      return Object.entries(info.settings).map(([key, value]) => `${key}=${showSetting(value)}`);
+    }
+    const out = [`failOpen=${info.fail_open ? 'true' : 'false'}`];
+    if (info.error_status !== undefined) out.push(`errorStatus=${info.error_status}`);
+    if (info.timeout_millis !== undefined) out.push(`timeoutMillis=${info.timeout_millis}`);
+    if (info.max_body_bytes !== undefined) out.push(`maxBodyBytes=${info.max_body_bytes}`);
+    if (info.skip_static_files) out.push('skipStaticFiles=true');
+    for (const key of ['mode', 'paranoia', 'exclude_rules'] as const) {
+      const value = info.settings[key];
+      if (value !== undefined) out.push(`${key}=${showSetting(value)}`);
+    }
+    return out;
   }
 </script>
 
@@ -130,29 +189,111 @@
       <ErrorNote message="Traefik discovery: {data.discovery}" />
     {/if}
     {#if data.discovered.length}
+      {@const unprotected = data.discovered.filter((site) => site.inspected !== 'yes')}
+      {#if unprotected.length}
+        <Notice tone="warn">
+          <strong>{plural(unprotected.length, 'host')} not fully inspected:</strong>
+          {unprotected.map((site) => site.host).join(', ')} – {unprotected.length === 1
+            ? 'one or more of its'
+            : 'some of their'} Traefik routers have no OpenWAF middleware, so requests through them are not checked.
+        </Notice>
+      {/if}
       <div class="table-scroll">
-        <table>
+        <table class="discovered">
           <thead>
-            <tr><th>Host</th><th>Router</th><th>Mode</th><th>Per-app settings (labels)</th><th></th></tr>
+            <tr>
+              <th>Host</th><th>Inspected</th><th>Mode</th><th>Per-app settings (labels)</th><th></th>
+            </tr>
           </thead>
           <tbody>
-            {#each data.discovered as found, i (i)}
-              <tr>
-                <td class="wrap"><a href={href('logs', '', { site: found.host })}>{found.host}</a></td>
+            {#each data.discovered as site (site.host)}
+              {@const labels = labelSummary(site)}
+              {@const open = expanded[site.host] ?? false}
+              <tr class:partial={site.inspected !== 'yes'}>
                 <td class="wrap">
-                  <code>{found.router ?? ''}</code>
-                  <div class="muted small">{(found.entrypoints ?? []).join(', ')}</div>
+                  <a href={href('logs', '', { site: site.host })}>{site.host}</a>
+                  {#if site.auto_domain}<Badge text="auto domain" />{/if}
                 </td>
-                <td><Badge text={found.mode ?? '-'} tone={modeTone(found.mode)} /></td>
                 <td>
-                  {#if found.labels}<LabelChain chain={found.labels} />{:else}<span class="muted">
-                      none
-                    </span>{/if}
+                  {#if site.inspected === 'yes'}
+                    <Badge
+                      text={site.routers.length === 1 ? 'yes' : `all ${site.routers.length} routers`}
+                      tone="ok"
+                    />
+                  {:else if site.inspected === 'partial'}
+                    <Badge
+                      text="partial: {site.uninspected_routers.length} of {site.routers.length} not inspected"
+                      tone="danger"
+                    />
+                    <div class="muted small wrap">not inspected: {site.uninspected_routers.join(', ')}</div>
+                  {:else}
+                    <Badge text="not inspected" tone="danger" />
+                  {/if}
+                </td>
+                <td>
+                  <Badge text={site.mode} tone={modeTone(site.mode)} />
+                  {#if site.mode === 'mixed'}<div class="muted small">{modeDetail(site)}</div>{/if}
+                </td>
+                <td>
+                  {#if labels.applied.length || labels.ignored}
+                    <div class="row">
+                      {#each labels.applied as item (item)}<Badge text={item} tone="ok" />{/each}
+                      {#if labels.ignored}<Badge text="{labels.ignored} ignored" tone="warn" />{/if}
+                    </div>
+                  {:else}
+                    <span class="muted">none</span>
+                  {/if}
                 </td>
                 <td class="actions">
-                  <button type="button" onclick={() => edit(found.host)}>Configure</button>
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    aria-controls="routers-{site.host}"
+                    onclick={() => (expanded[site.host] = !open)}
+                  >
+                    {plural(site.routers.length, 'router')}
+                  </button>
+                  <button type="button" onclick={() => edit(site.host)}>Configure</button>
                 </td>
               </tr>
+              {#if open}
+                <tr class="routers" id="routers-{site.host}">
+                  <td colspan="5">
+                    <table aria-label="Routers of {site.host}">
+                      <thead>
+                        <tr>
+                          <th>Router</th><th>Entrypoints</th><th>Inspected</th><th>Mode</th><th>Labels</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each site.routers as router (router.name)}
+                          <tr>
+                            <td class="wrap">
+                              <code>{router.name}</code>
+                              <div class="muted small wrap">
+                                {router.middlewares.join(' → ') || 'no middlewares'}
+                              </div>
+                            </td>
+                            <td>{router.entrypoints.join(', ')}</td>
+                            <td>
+                              {#if router.inspected}<code>{router.inspected_by}</code>{:else}<Badge
+                                  text="not inspected"
+                                  tone="danger"
+                                />{/if}
+                            </td>
+                            <td><Badge text={router.mode} tone={modeTone(router.mode)} /></td>
+                            <td>
+                              {#if router.labels && (router.labels.settings_from.length || router.labels.ignored.length)}
+                                <LabelChain chain={router.labels} />
+                              {:else}<span class="muted">none</span>{/if}
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>
@@ -166,6 +307,44 @@
         : ''} – change it in <a href={href('settings')}>Settings</a>.
     </p>
   </section>
+
+  {#if Object.keys(data.middlewares ?? {}).length}
+    <section class="card">
+      <h2>OpenWAF middlewares in Traefik</h2>
+      <p class="muted">
+        Their own options (e.g. failOpen of the entrypoint middleware) apply to every router they are on –
+        they are not per-app settings.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Middleware</th><th>Role</th><th>Options</th><th>Routers</th></tr></thead>
+          <tbody>
+            {#each Object.entries(data.middlewares) as [name, info] (name)}
+              <tr>
+                <td class="wrap"><code>{name}</code></td>
+                <td>{info.settings_only ? 'settings only' : 'inspects'}</td>
+                <td>
+                  <div class="row">
+                    {#each middlewareOptions(info) as option (option)}
+                      <Badge text={option} tone={option === 'failOpen=true' ? 'warn' : 'neutral'} />
+                    {/each}
+                    {#if info.inline_engine_key}<Badge
+                        text="inline engineKey (refused)"
+                        tone="danger"
+                      />{:else if !info.settings_only && !info.engine_key_file}<Badge
+                        text="no engineKeyFile"
+                        tone="danger"
+                      />{/if}
+                  </div>
+                </td>
+                <td>{info.routers}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
 {/if}
 
 <ChangeHost
@@ -184,5 +363,23 @@
 
   .small {
     font-size: 12px;
+  }
+
+  .actions button + button {
+    margin-left: 4px;
+  }
+
+  tr.partial > td:first-child {
+    box-shadow: inset 3px 0 0 var(--danger);
+  }
+
+  tr.routers > td {
+    background: var(--surface-2);
+    padding: 4px 8px 10px 24px;
+  }
+
+  tr.routers table th,
+  tr.routers table td {
+    border-bottom-color: var(--border);
   }
 </style>

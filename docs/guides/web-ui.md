@@ -57,7 +57,7 @@ Open sessions get a 401 and return to the sign-in form.
 | Page | What it shows / does |
 |---|---|
 | Overview | Global mode, engine reload status, rules in sync, collector, list updates, warnings; events over time (blocked / monitored / counted / logged); top rules, client IPs, countries, sites, categories; **Test protection** (the canary). |
-| Sites | Configured sites (mode, paranoia, threshold, aliases): set / remove. Sites discovered from Traefik with their effective mode and the per-app label settings: applied, or ignored with the reason. |
+| Sites | Configured sites (mode, paranoia, threshold, aliases): set / remove. Hosts discovered from Traefik, one row per host: whether every router of the host is inspected (a warning names hosts with routers that are not), the effective mode (`mixed` when routers differ), the per-app label settings; the routers on demand (entrypoints, middlewares, inspected by, mode, label settings applied or ignored with the reason). The OpenWAF middlewares in Traefik with their own options (`failOpen`, `errorStatus`, ...). |
 | Logs + Explain | Filter by site, IP, label, rule, time. Explain an event: the request, the rules that matched, the raw request, and the suggested exclusion with **Add exclusion…**. Explain an IP: its lists and recent events, block / allow it. |
 | IP lists | Global allow and block lists (IPs and CIDRs). |
 | Exclusions | List, add, remove. |

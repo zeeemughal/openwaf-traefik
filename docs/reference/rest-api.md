@@ -11,7 +11,7 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | `GET /healthz` | `{"ok": true}` (no token) |
 | `GET /api/status` | Engine, config, rules, logs, lists status, engine key and `engine_auth` (`enforced` / `not enforced` / `unknown`) - like `openwaf status` |
 | `GET /api/config` | The effective configuration with all defaults |
-| `GET /api/sites` | Configured and discovered sites, label settings applied / ignored |
+| `GET /api/sites` | Configured sites; discovered hosts with their Traefik routers, inspection summary and per-app label settings applied / ignored; the OpenWAF middlewares with their own options ([shape](#get-apisites)) |
 | `GET /api/logs?site=&ip=&action=attacks&rule_id=&hours=&limit=` | `{"events": [...]}` |
 | `GET /api/explain/{key}` | An event (unique id or number) or an IP explained, with exclusion suggestions |
 | `GET /api/stats?hours=24` | Event counts over time per label; top rules, IPs, countries, sites, categories (cached 30 s) |
@@ -22,6 +22,51 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | `POST /api/test` | The canary; optional `{"url": "...", "host": "..."}` |
 
 Logs and statistics are served from the stored events even while `openwaf.yml` is invalid.
+
+### `GET /api/sites`
+
+```json
+{
+  "global_mode": "block",
+  "configured": {"shop.example.com": {"mode": "block", "paranoia": 2, "...": "..."}},
+  "discovery": "ok",
+  "discovered": [
+    {
+      "host": "shop.example.com",
+      "auto_domain": false,
+      "config_mode": "block",
+      "inspected": "partial",
+      "uninspected_routers": ["shop-internal@docker"],
+      "mode": "block",
+      "modes": {"block": 2},
+      "routers": [
+        {"name": "shop-internal@docker", "provider": "docker", "entrypoints": ["internal"], "status": "enabled",
+         "middlewares": [], "inspected": false, "inspected_by": "", "mode": "none"},
+        {"name": "shop-web@docker", "provider": "docker", "entrypoints": ["web"], "status": "enabled",
+         "middlewares": ["openwaf@file"], "inspected": true, "inspected_by": "openwaf@file", "mode": "block",
+         "labels": {"inspected_by": "openwaf@file", "settings_from": [], "requested": {}, "applied": {},
+                    "ignored": []}}
+      ]
+    }
+  ],
+  "middlewares": {
+    "openwaf@file": {"provider": "file", "settings_only": false, "waf_url": "http://openwaf-engine:8080",
+                     "fail_open": true, "error_status": 502, "timeout_millis": 2000, "max_body_bytes": 10485760,
+                     "skip_static_files": false, "engine_key_file": "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
+                     "inline_engine_key": false, "settings": {"fail_open": true}, "routers": 2}
+  },
+  "labels_policy": {"allowed": true, "stricter_only": true, "exclude_rules": []}
+}
+```
+
+- One entry per host (lower-case, no port or trailing dot); Traefik reports one router per entrypoint.
+- `inspected`: `yes` (every router goes through an inspecting OpenWAF middleware), `partial` (some do not:
+  `uninspected_routers` - requests through them are not checked), `no`.
+- `mode`: the mode of the inspected routers, `mixed` when they differ (`modes` counts routers per mode), `none` when
+  nothing inspects. `config_mode`: the mode `openwaf.yml` gives the host.
+- `auto_domain`: a generated wildcard-DNS name (`*.sslip.io`, `*.traefik.me`, `*.nip.io`), e.g. Dokploy's.
+- A router's `labels`: per-app settings of its own settingsOnly middlewares (Traefik / Docker labels) - `applied`,
+  and `ignored` with the reason. The inspecting middleware's own options (`failOpen`, ...) are in `middlewares`.
 
 ## Change
 

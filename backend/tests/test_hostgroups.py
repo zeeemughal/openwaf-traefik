@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Discovered routers grouped by host (`openwaf sites`): one site per host with a worst-case inspection summary, the
+OpenWAF middlewares' own options once, and per-app label settings only from a router's own settings instances."""
+
+import json
+
+import pytest
+
+from openwaf import discovery, hostgroups
+from openwaf.service import Service
+
+ENTRY = {  # the shared entrypoint middleware (Dokploy: openwaf@file on web and websecure)
+    "wafUrl": "http://openwaf-engine:8080",
+    "failOpen": "true",
+    "timeoutMillis": "1500",
+    "errorStatus": "503",
+    "maxBodyBytes": "10485760",
+    "engineKeyFile": "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
+}
+MIDDLEWARES = [
+    {"name": "openwaf@file", "plugin": {"openwaf": ENTRY}},
+    {"name": "monitor@docker", "plugin": {"openwaf": {"settingsOnly": "true", "mode": "monitor"}}},
+    {"name": "pl2@docker", "plugin": {"openwaf": {"settingsOnly": "true", "paranoia": "2"}}},
+    {"name": "late@docker", "plugin": {"openwaf": {"settingsOnly": "true", "paranoia": "3"}}},
+    {"name": "leaky@file", "plugin": {"openwaf": {"wafUrl": "http://x", "engineKey": "inline-secret-0123456789"}}},
+    {"name": "redirect@file", "redirectScheme": {"scheme": "https"}},
+]
+
+
+def router(name, rule, entrypoints, middlewares=()):
+    return {"name": name, "rule": rule, "entryPoints": entrypoints, "provider": name.split("@")[1],
+            "status": "enabled", "middlewares": list(middlewares)}  # fmt: skip
+
+
+ROUTERS = [
+    # web + websecure (Traefik / Dokploy: one router per entrypoint), both inspected by the entrypoint middleware
+    router("both-web@docker", "Host(`both.example.com`)", ["web"], ["openwaf@file", "redirect@file"]),
+    router("both-websecure@docker", "Host(`both.example.com`)", ["websecure"], ["openwaf@file"]),
+    # one router without the WAF (an entrypoint without the middleware)
+    router("half-web@docker", "Host(`half.example.com`)", ["web"], ["openwaf@file"]),
+    router("half-bare@docker", "Host(`half.example.com`)", ["bare"]),
+    # different modes per router through labels (a settings instance before the inspecting one)
+    router("modes-a@docker", "Host(`modes.example.com`)", ["bare"], ["monitor@docker", "openwaf@file"]),
+    router("modes-b@docker", "Host(`modes.example.com`)", ["websecure"], ["openwaf@file"]),
+    # entrypoint middleware with failOpen + a router settings middleware; and one skipped (inspected earlier)
+    router("app@docker", "Host(`app.example.com`)", ["bare"], ["pl2@docker", "openwaf@file", "late@docker"]),
+    # Dokploy's auto domain: listed like any other host
+    router("auto@docker", "Host(`app-k3j9d2-203-0-113-10.sslip.io`)", ["web"], ["openwaf@file"]),
+    # host case, port and trailing dot: one host
+    router("case-a@docker", "Host(`Case.Example.COM`)", ["web"], ["openwaf@file"]),
+    router(
+        "case-b@docker", "Host(`case.example.com:8443`) || Host(`case.example.com.`)", ["websecure"], ["openwaf@file"]
+    ),
+    # settings instance only: nothing inspects
+    router("only@docker", "Host(`only.example.com`)", ["bare"], ["monitor@docker"]),
+    # one router, two hosts: listed under both
+    router("multi@docker", "Host(`m1.example.com`) || Host(`m2.example.com`)", ["web"], ["openwaf@file"]),
+    router("leak@docker", "Host(`leak.example.com`)", ["bare"], ["leaky@file"]),
+]
+
+
+@pytest.fixture
+def result(basic_config, monkeypatch):
+    def fetch(url, timeout=5.0, auth=""):
+        return MIDDLEWARES if "/middlewares" in url else ROUTERS
+
+    monkeypatch.setattr(discovery, "http_get_json", fetch)
+    basic_config.traefik_api = "http://traefik:8080"
+    with open(basic_config.config_file, "a") as f:
+        f.write("labels: {stricter_only: false}\n")
+    out = Service(basic_config).sites()
+    assert out["discovery"] == "ok"
+    return out
+
+
+def sites_of(result):
+    return {site["host"]: site for site in result["discovered"]}
+
+
+def test_one_site_per_host(result):
+    assert [site["host"] for site in result["discovered"]] == [
+        "app-k3j9d2-203-0-113-10.sslip.io",
+        "app.example.com",
+        "both.example.com",
+        "case.example.com",
+        "half.example.com",
+        "leak.example.com",
+        "m1.example.com",
+        "m2.example.com",
+        "modes.example.com",
+        "only.example.com",
+    ]
+    both = sites_of(result)["both.example.com"]
+    assert [r["name"] for r in both["routers"]] == ["both-web@docker", "both-websecure@docker"]
+    assert both["inspected"] == "yes" and both["uninspected_routers"] == []
+    assert both["mode"] == "block" and both["modes"] == {"block": 2}
+    web = both["routers"][0]
+    assert web["entrypoints"] == ["web"] and web["provider"] == "docker" and web["status"] == "enabled"
+    assert web["middlewares"] == ["openwaf@file", "redirect@file"] and web["inspected_by"] == "openwaf@file"
+
+
+def test_partial_inspection_is_the_host_summary(result):
+    half = sites_of(result)["half.example.com"]
+    assert half["inspected"] == "partial" and half["uninspected_routers"] == ["half-bare@docker"]
+    assert half["mode"] == "block" and half["modes"] == {"block": 1}  # uninspected routers have no mode
+    bare = half["routers"][0]
+    assert bare["name"] == "half-bare@docker" and not bare["inspected"] and bare["mode"] == "none"
+    assert "labels" not in bare
+    only = sites_of(result)["only.example.com"]  # a settings instance alone does not inspect
+    assert only["inspected"] == "no" and only["mode"] == "none" and only["modes"] == {}
+    assert only["config_mode"] == "block"
+
+
+def test_modes_per_router_and_mixed_summary(result):
+    modes = sites_of(result)["modes.example.com"]
+    assert modes["mode"] == "mixed" and modes["modes"] == {"monitor": 1, "block": 1}
+    by_name = {r["name"]: r for r in modes["routers"]}
+    assert by_name["modes-a@docker"]["mode"] == "monitor" and by_name["modes-b@docker"]["mode"] == "block"
+    assert by_name["modes-a@docker"]["labels"]["settings_from"] == ["monitor@docker"]
+    assert by_name["modes-a@docker"]["labels"]["applied"] == {"mode": "monitor"}
+
+
+def test_entrypoint_options_are_not_per_app_labels(result):
+    both = sites_of(result)["both.example.com"]
+    for item in both["routers"]:
+        labels = item["labels"]  # the entrypoint middleware's failOpen is its own option, not an app's label
+        assert labels["settings_from"] == [] and labels["requested"] == {} and labels["applied"] == {}
+    app = sites_of(result)["app.example.com"]["routers"][0]["labels"]
+    assert app["settings_from"] == ["pl2@docker"]
+    assert app["requested"] == {"paranoia": 2} and app["applied"] == {"paranoia": 2}
+    assert [(i["setting"], i["kind"]) for i in app["ignored"]] == [("late@docker", "order")]
+    entry = result["middlewares"]["openwaf@file"]
+    assert entry == {
+        "provider": "file",
+        "settings_only": False,
+        "waf_url": "http://openwaf-engine:8080",
+        "fail_open": True,
+        "skip_static_files": False,
+        "error_status": 503,
+        "timeout_millis": 1500,
+        "max_body_bytes": 10485760,
+        "engine_key_file": "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
+        "inline_engine_key": False,
+        "settings": {"fail_open": True},
+        "routers": 10,
+    }
+    assert result["middlewares"]["pl2@docker"] == {
+        "provider": "docker",
+        "settings_only": True,
+        "settings": {"paranoia": 2},
+        "routers": 1,
+    }
+
+
+def test_settings_instance_fail_open_is_a_label(basic_config, monkeypatch):
+    """Attribution is by source: failOpen from a settings instance is an app's setting."""
+    middlewares = [
+        {"name": "openwaf@file", "plugin": {"openwaf": {**ENTRY, "failOpen": "false"}}},
+        {"name": "open@docker", "plugin": {"openwaf": {"settingsOnly": "true", "failOpen": "true"}}},
+    ]
+    routers = [router("x@docker", "Host(`x.example.com`)", ["bare"], ["open@docker", "openwaf@file"])]
+    monkeypatch.setattr(
+        discovery, "http_get_json", lambda url, timeout=5.0, auth="": middlewares if "middlewares" in url else routers
+    )
+    basic_config.traefik_api = "http://traefik:8080"
+    labels = Service(basic_config).sites()["discovered"][0]["routers"][0]["labels"]
+    assert labels["settings_from"] == ["open@docker"] and labels["requested"] == {"fail_open": True}
+    assert labels["applied"] == {}  # relaxes protection: needs labels.stricter_only: false
+    assert [i["setting"] for i in labels["ignored"]] == ["fail_open"]
+
+
+def test_auto_domain_is_listed_and_marked(result):
+    found = sites_of(result)
+    auto = found["app-k3j9d2-203-0-113-10.sslip.io"]
+    assert auto["auto_domain"] and auto["inspected"] == "yes"
+    assert not found["both.example.com"]["auto_domain"]
+    assert hostgroups.auto_domain("app.traefik.me") and hostgroups.auto_domain("a.10.0.0.1.nip.io")
+    assert not hostgroups.auto_domain("sslip.io.example.com")
+
+
+def test_host_case_port_and_trailing_dot(result):
+    case = sites_of(result)["case.example.com"]
+    assert [r["name"] for r in case["routers"]] == ["case-a@docker", "case-b@docker"]  # case-b once
+    assert sites_of(result)["m1.example.com"]["routers"][0]["name"] == "multi@docker"
+    assert sites_of(result)["m2.example.com"]["routers"][0]["name"] == "multi@docker"
+
+
+def test_inline_engine_key_is_never_reported(result):
+    assert "inline-secret-0123456789" not in json.dumps(result)
+    leaky = result["middlewares"]["leaky@file"]
+    assert leaky["inline_engine_key"] and leaky["engine_key_file"] == ""
+
+
+def test_group_without_routers(basic_config):
+    from openwaf import config
+
+    cfg = config.loads("mode: monitor\n")
+    sites, middlewares = hostgroups.group([], {"w@file": {"wafUrl": "http://x"}}, cfg)
+    assert sites == [] and middlewares["w@file"]["routers"] == 0

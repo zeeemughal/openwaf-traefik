@@ -18,6 +18,9 @@ async def main():
         sites = await c.call_tool("sites", {})
         hosts = {d["host"] for d in sites.structured_content["discovered"]}
         assert {"app.localhost", "monitor.localhost"} <= hosts, hosts
+        app = next(d for d in sites.structured_content["discovered"] if d["host"] == "app.localhost")
+        assert len(hosts) == len(sites.structured_content["discovered"]), "one entry per host"
+        assert app["inspected"] == "partial" and app["routers"], app  # web inspected, bare not
         logs = await c.call_tool("logs", {"site": "app.localhost", "action": "blocked"})
         assert logs.structured_content["events"], "no blocked events via MCP"
         bad = await c.call_tool("ip_list", {"list_name": "block", "op": "add", "ip": "not-an-ip"})

@@ -89,10 +89,48 @@ def test_renderers():
         "global_mode": "block",
         "discovery": "ok",
         "configured": {"a.example.com": {"mode": "off", "paranoia": 2}},
-        "discovered": [{"host": "a.example.com", "mode": "off", "router": "a@docker", "entrypoints": ["web"]}],
-    }
+        "discovered": [
+            {
+                "host": "a.example.com",
+                "auto_domain": False,
+                "config_mode": "off",
+                "inspected": "partial",
+                "uninspected_routers": ["a-bare@docker"],
+                "mode": "mixed",
+                "modes": {"off": 1, "monitor": 1},
+                "routers": [
+                    {"name": "a-bare@docker", "entrypoints": ["bare"], "inspected": False, "mode": "none"},
+                    {"name": "a-web@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
+                     "mode": "off"},
+                    {"name": "b-web@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
+                     "mode": "monitor", "labels": {"inspected_by": "waf@file", "settings_from": ["s@docker"],
+                                                   "requested": {"mode": "monitor"}, "applied": {"mode": "monitor"},
+                                                   "ignored": []}},
+                ],
+            },
+            {"host": "x-203-0-113-9.sslip.io", "auto_domain": True, "config_mode": "block", "inspected": "yes",
+             "uninspected_routers": [], "mode": "block", "modes": {"block": 1},
+             "routers": [{"name": "x@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
+                          "mode": "block"}]},
+        ],
+        "middlewares": {
+            "waf@file": {"settings_only": False, "fail_open": True, "error_status": 502, "engine_key_file": "/k",
+                         "settings": {"fail_open": True}, "routers": 3},
+            "s@docker": {"settings_only": True, "settings": {"mode": "monitor"}, "routers": 1},
+        },
+    }  # fmt: skip
     text = cli.render_sites(sites)
-    assert "a.example.com" in text and "paranoia=2" in text and "router=a@docker" in text
+    assert "paranoia=2" in text
+    assert (
+        "a.example.com                    mixed (monitor 1, off 1) 3 routers, PARTIAL: not inspected: a-bare@docker"
+        in (text)
+    )
+    assert "    router a-bare@docker entrypoints=bare: NOT INSPECTED" in text
+    assert "    router a-web@docker entrypoints=web: off by waf@file" in text
+    assert "      labels from s@docker: applied mode=monitor" in text
+    assert "x-203-0-113-9.sslip.io           block    1 router, all inspected (auto domain)" in text
+    assert "  waf@file: inspects failOpen=true errorStatus=502 (3 routers)" in text
+    assert "  s@docker: settingsOnly mode=monitor (1 router)" in text
     event = {
         "time": "t",
         "action": "blocked",

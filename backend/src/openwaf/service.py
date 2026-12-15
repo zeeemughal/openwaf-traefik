@@ -46,6 +46,7 @@ from . import (
     enginekey,
     engineprobe,
     generator,
+    hostgroups,
     labels,
     lists,
     remoteip,
@@ -148,8 +149,9 @@ class ValidateResult(TypedDict):
 class SitesResult(TypedDict):
     global_mode: str
     configured: dict[str, Any]
-    discovered: list[discovery.Discovered]
+    discovered: list[hostgroups.Site]  # one per host, with its routers
     discovery: str
+    middlewares: dict[str, hostgroups.Middleware]  # OpenWAF middlewares in Traefik and their own options
     labels_policy: dict[str, Any]  # openwaf.yml `labels:`
 
 
@@ -637,10 +639,11 @@ class Service:
             log.info("label check skipped: %s", error)
             return out
         problems: dict[str, set[str]] = {}
-        for item in found:
-            for ignored in (item.get("labels") or {}).get("ignored") or []:
-                if ignored.get("kind") == "key":
-                    problems.setdefault(str(ignored.get("reason", "")), set()).add(item.get("router", ""))
+        for site in found:
+            for router in site["routers"]:
+                for ignored in router["labels"]["ignored"] if "labels" in router else []:
+                    if ignored["kind"] == "key":
+                        problems.setdefault(ignored["reason"], set()).add(router.get("name", ""))
         return out + [
             f"per-app settings of {', '.join(sorted(routers))}: {reason}" for reason, routers in problems.items()
         ]
@@ -719,26 +722,22 @@ class Service:
             "configured": {host: site.model_dump() for host, site in cfg.sites.items()},
             "discovered": [],
             "discovery": "off",
+            "middlewares": {},
             "labels_policy": cfg.labels.model_dump(),
         }
-        middlewares: dict[str, dict[str, Any]] = {}
         if self.settings.traefik_api:
             api, auth = self.settings.traefik_api, self.settings.traefik_api_auth
             try:
-                out["discovered"] = list(discovery.discover(api, auth))
-                out["discovery"] = "ok"
+                found = discovery.discover(api, auth)
                 middlewares = discovery.openwaf_middlewares(api, auth)
             except (OSError, ValueError) as error:  # discovery is optional
                 log.warning("Traefik discovery failed: %s", error)
                 out["discovery"] = f"error: {error}"
-        modes = sites.site_modes(cfg)
-        for found in out["discovered"]:
-            mode = sites.host_mode(modes, found["host"])
-            found["mode"] = mode
-            chain = labels.analyse(found.get("middlewares") or [], middlewares, cfg.labels, self.engine_key_sha1())
-            if chain is not None:
-                found["labels"] = dict(chain)
-                found["mode"] = labels.effective_mode(mode, chain["applied"])
+            else:
+                out["discovery"] = "ok"
+                out["discovered"], out["middlewares"] = hostgroups.group(
+                    found, middlewares, cfg, self.engine_key_sha1()
+                )
         return out
 
     def logs(

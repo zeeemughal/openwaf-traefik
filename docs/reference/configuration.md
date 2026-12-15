@@ -155,7 +155,7 @@ per 60 s, static files counted.
 What the per-app plugin options (`mode`, `paranoia`, `excludeRules`, `failOpen`, `skipStaticFiles`, see
 [plugin options](plugin-options.md)) may do. Enforced by the generated engine rules - the plugin
 only forwards the settings. Precedence: global settings and `sites` in this file < app labels < these locks.
-`openwaf sites` shows, per discovered app, what is applied and what is ignored and why.
+`openwaf sites` shows, per discovered host and router, what is applied and what is ignored and why.
 
 Per-app settings reach the engine only from the plugin: every engine request must carry the [engine
 key](../guides/engine-key.md). Settings that **relax** protection (`mode: monitor|off`, exclusions, setting a lower paranoia

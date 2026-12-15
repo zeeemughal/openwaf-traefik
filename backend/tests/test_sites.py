@@ -54,4 +54,4 @@ def test_service_sites_shows_wildcard_mode(basic_config, monkeypatch):
         ],
     )
     r = Service(basic_config).sites()
-    assert r["discovered"][0]["mode"] == "monitor"
+    assert r["discovered"][0]["config_mode"] == "monitor"

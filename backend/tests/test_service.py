@@ -137,10 +137,12 @@ def test_sites_with_discovery(basic_config, monkeypatch):
     )
     r = svc(basic_config).sites()
     assert r["discovery"] == "ok"
-    assert {d["host"]: d["mode"] for d in r["discovered"]} == {
+    assert {d["host"]: d["config_mode"] for d in r["discovered"]} == {
         "monitor.example.com": "monitor",
         "other.example.com": "block",
     }
+    # no OpenWAF middleware in their chains: not inspected, whatever openwaf.yml says
+    assert {(d["mode"], d["inspected"]) for d in r["discovered"]} == {("none", "no")}
 
 
 def test_sites_discovery_error_is_reported(basic_config, monkeypatch):

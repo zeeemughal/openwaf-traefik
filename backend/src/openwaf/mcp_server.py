@@ -129,9 +129,14 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_NET)
     def sites() -> dict[str, Any]:
-        """Sites with settings, plus hosts discovered from the Traefik API and the mode each one is in, with the
-        per-app settings of their OpenWAF middlewares (Traefik / Docker labels): which middleware inspects, what is
-        applied and what is ignored and why (openwaf.yml `labels:` policy)."""
+        """Sites with settings, plus hosts discovered from the Traefik API: one entry per host with its Traefik
+        routers (one per entrypoint, e.g. web + websecure). `inspected` is yes / partial / no - partial means some
+        router for the host has no inspecting OpenWAF middleware (`uninspected_routers`: requests there are not
+        checked). `mode` is the mode of the inspected routers ("mixed" when they differ, "none" when nothing inspects).
+        Per router: the per-app settings from its own settingsOnly middlewares (Traefik / Docker labels): what is
+        applied and what is ignored and why (openwaf.yml `labels:` policy). `middlewares` lists the OpenWAF
+        middlewares in Traefik with their own options once (failOpen, errorStatus, timeoutMillis, ... of the
+        entrypoint instance)."""
         return dict(_run(make().sites))
 
     @mcp.tool(annotations=READ)

@@ -86,7 +86,7 @@ async def _check(server: Any, read_only: frozenset[str], changing: frozenset[str
                 data = found.structured_content or {}
                 detail = (
                     f"{len(data.get('configured') or {})} configured, {len(data.get('discovered') or [])} "
-                    f"discovered (discovery {data.get('discovery', '?')})"
+                    f"discovered hosts (discovery {data.get('discovery', '?')})"
                 )
                 checks.append({"name": "sites", "ok": True, "detail": detail})
     return checks
