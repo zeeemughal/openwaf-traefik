@@ -27,14 +27,17 @@ All notable changes to this project are documented here. The format is based on
   test runs decoy containers named like the backend on the Traefik network and checks they get nothing.
 - **Credentials in the engine's audit log:** `Authorization` and `Proxy-Authorization` of every site's requests are
   now masked by the engine (like the engine key) and never stored by the backend (bearer tokens, Basic auth).
-- **Encoded slashes:** the engine answered `404` to every request with `%2F` in its path (Apache's default) - for
-  every app behind the WAF, and for the UI's "remove a CIDR" call. Now passed on unchanged and inspected (an attack
-  in such a path is still blocked). Needs the engine re-created (`engine/waf-vhosts.conf`).
+- **REST API: values that may contain `/` are no longer in the path.** `DELETE /api/ip/{list}?ip=<address or CIDR>`
+  and `DELETE /api/rate-limits?name=<name>` replace `DELETE /api/ip/{list}/{ip}` and
+  `DELETE /api/rate-limits/{name}`: a `/` there was sent as `%2F`, which the engine refuses with `404` for every site
+  (on purpose: path rules cannot be evaded with `%2F`) - so a dashboard behind the WAF could not remove a CIDR.
 
 ### Changed
 - MCP over HTTP stays on the SSH tunnel: through a public dashboard domain `/mcp` answers `421` (Host check).
 - Upgrade: remove `OPENWAF_LISTEN_HOST=openwaf-api` / `OPENWAF_MCP_HOST=openwaf-api` from `deploy/.env` (no longer
-  used); re-create the engine for `engine/waf-vhosts.conf` (upgrade guide).
+  used) (upgrade guide).
+- With `OPENWAF_UI_DOMAIN` set, the backend refuses to start the REST API with a token shorter than 32 characters
+  (the WAF rules hold the token's SHA-1: safe only for a long random token, e.g. `openssl rand -hex 32`).
 - **Discovered sites: one entry per host.** `openwaf sites`, `GET /api/sites`, the MCP `sites` tool and the UI's
   Sites page group the Traefik routers of a host (Traefik and Dokploy create one per entrypoint, e.g. web +
   websecure) into one site with `routers: [...]` (name, provider, entrypoints, status, middlewares, inspected,

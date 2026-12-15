@@ -94,6 +94,12 @@ def test_public_mode_override():
     assert public["openwaf-backend"]["environment"] == [
         "OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env (the dashboard's domain)}"
     ]
+    # an older UI image (proxying by container name) refuses to start in public mode
+    entrypoint = ui["entrypoint"]
+    assert entrypoint[:2] == ["/bin/sh", "-c"]
+    assert "grep -q 'proxy_pass http://unix:/run/openwaf/api.sock;' /etc/nginx/conf.d/default.conf" in entrypoint[2]
+    assert "exit 1" in entrypoint[2] and entrypoint[2].endswith("exec nginx -g 'daemon off;'")
+    assert "proxy_pass http://unix:/run/openwaf/api.sock;" in (ROOT / "ui" / "nginx" / "default.conf").read_text()
     e2e = compose("tests/e2e/docker-compose.ui.yml")["services"]["ui"]
     assert e2e["extends"] == {"file": "../../deploy/docker-compose.ui-public.yml", "service": "openwaf-ui"}
 

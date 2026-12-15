@@ -112,13 +112,13 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `DELETE /api/sites/{host}` | - |
 | `PUT /api/mode` | `{"mode": "block"}` |
 | `POST /api/ip/{allow\|block}` | `{"ip": "203.0.113.7"}` |
-| `DELETE /api/ip/{allow\|block}/{ip}` | - |
+| `DELETE /api/ip/{allow\|block}?ip=203.0.113.0/24` | - (the address or CIDR in the query string, never in the path: a `/` there would be `%2F`, which the WAF engine refuses) |
 | `POST /api/exclusions` | `{"rules": "942100", "site": "", "path": "", "match": "prefix", "target": "", "comment": ""}` |
 | `DELETE /api/exclusions/{n}` | optional: the exclusion you expect at position `n`, e.g. `{"rules": ["942100"]}` |
 | `PUT /api/custom-rules` | `{"rules": "SecRule ..."}` |
 | `POST /api/rate-limits` | a [rate limit](configuration.md#rate_limits-list-at-most-30) plus `"replace": true/false` |
 | `POST /api/rate-limits/presets/{login\|api}` | optional `{"site": "", "name": "", "replace": false}` |
-| `DELETE /api/rate-limits/{name}` | - |
+| `DELETE /api/rate-limits?name=Login` | - (the name in the query string: names may contain `/`) |
 | `PUT /api/limits` | `{"body_bytes": 65536, "args": 500}` (either) - the global [limits](configuration.md#limits-request-body-limits) |
 | `PUT /api/sites/{host}/limits` | `{"body_bytes": 0, "args": 200}` (either; `0` = the global limit) |
 | `POST /api/sites/{host}/limits/paths` | `{"path": "/upload", "match": "prefix", "body_bytes": 0, "args": 0, "comment": "", "replace": false}` |

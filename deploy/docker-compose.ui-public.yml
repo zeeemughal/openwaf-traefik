@@ -5,7 +5,8 @@
 #   OPENWAF_UI_CERTRESOLVER=letsencrypt      Traefik's certificate resolver (Dokploy: letsencrypt)
 #   OPENWAF_UI_ALLOW_IPS=203.0.113.7,198.51.100.0/24   optional: only these clients (Traefik ipAllowList); empty = all
 #   OPENWAF_UI_ENTRYPOINT=websecure  OPENWAF_UI_HTTP_ENTRYPOINT=web   Traefik's HTTPS / HTTP entrypoints (Dokploy's)
-# The UI container joins the Traefik network; the backend does not (its API is a Unix socket shared with the UI only).
+# The UI container joins the Traefik network. The backend's API has no TCP listener there (a Unix socket shared with
+# the UI only). The API token must be at least 32 characters here (openssl rand -hex 32): the backend refuses less.
 # Read "Publish the dashboard on a domain" in docs/guides/web-ui.md first: on the Traefik network every app container
 # can send requests to the UI container directly (past Traefik, the WAF and the IP allowlist) - the API token is the
 # only gate there. MCP stays on the SSH tunnel: /mcp through the domain answers 421 (OPENWAF_MCP_ALLOWED_HOSTS).
@@ -15,6 +16,15 @@ services:
       # the engine rules let the dashboard's own API requests on this domain through (signed-in requests only)
       - OPENWAF_UI_DOMAIN=${OPENWAF_UI_DOMAIN:?set OPENWAF_UI_DOMAIN in .env (the dashboard's domain)}
   openwaf-ui:
+    # fail safe with an older UI image (before 0.1.3 its nginx proxied to the backend by container name, which an
+    # app on the Traefik network could take over): refuse to start unless the config uses the backend's socket
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        grep -q 'proxy_pass http://unix:/run/openwaf/api.sock;' /etc/nginx/conf.d/default.conf
+        || { echo 'openwaf-ui: this image is too old for docker-compose.ui-public.yml (0.1.3 or later)' >&2; exit 1; };
+        exec nginx -g 'daemon off;'
     networks: [openwaf-ui, traefik]
     labels:
       - traefik.enable=true

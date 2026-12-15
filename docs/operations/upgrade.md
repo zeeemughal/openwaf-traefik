@@ -112,8 +112,8 @@ start (its internal router starts before the file provider has loaded); ignore t
   `OPENWAF_MCP_HOST=openwaf-api` in `deploy/.env` are no longer used - remove them. `docker compose ... up -d`
   re-creates the backend and the UI (the backend leaves the `openwaf-ui` network). If you reach the API over TCP
   with your own setup, set `OPENWAF_LISTEN_SOCKET=` (empty) in `.env`.
-- `engine/waf-vhosts.conf` changed (encoded slashes `%2F` in paths are passed on instead of answered with 404): the
-  `--force-recreate openwaf-engine` step [above](#steps) loads it.
+- REST API: `DELETE /api/ip/{list}/{ip}` and `DELETE /api/rate-limits/{name}` are now `DELETE /api/ip/{list}?ip=...`
+  and `DELETE /api/rate-limits?name=...` (update your own scripts; the UI, CLI and MCP need nothing).
 - The dashboard can now be published on a domain: [Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain)
   (it replaces the hand-written Traefik labels of earlier versions' "Remote access" section).
 

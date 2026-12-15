@@ -169,9 +169,10 @@ def test_rest_rate_and_labels(basic_config, watcher):
     names = [rule["name"] for rule in client.get("/api/rate-limits", headers=H).json()["rules"]]
     assert names == ["Login", "API app.example.com", "Login brute force"]
     assert client.post("/api/rate-limits", headers=H, json={"name": "Admin /wp-admin/", "limit": 5}).status_code == 200
-    assert client.delete("/api/rate-limits/Admin /wp-admin/", headers=H).status_code == 200  # "/" in the name
-    assert client.delete("/api/rate-limits/Login", headers=H).status_code == 200
-    assert client.delete("/api/rate-limits/Login", headers=H).status_code == 409
+    # "/" in the name: in the query string (a path would need %2F)
+    assert client.delete("/api/rate-limits", params={"name": "Admin /wp-admin/"}, headers=H).status_code == 200
+    assert client.delete("/api/rate-limits", params={"name": "Login"}, headers=H).status_code == 200
+    assert client.delete("/api/rate-limits", params={"name": "Login"}, headers=H).status_code == 409
     r = client.put("/api/labels", headers=H, json={"allowed": False})
     assert r.status_code == 200 and r.json()["change"]["allowed"] is False
     assert client.get("/api/rate-limits").status_code == 401

@@ -142,7 +142,7 @@ services:
     build: ../../backend
     environment:
       - OPENWAF_API=on
-      - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret
+      - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret-0123456789
       - OPENWAF_LISTEN_HOST=0.0.0.0
       - OPENWAF_TRAEFIK_API=http://traefik:8080
       - OPENWAF_TEST_URL=http://traefik

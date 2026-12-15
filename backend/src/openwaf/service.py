@@ -64,7 +64,7 @@ from .choices import (
 )
 from .config import Config, ConfigError
 from .lint import lint
-from .settings import MIN_TOKEN_LENGTH, Settings
+from .settings import UI_MIN_TOKEN_LENGTH, Settings
 from .sites import SiteModes
 from .util import norm_host, norm_ip
 
@@ -275,7 +275,8 @@ class Service:
 
     def _ui_token_sha1(self) -> str:
         """SHA-1 of "Bearer <API token>" for the web UI's exemption (generator.ui_api_rule); "" without a UI domain
-        or a token of at least MIN_TOKEN_LENGTH characters."""
+        or a token of at least UI_MIN_TOKEN_LENGTH characters (the digest is in the rule files: safe for a long random
+        token only - `openwaf serve` refuses a shorter one with OPENWAF_UI_DOMAIN)."""
         if not self.settings.ui_domain:
             return ""
         try:
@@ -284,7 +285,7 @@ class Service:
             log.warning("OPENWAF_UI_DOMAIN: the API token is not readable (%s) - the dashboard's API requests are "
                         "inspected like any request", error)  # fmt: skip
             return ""
-        if len(token) < MIN_TOKEN_LENGTH:
+        if len(token) < UI_MIN_TOKEN_LENGTH:
             return ""
         return hashlib.sha1(f"Bearer {token}".encode(), usedforsecurity=False).hexdigest()
 

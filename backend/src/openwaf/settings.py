@@ -14,6 +14,9 @@ DEFAULT_DATA = "/data"
 DEFAULT_ENGINE_RULES_DIR = "/etc/modsecurity.d/owasp-crs/plugins"
 TRUE_WORDS = ("1", "on", "true", "yes")
 MIN_TOKEN_LENGTH = 16  # the bearer token of the REST API and of MCP over HTTP
+# with the dashboard on a public domain (OPENWAF_UI_DOMAIN): the WAF rules hold the token's SHA-1, safe only for a
+# long random token (openssl rand -hex 32)
+UI_MIN_TOKEN_LENGTH = 32
 # the plugin re-reads its key file every 2 s (and right after a refusal): the previous key stays accepted longer
 MIN_KEY_ROTATION_GRACE = 10.0
 

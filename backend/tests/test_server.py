@@ -21,6 +21,14 @@ def test_http_interfaces_need_a_token(settings, monkeypatch):
     assert server.serve(settings) == server.EXIT_USAGE
 
 
+def test_public_dashboard_needs_a_long_token(settings, monkeypatch):
+    """OPENWAF_UI_DOMAIN: the token's SHA-1 is in the WAF rules - refuse a token a brute force could find."""
+    monkeypatch.delenv("OPENWAF_API_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("OPENWAF_API_TOKEN", "a" * 31)
+    settings.api_enabled, settings.ui_domain = True, "waf.example.com"
+    assert server.serve(settings) == server.EXIT_USAGE
+
+
 def test_token_file(settings, monkeypatch, tmp_path):
     token = tmp_path / "token"
     token.write_text("file-token-0123456789\n")

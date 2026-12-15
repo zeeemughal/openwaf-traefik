@@ -10,7 +10,7 @@ from openwaf import collector, config, generator, ruleids, sites
 from openwaf.lint import lint
 from openwaf.settings import Settings
 
-TOKEN = "ui-token-0123456789abcdef"
+TOKEN = "ui-token-0123456789abcdef0123456789"
 SHA1 = hashlib.sha1(f"Bearer {TOKEN}".encode()).hexdigest()
 CTX = generator.Context(ui_domain="waf.example.com", ui_token_sha1=SHA1)
 
@@ -65,7 +65,7 @@ def test_settings_and_service_context(basic_config, monkeypatch):
     assert ctx.ui_domain == "waf.example.com" and ctx.ui_token_sha1 == SHA1
     bad = dataclasses.replace(basic_config, ui_domain='bad domain"')
     assert Service(bad).context().ui_domain == ""  # never into a rule
-    monkeypatch.setenv("OPENWAF_API_TOKEN", "short")
+    monkeypatch.setenv("OPENWAF_API_TOKEN", "x" * 31)  # enough for the API, too short to be in a rule
     assert Service(basic_config).context().ui_token_sha1 == ""
     monkeypatch.delenv("OPENWAF_API_TOKEN")
     monkeypatch.setenv("OPENWAF_API_TOKEN_FILE", "/nonexistent/api-token")
