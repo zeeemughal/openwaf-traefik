@@ -1,6 +1,6 @@
 ---
 hide:
-  - navigation
+  - toc
 ---
 
 # OpenWAF for Traefik
@@ -44,6 +44,139 @@ inspected (only the handshake is). If the engine is down, sites answer `502` (sa
 unprotected - [your choice](getting-started/turn-off.md). The plugin proves itself to the engine with a secret
 [engine key](guides/engine-key.md), so other apps on the same Docker network cannot misuse the engine.
 
+## Features
+
+<div class="grid cards" markdown>
+
+-   :material-shield-check:{ .lg .middle } __OWASP Core Rule Set__
+
+    ---
+
+    SQL injection, XSS, path traversal, RCE, scanners - in URLs, forms and JSON. Monitor or block, per site.
+
+    [:octicons-arrow-right-24: Monitor first, then block](guides/monitor-then-block.md)
+
+-   :material-speedometer:{ .lg .middle } __Rate limits__
+
+    ---
+
+    Per client IP, like AWS WAF: `429` while over the limit, or a ban (`penalty`). Presets for logins and APIs.
+
+    [:octicons-arrow-right-24: Rate limits](guides/rate-limits.md)
+
+-   :material-ip-network:{ .lg .middle } __IP lists and access rules__
+
+    ---
+
+    Block or always allow IPs and ranges; let only your office open `/admin/`.
+
+    [:octicons-arrow-right-24: Block or allow IPs](guides/ip-lists.md)
+
+-   :material-earth:{ .lg .middle } __Countries, Tor, VPN, datacenters__
+
+    ---
+
+    Block or monitor by country or network. Lists update daily and are sanity-checked before use.
+
+    [:octicons-arrow-right-24: Countries and networks](guides/countries-networks.md)
+
+-   :material-file-document-outline:{ .lg .middle } __Body size and field limits__
+
+    ---
+
+    Per site and per path - raise them only where an editor needs it.
+
+    [:octicons-arrow-right-24: Body limits](guides/body-limits.md)
+
+-   :material-docker:{ .lg .middle } __Per-app settings__
+
+    ---
+
+    Mode, paranoia and exclusions next to an app's Docker labels, within the limits you allow.
+
+    [:octicons-arrow-right-24: Per-app settings](guides/per-app-labels.md)
+
+-   :material-code-braces:{ .lg .middle } __Custom rules__
+
+    ---
+
+    Your own ModSecurity rules, checked so they cannot switch off OpenWAF's.
+
+    [:octicons-arrow-right-24: Custom rules](guides/custom-rules.md)
+
+-   :material-magnify:{ .lg .middle } __Explain and fix false positives__
+
+    ---
+
+    See why a request was blocked and add the narrowest exclusion in one step.
+
+    [:octicons-arrow-right-24: Fix a false positive](guides/false-positives.md)
+
+-   :material-key-variant:{ .lg .middle } __Engine key__
+
+    ---
+
+    The plugin proves itself to the engine: other containers on the network cannot misuse it.
+
+    [:octicons-arrow-right-24: Engine key](guides/engine-key.md)
+
+-   :material-swap-horizontal:{ .lg .middle } __WebSockets and server-sent events__
+
+    ---
+
+    WebSocket handshakes are inspected; WebSockets and event streams pass through the plugin.
+
+    [:octicons-arrow-right-24: FAQ](faq.md#what-about-websockets)
+
+-   :material-eye-check:{ .lg .middle } __Preview before you change__
+
+    ---
+
+    The web UI and REST API show the validated `openwaf.yml` diff first; rules the engine rejects are rolled back.
+
+    [:octicons-arrow-right-24: Every change is previewed](guides/web-ui.md#every-change-is-previewed)
+
+</div>
+
+## Manage it your way
+
+<div class="grid cards" markdown>
+
+-   :material-monitor-dashboard:{ .lg .middle } __Web UI__
+
+    ---
+
+    Charts, logs with explanations, one-click exclusions, sites, lists, rate limits - every change previewed.
+
+    [:octicons-arrow-right-24: Web UI](guides/web-ui.md)
+
+-   :material-console:{ .lg .middle } __Command line__
+
+    ---
+
+    `openwaf status`, `logs`, `explain`, `site set`, `rate preset login` ... over `docker exec`, no open port.
+
+    [:octicons-arrow-right-24: CLI](guides/cli.md)
+
+-   :material-api:{ .lg .middle } __REST API__
+
+    ---
+
+    For your own tools: token auth, `?dry_run=true` previews bound to the real change.
+
+    [:octicons-arrow-right-24: REST API](guides/rest-api.md)
+
+-   :material-robot-outline:{ .lg .middle } __AI assistants (MCP)__
+
+    ---
+
+    Claude, Cursor and other MCP clients read the logs, explain blocks and propose changes; clients ask you before
+    each change is made.
+
+    [:octicons-arrow-right-24: AI assistants](guides/mcp.md)
+
+</div>
+
 ## What it protects against
 
 | Threat | How |
@@ -60,8 +193,8 @@ unprotected - [your choice](getting-started/turn-off.md). The plugin proves itse
 |---|---|---|
 | **Plugin** | A small Traefik middleware (Go, standard library only). Sends each request to the engine. | Yes |
 | **Engine** | The official `owasp/modsecurity-crs` image (ModSecurity 2.9 + CRS 4), plus a tiny helper that reloads rules safely. | Yes |
-| **Backend** | One container (`ghcr.io/zeeemughal/openwaf-backend:0.1.2`) with a command line (`openwaf`), logs, IP and country lists, rate limits, the engine key, an MCP server for AI assistants and a REST API. | Recommended |
-| **Web UI** | A separate container (`ghcr.io/zeeemughal/openwaf-ui:0.1.2`): charts, logs with explanations, one-click exclusions. | Optional |
+| **Backend** | One container (`ghcr.io/zeeemughal/openwaf-backend:0.1.2`): generates the rules from `openwaf.yml`, collects the logs, updates the lists, holds the engine key; CLI, REST API and MCP server. | Recommended |
+| **Web UI** | A separate container (`ghcr.io/zeeemughal/openwaf-ui:0.1.2`). | Optional |
 
 ## Screenshots
 
