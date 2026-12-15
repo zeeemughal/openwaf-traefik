@@ -117,6 +117,9 @@ def test_renderers():
             "waf@file": {"settings_only": False, "fail_open": True, "error_status": 502, "engine_key_file": "/k",
                          "settings": {"fail_open": True}, "routers": 3},
             "s@docker": {"settings_only": True, "settings": {"mode": "monitor"}, "routers": 1},
+            "w@file": {"settings_only": False, "engine_key_file": "/k", "settings": {"paranoia": 1}, "routers": 0,
+                       "ignored": [{"setting": "paranoia", "value": 1, "reason": "labels.stricter_only: higher only",
+                                    "kind": "policy"}]},
         },
     }  # fmt: skip
     text = cli.render_sites(sites)
@@ -131,6 +134,7 @@ def test_renderers():
     assert "x-203-0-113-9.sslip.io           block    1 router, all inspected (auto domain)" in text
     assert "  waf@file: inspects failOpen=true errorStatus=502 (3 routers)" in text
     assert "  s@docker: settingsOnly mode=monitor (1 router)" in text
+    assert "  w@file: inspects failOpen=false paranoia=1 (0 routers)\n    ignored paranoia=1: labels.stricter" in text
     event = {
         "time": "t",
         "action": "blocked",

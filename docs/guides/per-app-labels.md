@@ -67,7 +67,8 @@ For each discovered host it shows its Traefik routers (one per entrypoint), whet
 instance, which per-app settings are applied, and which are ignored and why (for example an inspecting middleware
 without `engineKeyFile`). A host with a router that no OpenWAF middleware inspects is marked `PARTIAL`. The OpenWAF
 middlewares' own options (`failOpen` of the entrypoint instance, ...) are listed once at the end - they are not
-per-app settings.
+per-app settings. With an app's own inspecting instance (the third row of the table above), its settings are listed
+there too, and the router's mode follows them.
 
 ```text
 discovered from Traefik (ok):

@@ -53,7 +53,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
     "openwaf@file": {"provider": "file", "settings_only": false, "waf_url": "http://openwaf-engine:8080",
                      "fail_open": true, "error_status": 502, "timeout_millis": 2000, "max_body_bytes": 10485760,
                      "skip_static_files": false, "engine_key_file": "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
-                     "inline_engine_key": false, "settings": {"fail_open": true}, "routers": 2}
+                     "inline_engine_key": false, "settings": {"fail_open": true}, "routers": 2, "ignored": []}
   },
   "labels_policy": {"allowed": true, "stricter_only": true, "exclude_rules": []}
 }
@@ -66,7 +66,8 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
   nothing inspects. `config_mode`: the mode `openwaf.yml` gives the host.
 - `auto_domain`: a generated wildcard-DNS name (`*.sslip.io`, `*.traefik.me`, `*.nip.io`), e.g. Dokploy's.
 - A router's `labels`: per-app settings of its own settingsOnly middlewares (Traefik / Docker labels) - `applied`,
-  and `ignored` with the reason. The inspecting middleware's own options (`failOpen`, ...) are in `middlewares`.
+  and `ignored` with the reason. The inspecting middleware's own options (`failOpen`, ...) are in `middlewares`, with
+  `ignored`: its own `mode` / `paranoia` / `excludeRules` that the `labels:` policy or a missing engine key ignores.
 
 ## Change
 

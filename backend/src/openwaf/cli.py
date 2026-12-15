@@ -239,7 +239,11 @@ def render_sites(result: dict[str, Any]) -> str:
     middlewares = result.get("middlewares") or {}
     if middlewares:
         lines.append("OpenWAF middlewares in Traefik (their own options, for every router they are on):")
-        lines += [render_middleware(name, info) for name, info in sorted(middlewares.items())]
+        for name, info in sorted(middlewares.items()):
+            lines.append(render_middleware(name, info))
+            lines += [
+                f"    ignored {item['setting']}={item['value']}: {item['reason']}" for item in info.get("ignored") or []
+            ]
     policy = result.get("labels_policy") or {}
     if policy:
         lines.append(

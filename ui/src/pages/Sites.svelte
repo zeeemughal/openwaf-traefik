@@ -336,6 +336,13 @@
                         tone="danger"
                       />{/if}
                   </div>
+                  {#each info.ignored ?? [] as ignored, i (i)}
+                    <div class="ignored">
+                      <Badge text="ignored" tone="warn" />
+                      <code>{ignored.setting}={showSetting(ignored.value)}</code>
+                      <span class="muted">{ignored.reason}</span>
+                    </div>
+                  {/each}
                 </td>
                 <td>{info.routers}</td>
               </tr>
@@ -367,6 +374,11 @@
 
   .actions button + button {
     margin-left: 4px;
+  }
+
+  .ignored {
+    margin-top: 4px;
+    font-size: 13px;
   }
 
   tr.partial > td:first-child {

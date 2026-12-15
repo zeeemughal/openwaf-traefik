@@ -143,12 +143,14 @@ def test_entrypoint_options_are_not_per_app_labels(result):
         "inline_engine_key": False,
         "settings": {"fail_open": True},
         "routers": 10,
+        "ignored": [],
     }
     assert result["middlewares"]["pl2@docker"] == {
         "provider": "docker",
         "settings_only": True,
         "settings": {"paranoia": 2},
         "routers": 1,
+        "ignored": [],
     }
 
 
@@ -197,3 +199,54 @@ def test_group_without_routers(basic_config):
     cfg = config.loads("mode: monitor\n")
     sites, middlewares = hostgroups.group([], {"w@file": {"wafUrl": "http://x"}}, cfg)
     assert sites == [] and middlewares["w@file"]["routers"] == 0
+
+
+def _sites(basic_config, monkeypatch, middlewares, routers, policy):
+    monkeypatch.setattr(
+        discovery, "http_get_json", lambda url, timeout=5.0, auth="": middlewares if "middlewares" in url else routers
+    )
+    basic_config.traefik_api = "http://traefik:8080"
+    with open(basic_config.config_file, "a") as f:
+        f.write(f"labels: {policy}\n")
+    return Service(basic_config).sites()
+
+
+def test_entrypoint_own_settings_ignored_by_policy_are_reported_once(basic_config, monkeypatch):
+    """A shared inspecting instance with its own paranoia under stricter_only: what the policy ignores is about that
+    middleware, not an "ignored" label setting of every router."""
+    middlewares = [
+        {"name": "openwaf@file", "plugin": {"openwaf": {**ENTRY, "paranoia": "1", "mode": "monitor"}}},
+        {"name": "pl3@docker", "plugin": {"openwaf": {"settingsOnly": "true", "paranoia": "3"}}},
+    ]
+    routers = [
+        router("a-web@docker", "Host(`a.example.com`)", ["web"], ["openwaf@file"]),
+        router("a-websecure@docker", "Host(`a.example.com`)", ["websecure"], ["openwaf@file"]),
+        router("b@docker", "Host(`b.example.com`)", ["bare"], ["pl3@docker", "openwaf@file"]),
+    ]
+    result = _sites(basic_config, monkeypatch, middlewares, routers, "{stricter_only: true}")
+    for site in result["discovered"]:
+        for item in site["routers"]:
+            assert all(i["setting"] not in ("mode",) for i in item["labels"]["ignored"]), item
+    a = sites_of(result)["a.example.com"]
+    assert all(r["labels"]["ignored"] == [] for r in a["routers"])
+    assert a["mode"] == "block"  # monitor from the instance's own option: ignored (stricter_only)
+    entry = result["middlewares"]["openwaf@file"]
+    assert {i["setting"] for i in entry["ignored"]} == {"mode", "paranoia"}  # once, not per router
+    assert len(entry["ignored"]) == 2
+    b = sites_of(result)["b.example.com"]["routers"][0]["labels"]  # the app's paranoia 3 overrides 1: a label
+    assert b["settings_from"] == ["pl3@docker"] and b["applied"] == {"paranoia": 3}
+    assert [i["kind"] for i in b["ignored"]] == ["note"]
+
+
+def test_per_app_inspecting_instance(basic_config, monkeypatch):
+    """An app's own inspecting instance (file provider, with engineKeyFile and settings): the router's mode follows
+    it; its options are the middleware's (listed once), the router has no settings-instance labels."""
+    middlewares = [{"name": "shop-waf@file", "plugin": {"openwaf": {**ENTRY, "failOpen": "false", "mode": "monitor"}}}]
+    routers = [router("shop@docker", "Host(`shop.example.com`)", ["bare"], ["shop-waf@file"])]
+    result = _sites(basic_config, monkeypatch, middlewares, routers, "{stricter_only: false}")
+    shop = result["discovered"][0]
+    assert shop["mode"] == "monitor" and shop["config_mode"] == "block" and shop["inspected"] == "yes"
+    labels = shop["routers"][0]["labels"]
+    assert labels["inspected_by"] == "shop-waf@file"
+    assert labels["settings_from"] == [] and labels["requested"] == {} and labels["applied"] == {}
+    assert result["middlewares"]["shop-waf@file"]["settings"] == {"mode": "monitor"}

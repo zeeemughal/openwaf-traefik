@@ -93,6 +93,14 @@ const MIDDLEWARES = {
     routers: 7,
   },
   'monitor@docker': { provider: 'docker', settings_only: true, settings: { mode: 'monitor' }, routers: 1 },
+  'own@file': {
+    provider: 'file',
+    settings_only: false,
+    engine_key_file: '/k',
+    settings: { paranoia: 1 },
+    routers: 0,
+    ignored: [{ setting: 'paranoia', value: 1, reason: 'labels.stricter_only: only a higher level' }],
+  },
 };
 
 function hostRow(host: string) {
@@ -136,6 +144,10 @@ describe('Sites: discovered hosts', () => {
     const settings = within(middlewares).getByText('monitor@docker').closest('tr') as HTMLElement;
     expect(within(settings).getByText('settings only')).toBeTruthy();
     expect(screen.getAllByText('failOpen=true')).toHaveLength(1);
+    // the instance's own settings the policy ignores: listed with the middleware, not on every router
+    const own = within(middlewares).getByText('own@file').closest('tr') as HTMLElement;
+    expect(within(own).getByText('paranoia=1', { selector: 'code' })).toBeTruthy();
+    expect(within(own).getByText('labels.stricter_only: only a higher level')).toBeTruthy();
   });
 
   it('routers open on demand', async () => {

@@ -206,6 +206,7 @@ export interface OpenWafMiddleware {
   inline_engine_key?: boolean;
   settings: LabelSettings;
   routers: number;
+  ignored?: { setting: string; value: unknown; reason: string }[]; // its own settings the engine ignores
 }
 
 export interface Sites {

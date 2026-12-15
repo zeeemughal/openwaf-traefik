@@ -17,8 +17,8 @@ All notable changes to this project are documented here. The format is based on
 - **The OpenWAF middlewares' own options are no longer shown as per-app label settings.** A router's `labels`
   (`settings_from`, `requested`, `applied`) now only hold what its own settingsOnly instances ask for; the shared
   entrypoint middleware's `failOpen` (and `errorStatus`, `timeoutMillis`, `maxBodyBytes`, `skipStaticFiles`,
-  `engineKeyFile`) is listed once in the new top-level `middlewares` section, with how many routers use it. Inline
-  `engineKey` values are never reported.
+  `engineKeyFile`) is listed once in the new top-level `middlewares` section, with how many routers use it and
+  which of its own settings the `labels:` policy ignores. Inline `engineKey` values are never reported.
 - Dokploy's generated domains (`*.sslip.io`, `*.traefik.me`, `*.nip.io`) are listed like any other host, marked
   `auto_domain` ("auto domain" in the UI).
 - API shape change (0.1.x, no compatibility promise yet): `discovered[]` entries no longer have `router`,

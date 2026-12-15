@@ -61,6 +61,7 @@ class Middleware(TypedDict, total=False):
     engine_key_file: str  # a path inside the Traefik container (the key itself is never reported)
     inline_engine_key: bool  # an inline engineKey option (refused by the plugin; its value is never reported)
     settings: labels.Settings  # mode / paranoia / excludeRules / failOpen / skipStaticFiles it asks for
+    ignored: list[labels.Ignored]  # its own settings the engine rules ignore (openwaf.yml `labels:`, engine key)
     routers: int  # discovered routers with this middleware in their chain
 
 
@@ -98,23 +99,30 @@ def describe_middleware(name: str, options: dict[str, Any]) -> Middleware:
     return out
 
 
-def _router_labels(chain: labels.ChainLabels, middlewares: dict[str, dict[str, Any]]) -> labels.ChainLabels:
+def _router_labels(
+    chain: labels.ChainLabels, middlewares: dict[str, dict[str, Any]]
+) -> tuple[labels.ChainLabels, list[labels.Ignored]]:
     """The per-app part of a chain analysis: the settings of settingsOnly instances, not the inspecting instance's
     own options (those are the middleware's configuration, reported once in `middlewares`). Attribution is by source:
-    failOpen from a settingsOnly instance is a per-app setting, failOpen of the inspecting instance is not."""
+    failOpen from a settingsOnly instance is a per-app setting, failOpen of the inspecting instance is not. Returns
+    the router's labels and the ignored entries about the inspecting instance's own options (for `middlewares`)."""
     sources = [
         name
         for name in chain["settings_from"]
         if labels._bool(labels._option(middlewares.get(name) or {}, "settingsOnly"))
     ]
     keys = {key for name in sources for key in labels.settings_of(middlewares[name])}
+    # "order" (an app instance skipped) and "chain" (nothing inspects) are about this router; a policy / key / note
+    # entry is about the router's labels when a settings instance asked for that setting, else about the inspecting
+    # instance's own option
+    own = [i for i in chain["ignored"] if i["kind"] not in ("order", "chain") and i["setting"] not in keys]
     return {
         "inspected_by": chain["inspected_by"],
         "settings_from": sources,
         "requested": {k: v for k, v in chain["requested"].items() if k in keys},  # type: ignore[typeddict-item]
         "applied": {k: v for k, v in chain["applied"].items() if k in keys},  # type: ignore[typeddict-item]
-        "ignored": list(chain["ignored"]),
-    }
+        "ignored": [i for i in chain["ignored"] if i not in own],
+    }, own
 
 
 def group(
@@ -128,6 +136,7 @@ def group(
     modes = sites.site_modes(cfg)
     by_host: dict[str, list[Router]] = {}
     used: dict[str, set[str]] = {}
+    own_ignored: dict[str, list[labels.Ignored]] = {}
     for item in found:
         host = norm_host(item.get("host"))
         if not host:
@@ -148,7 +157,10 @@ def group(
                 used.setdefault(name, set()).add(router["name"])
         chain = labels.analyse(chain_names, middlewares, cfg.labels, key_sha1)
         if chain is not None:
-            router["labels"] = _router_labels(chain, middlewares)
+            router["labels"], own = _router_labels(chain, middlewares)
+            if own:
+                seen = own_ignored.setdefault(chain["inspected_by"], [])
+                seen += [item for item in own if item not in seen]
             if chain["inspected_by"]:
                 router["inspected"] = True
                 router["inspected_by"] = chain["inspected_by"]
@@ -180,5 +192,6 @@ def group(
     for name, options in sorted(middlewares.items()):
         info = describe_middleware(name, options)
         info["routers"] = len(used.get(name, ()))
+        info["ignored"] = own_ignored.get(name, [])
         described[name] = info
     return out, described
