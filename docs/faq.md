@@ -40,6 +40,8 @@ off (`MODSEC_RESP_BODY_ACCESS=Off`).
 
 The handshake is inspected like any request; an attack in it is blocked. After the handshake, WebSocket messages are
 not inspected. Unlike older forwarder plugins, an `Upgrade: websocket` header cannot be used to skip inspection.
+Server-sent events (`text/event-stream`) stream through the plugin as they are sent (checked in the end-to-end
+tests); do not add Traefik's `buffering` middleware to such routes.
 
 ## Does it work behind Cloudflare?
 
