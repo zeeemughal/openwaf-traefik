@@ -162,6 +162,27 @@ class LabelsBody(StrictBody):
     exclude_rules: list[str] | None = None
 
 
+class LimitsBody(StrictBody):
+    """Request body limits (global, or a site's: 0 = the global limit)."""
+
+    body_bytes: int | None = None
+    args: int | None = None
+
+
+class PathLimitBody(StrictBody):
+    path: str
+    match: MatchType = "prefix"
+    body_bytes: int = 0
+    args: int = 0
+    comment: str = ""
+    replace: bool = False
+
+
+class PathLimitRef(StrictBody):
+    path: str
+    match: MatchType | None = None
+
+
 class TestBody(StrictBody):
     url: str = ""
     host: str = ""
@@ -322,6 +343,26 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/rate-limits/{name:path}")  # names may contain "/"
     def rate_remove(name: str, svc: Service = Depends(change)) -> Any:
         return svc.rate_remove(name)
+
+    @app.get("/api/limits")
+    def limits(svc: Service = Depends(service)) -> Any:
+        return svc.limits()
+
+    @app.put("/api/limits")
+    def limits_set(body: LimitsBody, svc: Service = Depends(change)) -> Any:
+        return svc.limits_set("", body.body_bytes, body.args)
+
+    @app.put("/api/sites/{host}/limits")
+    def site_limits_set(host: str, body: LimitsBody, svc: Service = Depends(change)) -> Any:
+        return svc.limits_set(host, body.body_bytes, body.args)
+
+    @app.post("/api/sites/{host}/limits/paths")
+    def limit_path_add(host: str, body: PathLimitBody, svc: Service = Depends(change)) -> Any:
+        return svc.limit_path_add(host, body.path, body.match, body.body_bytes, body.args, body.comment, body.replace)
+
+    @app.delete("/api/sites/{host}/limits/paths")
+    def limit_path_remove(host: str, body: PathLimitRef, svc: Service = Depends(change)) -> Any:
+        return svc.limit_path_remove(host, body.path, body.match)
 
     @app.put("/api/labels")
     def labels_set(body: LabelsBody, svc: Service = Depends(change)) -> Any:

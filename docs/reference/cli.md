@@ -8,7 +8,8 @@ help of a command. Introduction: [Command line guide](../guides/cli.md).
 
 ```
 openwaf status                       # engine reload status, config summary, rules in sync, log counts,
-                                     # engine key and engine auth (enforced / NOT ENFORCED / UNKNOWN)
+                                     # engine key and engine auth (enforced / NOT ENFORCED / UNKNOWN),
+                                     # request body limits and the engine ceilings
 openwaf validate [FILE|-]            # check openwaf.yml (or another file) and the generated rules
 openwaf apply                        # generate the rules and load them into the engine; checks that the
                                      # engine refuses requests without the key (rolls back if not)
@@ -54,6 +55,17 @@ openwaf rate add --name N --limit L [--window 10|30|60|120|300|600] [--site H] [
 openwaf rate preset login|api [--site H] [--name N] [--replace]   # login brute force (with a ban) / API budget
 openwaf rate del <name|n>            # by name; a number is a position from `rate list` only if no rule has that name
 ```
+
+## Request body limits
+
+```
+openwaf limits show                  # global, per site (with path limits) and the engine ceilings
+openwaf limits set [--site H] [--body-bytes 64k] [--args 500]       # global, or a site's (0 = the global limit)
+openwaf limits path-add <host> <path> [--match prefix|exact|regex] [--body-bytes N] [--args N] [--comment C]
+                 [--replace]         # limits for one path of one site (0 = the site's)
+openwaf limits path-del <host> <path> [--match M]
+```
+Sizes in bytes, or with `k` / `m` (KiB / MiB). See [Body size and field limits](../guides/body-limits.md).
 
 ## Per-app settings (labels)
 

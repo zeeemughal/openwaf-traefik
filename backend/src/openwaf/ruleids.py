@@ -41,6 +41,23 @@ HOST_NORMALISER = 4100004  # TX:openwaf_host
 NOT_INSPECTED = 4100005
 NOT_INSPECTED_MONITOR = 4100006
 MONITOR_NO_200005 = 4100007  # monitor mode: the image's 200005 (TX:/^MSC_/ -> deny) must not block; 4100006 logs
+# request body limits (generator.limit_rules): defaults, guards, checks - see generator.py for what each one does
+LIMIT_DEFAULTS = 4109001  # tx.openwaf_body_limit / tx.openwaf_args_limit = the global limits
+LIMIT_TE = 4109002  # phase 1: Transfer-Encoding (a body without Content-Length) -> 400
+LIMIT_TE_MONITOR = 4109003
+LIMIT_EARLY = 4109004  # phase 1: Content-Length over the limit (not multipart) -> 413 before the body is read
+LIMIT_UNINSPECTED = 4109005  # monitor mode, Content-Length over the engine ceiling: body not read (logged)
+LIMIT_MONITOR_NO_200002 = 4109006  # monitor mode: the image's 200002 (body parse error -> 400) must not block
+LIMIT_SIZE = 4109010  # phase 2: tx.openwaf_body_size = Content-Length
+LIMIT_SIZE_MULTIPART = 4109011  # ... minus the file parts for multipart bodies
+LIMIT_BODY = 4109012  # non-file body over the limit -> 413
+LIMIT_BODY_MONITOR = 4109013
+LIMIT_ARGS = 4109014  # more fields than the limit -> 400
+LIMIT_ARGS_MONITOR = 4109015
+LIMIT_NO_CL = 4109016  # phase 2: a body without Content-Length -> 400
+LIMIT_NO_CL_MONITOR = 4109017
+LIMIT_PARSE_ARGS_MONITOR = 4109018  # monitor mode: over the engine's field ceiling (logged; 200002 removed)
+LIMIT_PARSE_MONITOR = 4109019  # monitor mode: any other body parse error (logged; 200002 removed)
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)
@@ -87,6 +104,8 @@ BLOCKS = {
     "anon_skips": Block(4107000, 49),
     "rate_limits": Block(4104000, 30, step=10),  # RATE_IDS_PER_RULE ids per rule; 30 = 3 collections x 10
     "label_exclusions": Block(4108100, 499),
+    "limit_sites": Block(4109100, 499),
+    "limit_paths": Block(4109600, 199, step=2),  # +0 body limit, +1 field limit of the same path rule
 }
 
 # config limits derived from the blocks
@@ -99,4 +118,5 @@ LIMITS = {
     "country_sites": BLOCKS["country_sites"].size,
     "rate_limits": BLOCKS["rate_limits"].size,
     "label_exclusions": BLOCKS["label_exclusions"].size,
+    "limit_paths": BLOCKS["limit_paths"].size,
 }

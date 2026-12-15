@@ -13,12 +13,20 @@ sites:                    # keyed by host (the Host header); unlisted hosts use 
     mode: block
     paranoia: 2
     aliases: [www.shop.example.com]
+    limits:               # this site's request body limits (0 = the global limits below)
+      args: 300
+      paths:              # per path: a higher limit applies only to this exact spelling of the path
+        - {path: /contact, body_bytes: 8192, comment: small form}
   new.example.com:
     mode: monitor         # watch a new site first, switch to block later
   "*.preview.example.com":
     inbound_threshold: 10
   legacy.example.com:
     mode: "off"           # no WAF for this host (quote "off": YAML would read it as false - accepted either way)
+
+limits:                   # request bodies are inspected fully up to these limits; larger: 413 / 400 (monitor: logged)
+  body_bytes: 131072      # non-file body data (JSON, form fields, text); files do not count. Max 1048576
+  args: 1000              # fields: query + body arguments, JSON keys. Max 5000
 
 ip_allow: [198.51.100.7]  # bypass the WAF completely (your monitoring, office)
 ip_block: [203.0.113.0/24]

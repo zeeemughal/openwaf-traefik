@@ -1,0 +1,21 @@
+# e2e config of 70-body-limits.sh (test only: limits raised above the defaults to test the ceilings - not an example)
+mode: block
+sites:
+  app.localhost:
+    mode: block
+    limits:
+      body_bytes: 8192
+      args: 40
+      paths:
+        - {path: /big, body_bytes: 204800, args: 1500}   # raises: engine ceilings 200 KiB / 1500
+        - {path: /tiny, body_bytes: 2048}                # lowers
+        - {path: /contact, match: exact, body_bytes: 2048}
+        - {path: "/re/[0-9]+", match: regex, body_bytes: 65536}
+  monitor.localhost:
+    mode: monitor
+    limits:
+      body_bytes: 8192
+      args: 40
+      paths: [{path: /big, body_bytes: 204800}]
+  iso.localhost: {limits: {body_bytes: 8192}}             # the same path as app.localhost's raise, not raised
+  off.localhost: {mode: "off", limits: {body_bytes: 2048}}

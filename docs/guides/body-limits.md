@@ -1,0 +1,142 @@
+# Body size and field limits
+
+OpenWAF inspects every request body **completely**, up to a limit. A body larger than the limit, or with more fields,
+is refused - it is never let through half-inspected. You set the limits globally, per site and per path in
+`openwaf.yml` ([reference](../reference/configuration.md#limits-request-body-limits)).
+
+| Limit | Default | Counts | Over the limit |
+|---|---|---|---|
+| `body_bytes` | 128 KiB (`131072`) | Non-file body data: a JSON, form, XML or text body, or the parts of a multipart body that are not files. File uploads do not count (they are limited by the plugin's `maxBodyBytes`, 10 MiB). | `413`, log category **Body limit** |
+| `args` | `1000` | Fields: query-string arguments plus body arguments (form fields, JSON keys). | `400`, log category **Too many fields** |
+
+The defaults are the limits the engine image has always had (the behaviour up to 0.1.1). One difference: a request with
+exactly 1000 fields is now accepted (the image's rule refused 1000 or more).
+
+## See the limits
+
+```sh
+docker exec openwaf-backend openwaf limits show
+```
+```text
+body 128 KiB, 1000 fields (engine ceilings: 128 KiB, 1000 fields)
+```
+
+`openwaf status` prints the same line, and the sites that have their own limits.
+
+## Change them
+
+Lower the global limits for all sites, keep a higher one for the one path that needs it:
+
+```sh
+docker exec openwaf-backend openwaf limits set --body-bytes 32k --args 300
+docker exec openwaf-backend openwaf limits path-add app.example.com /wp-admin/post.php --match exact \
+  --body-bytes 128k --args 1000 --comment "editor saves"
+```
+
+A site's own limits (`0` = the global one again):
+
+```sh
+docker exec openwaf-backend openwaf limits set --site shop.example.com --args 500
+```
+
+Remove a path limit with `openwaf limits path-del <host> <path>`. Sizes take `k` / `m` (KiB / MiB) or plain bytes.
+In `openwaf.yml`:
+
+```yaml
+limits: {body_bytes: 32768, args: 300}
+sites:
+  app.example.com:
+    limits:
+      paths:
+        - {path: /wp-admin/post.php, match: exact, body_bytes: 131072, args: 1000, comment: editor saves}
+        - {path: /contact, body_bytes: 8192}
+```
+
+The same from the [web UI's API](rest-api.md) (`PUT /api/limits`, `PUT /api/sites/{host}/limits`,
+`POST` / `DELETE /api/sites/{host}/limits/paths`, each with `?dry_run=true` for a preview) and the
+[MCP tools](mcp.md) `limits`, `limits_set`, `limit_path_add`, `limit_path_remove`.
+
+## Path limits
+
+A path limit belongs to one site: it never applies to another host. A wildcard site's limits (`*.example.com`) never
+apply to a host configured as a site of its own.
+
+- **A raised limit** (above the site's) applies only when the request path is exactly the configured path as the
+  client sent it: no encoded characters (`%`), no backslash, no `;`, no empty segment (`//`), no `/./` or `/../`, and
+  the same case. `/UPLOAD`, `/%75pload`, `//upload`, `/upload;x` and `/x/../upload` get the site's limit. So
+  nobody can borrow a large limit for another path by spelling it differently.
+- For a raised limit, `prefix` matches the path and everything below it at a segment boundary (`/api` matches `/api`
+  and `/api/v1`, not `/apix`); `exact` only the path; `regex` is anchored at both ends.
+- **A lowered limit** applies to every spelling of the path (decoded, normalised, any case), and more broadly:
+  `prefix` to every path that starts with it (`/contact` also lowers `/contacts`), `exact` also with a trailing slash
+  or `;` parameters (`/contact/`, `/contact;x`), `regex` wherever it is found in the path. Lowering too much is the
+  safe side.
+- When several path limits match, a lowered one wins over a raised one.
+
+## What you see when a request is refused
+
+The visitor gets `413` or `400`. The log names the limit and the measured value:
+
+```sh
+docker exec openwaf-backend openwaf logs --site app.example.com
+docker exec openwaf-backend openwaf explain <event>
+```
+```text
+2026-12-12 10:41:07  blocked   413  app.example.com  192.0.2.10  POST /wp-json/wp/v2/posts/7  [4109004] Body limit ...
+request: POST /wp-json/wp/v2/posts/7 HTTP/1.1
+  rule 4109004  CRITICAL  Body limit: request body larger than the limit
+           150016 bytes, limit 131072 bytes
+```
+
+Too many fields reads `1204 fields, limit 1000` (rule `4109014`). Rules `4109004` (before the body is read) and
+`4109012` (multipart bodies, after it) are the size checks.
+
+A request without `Content-Length` (a chunked body sent to the engine directly - the plugin always sends one) is
+refused with `400`, "Body limit: request body without Content-Length".
+
+## Monitor mode and sites that are off
+
+In **monitor mode** nothing is blocked for size or fields: the same events are logged with "(monitor mode: would be
+blocked)" and the request passes - check them before you switch to block mode. A body larger than the engine ceiling
+(below) is then not read at all; that is logged as **Not fully inspected**. One exception: a multipart body (a form
+with a file upload) whose non-file part is larger than the ceiling still gets the engine's `413`, because its
+non-file size is only known after the engine has read it.
+
+A site switched **off** is not checked at all.
+
+## Engine ceilings
+
+The engine has its own limits, the ceilings. `openwaf apply` sets them to the highest limit configured anywhere,
+never below 128 KiB / 1000 fields, and never above the most this version allows: **1 MiB and 5000 fields**. A request
+above a ceiling is refused by the engine before any rule runs: `413`, or `400` with "SecArgumentsLimit exceeded"
+(log category **Too many fields**). The ceilings in `openwaf-config.conf` replace the engine variables
+`MODSEC_REQ_BODY_NOFILES_LIMIT` and `MODSEC_ARGUMENTS_LIMIT` (those still apply to an engine without the backend).
+
+## Cost
+
+Raise a limit only on the path that needs it. Larger bodies cost the engine memory and CPU:
+
+- **Memory:** the engine holds about **4 times** the body size per request while it inspects it (parsed fields and
+  their transformations), more for bodies with many fields. 100 requests of 1 MB at the same time took about
+  460 MB in our tests. Give the engine container a memory limit (`mem_limit`) that fits your server.
+- **Requests in flight:** the engine handles about **200 requests at the same time** (its Apache pool, see
+  [Performance](../operations/performance.md#how-many-requests-at-once)). Large bodies keep a worker busy longer.
+- **Time and the plugin timeout:** a 1 MB JSON body takes about 0.3 s in the engine on an idle server, a 4 MB one
+  about 1 s - much longer when many arrive at once. The plugin waits `timeoutMillis` (**2 s** by default) for the
+  engine. After that it answers `errorStatus` (502) - or, with **`failOpen: true`, lets the request through
+  uninspected**. Keep `failOpen: false` on sites with raised limits, and raise `timeoutMillis` if large requests
+  time out ([plugin options](../reference/plugin-options.md)).
+- Text fields of several hundred KB can exceed the engine's regex limit and are then blocked as **Not fully
+  inspected** (see `MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](../reference/environment.md)).
+
+## Good to know
+
+- The non-file size of a multipart body is `Content-Length` minus the file parts, so it includes the multipart
+  framing (about 150 bytes per part).
+- Data sent as a file part (with a `filename`, also an empty one: `filename=""`) counts as a file: it is not limited
+  by `body_bytes` and the engine does not inspect it as a field - the same as before. Some app frameworks read a
+  part with an empty filename as an ordinary field.
+- A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
+  rule (200002) before the size check.
+- The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart
+  (e.g. `multipart/related`) counts as a whole.

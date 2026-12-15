@@ -26,7 +26,7 @@ OLD = "auth-test-previous-key-0123456789abcdefgh"
 
 
 def rules_of(text):
-    return [line for line in text.splitlines() if line.startswith(("SecRule", "SecAction"))]
+    return [line for line in text.splitlines() if line.startswith(("SecRule ", "SecAction "))]
 
 
 def before(cfg_yaml="", key=KEY, previous=""):

@@ -49,7 +49,18 @@ CHANGE_NET = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempo
 
 # every tool, by kind (`openwaf mcp-check` and the tests verify the annotations against these)
 READ_ONLY_TOOLS = frozenset(
-    {"status", "validate", "show_config", "sites", "logs", "explain", "audit_trail", "test_protection", "rate_limits"}
+    {
+        "status",
+        "validate",
+        "show_config",
+        "sites",
+        "logs",
+        "explain",
+        "audit_trail",
+        "test_protection",
+        "rate_limits",
+        "limits",
+    }
 )
 CHANGING_TOOLS = frozenset(
     {
@@ -66,6 +77,9 @@ CHANGING_TOOLS = frozenset(
         "rate_preset",
         "rate_remove",
         "labels_set",
+        "limits_set",
+        "limit_path_add",
+        "limit_path_remove",
     }
 )
 
@@ -268,6 +282,42 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         stricter_only (apps may only tighten: mode=block, a higher paranoia level); exclude_rules = the rule refs
         apps may exclude with excludeRules (replaces the list). Applies immediately."""
         return dict(_run(make().labels_set, allowed, stricter_only, exclude_rules))
+
+    @mcp.tool(annotations=READ)
+    def limits() -> dict[str, Any]:
+        """Request body limits: the global non-file body size (bytes) and field count, every site's effective limits
+        and path limits, and the engine ceilings (the highest configured limit; above it the engine refuses itself).
+        """
+        return _run(make().limits)
+
+    @mcp.tool(annotations=CHANGE)
+    def limits_set(site: str = "", body_bytes: int | None = None, args: int | None = None) -> dict[str, Any]:
+        """Set the request body limits: global (site "") or a site's own (0 = the global limit). body_bytes =
+        non-file body data (JSON, form fields, text; max 1048576), args = fields (query + body arguments, JSON keys;
+        max 5000). Larger bodies get 413, more fields 400 (monitor mode: logged only). Raising them costs engine
+        memory and CPU - raise them only for a site or path that needs it. Applies immediately."""
+        return dict(_run(make().limits_set, site, body_bytes, args))
+
+    @mcp.tool(annotations=CHANGE)
+    def limit_path_add(
+        site: str,
+        path: str,
+        match: MatchType = "prefix",
+        body_bytes: int = 0,
+        args: int = 0,
+        comment: str = "",
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        """Limits for one path of one site (0 = the site's limit). A limit above the site's applies only when the
+        raw path is exactly that path (no encoded characters, `;`, `//`, dot segments; case-sensitive); a lower one
+        to every spelling of it. replace: change the existing one with the same path and match. Applies
+        immediately."""
+        return dict(_run(make().limit_path_add, site, path, match, body_bytes, args, comment, replace))
+
+    @mcp.tool(annotations=CHANGE)
+    def limit_path_remove(site: str, path: str, match: MatchType | None = None) -> dict[str, Any]:
+        """Remove a site's path limit (match: only the one with that match type). Applies immediately."""
+        return dict(_run(make().limit_path_remove, site, path, match))
 
     @mcp.tool(annotations=CHANGE_NET)
     def lists_update(

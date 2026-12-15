@@ -26,6 +26,8 @@ from .choices import (
     IP_OPS,
     LOG_ACTIONS,
     MATCH_TYPES,
+    MAX_ARGS,
+    MAX_BODY_BYTES,
     MAX_LOG_LIMIT,
     RATE_ACTIONS,
     RATE_PRESETS,
@@ -76,6 +78,7 @@ def render_status(status: dict[str, Any]) -> str:
         f"custom_rules={'yes' if counts['custom_rules'] else 'no'}"
     )
     collected = status["collector"]
+    lines += render_limits(status.get("limits") or {}, header="limits:     ")
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
     lines.append("lists:      " + render_lists_auto(status.get("lists_auto") or {}))
     if not status.get("engine_key"):
@@ -91,6 +94,50 @@ def render_status(status: dict[str, Any]) -> str:
             auth, "engine auth: NOT ENFORCED (see WARNING)"))  # fmt: skip
     lines += [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
     return "\n".join(lines)
+
+
+def size(value: int) -> str:
+    """Bytes for people: 131072 -> 128 KiB."""
+    for unit, factor in (("MiB", 1048576), ("KiB", 1024)):
+        if value >= factor and value % factor == 0:
+            return f"{value // factor} {unit}"
+    return f"{value} bytes"
+
+
+def render_limits(limits: dict[str, Any], header: str = "") -> list[str]:
+    """Request body limits (Service.limits / status["limits"])."""
+    if not limits:
+        return []
+    ceil = limits["ceilings"]
+    indent = " " * len(header)
+    lines = [
+        f"{header}body {size(limits['body_bytes'])}, {limits['args']} fields (engine ceilings: "
+        f"{size(ceil['body_bytes'])}, {ceil['args']} fields)"
+    ]
+    for host, site in limits.get("sites", {}).items():
+        origin = site.get("from") or {}
+        note = ", ".join(f"{name} from {where}" for name, where in origin.items() if where != "site")
+        lines.append(f"{indent}{host}: body {size(site['body_bytes'])}, {site['args']} fields"
+                     + (f" ({note})" if note else ""))  # fmt: skip
+        for rule in site.get("paths", []):
+            parts = []
+            if rule["body_bytes"]:
+                parts.append(f"body {size(rule['body_bytes'])}")
+            if rule["args"]:
+                parts.append(f"{rule['args']} fields")
+            lines.append(f"{indent}  {rule['path']} ({rule['match']}): {', '.join(parts)}")
+    return lines
+
+
+def parse_size(text: str) -> int:
+    """argparse type for sizes: bytes, or with a k / m suffix (KiB / MiB): 64k = 65536."""
+    value = text.strip().lower().removesuffix("ib").removesuffix("b")
+    factor = {"k": 1024, "m": 1048576}.get(value[-1:], 1)
+    try:
+        number = int(value[:-1] if factor > 1 else value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid size {text!r} (e.g. 65536, 64k, 1m)") from None
+    return number * factor
 
 
 def _when(timestamp: Any) -> str:
@@ -361,6 +408,41 @@ def cmd_labels_set(service: Service, args: argparse.Namespace) -> int:
     )
 
 
+def cmd_limits_show(service: Service, args: argparse.Namespace) -> int:
+    limits = service.limits()
+    if args.json:
+        emit(limits)
+    else:
+        print("\n".join(render_limits(limits)))
+    return 0
+
+
+def cmd_limits_set(service: Service, args: argparse.Namespace) -> int:
+    if args.body_bytes is None and args.args is None:
+        print("nothing to change: give --body-bytes and / or --args", file=sys.stderr)
+        return 2
+    result = service.limits_set(args.site or "", args.body_bytes, args.args, apply_now=not args.no_apply)
+    change = result["change"]
+    where = f"site {change['site']}" if change["site"] else "global"
+    return _changed(dict(result), args, f"limits ({where}): body_bytes={change['body_bytes']} args={change['args']}")
+
+
+def cmd_limits_path_add(service: Service, args: argparse.Namespace) -> int:
+    if not args.body_bytes and not args.args:
+        print("nothing to set: give --body-bytes and / or --args", file=sys.stderr)
+        return 2
+    result = service.limit_path_add(args.site, args.path, args.match, args.body_bytes or 0, args.args or 0,
+                                    args.comment, args.replace, apply_now=not args.no_apply)  # fmt: skip
+    change = result["change"]
+    return _changed(dict(result), args, f"path limit {change['site']} {change['path']} ({change['match']}) "
+                    f"{'replaced' if change['replaced'] else 'added'}")  # fmt: skip
+
+
+def cmd_limits_path_del(service: Service, args: argparse.Namespace) -> int:
+    result = service.limit_path_remove(args.site, args.path, args.match, apply_now=not args.no_apply)
+    return _changed(dict(result), args, f"path limit {result['change']['site']} {args.path} removed")
+
+
 def cmd_key(service: Service, args: argparse.Namespace) -> int:
     """The engine key file: created when missing, replaced with --rotate. Never prints the key (the plugin reads the
     file, option engineKeyFile)."""
@@ -626,6 +708,32 @@ def build_parser() -> argparse.ArgumentParser:
     labels_set.add_argument("--allowed", choices=["on", "off"], help="off: label settings are ignored")
     labels_set.add_argument("--stricter-only", choices=["on", "off"], help="on: labels may only tighten protection")
     labels_set.add_argument("--exclude-rules", help="rule refs apps may exclude, comma separated ('' = none)")
+
+    limits = build.group("limits", "request body limits: non-file body bytes and fields, global / per site / per path")
+    _sub(limits, "show", "effective limits, per site, and the engine ceilings", cmd_limits_show)
+    limits_set = _sub(limits, "set", "set the global limits, or a site's with --site", cmd_limits_set, no_apply=True)
+    limits_set.add_argument("--site", default="", help="host (default: the global limits)")
+    limits_set.add_argument(
+        "--body-bytes",
+        type=parse_size,
+        help=f"non-file body: bytes or 64k / 1m (site: 0 = global; max {MAX_BODY_BYTES})",
+    )
+    limits_set.add_argument(
+        "--args", type=int, help=f"fields: query + body arguments (site: 0 = global; max {MAX_ARGS})"
+    )
+    path_add = _sub(limits, "path-add", "limits for a path of a site (--replace: change the existing one)",
+                    cmd_limits_path_add, no_apply=True)  # fmt: skip
+    path_add.add_argument("site", help="host")
+    path_add.add_argument("path")
+    path_add.add_argument("--match", choices=MATCH_TYPES, default="prefix")
+    path_add.add_argument("--body-bytes", type=parse_size, help="non-file body: bytes or 64k / 1m (0 = the site's)")
+    path_add.add_argument("--args", type=int, help="fields (0 = the site's)")
+    path_add.add_argument("--comment", default="")
+    path_add.add_argument("--replace", action="store_true")
+    path_del = _sub(limits, "path-del", "remove a site's path limit", cmd_limits_path_del, no_apply=True)
+    path_del.add_argument("site", help="host")
+    path_del.add_argument("path")
+    path_del.add_argument("--match", choices=MATCH_TYPES, help="only the one with this match type")
 
     logs = build.command("logs", "WAF events (collected from the engine's audit log)", cmd_logs)
     logs.add_argument("--tail", action="store_true", help="keep following new events")
