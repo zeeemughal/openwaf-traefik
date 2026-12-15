@@ -193,7 +193,8 @@ def render_inspection(site: dict[str, Any]) -> str:
         return f"{routers}, NOT INSPECTED"
     if site["inspected"] == "unknown":
         return f"{routers}, inspection UNKNOWN (OpenWAF middlewares not readable)"
-    names = [*site.get("uninspected_routers", []), *site.get("uninspected_catch_all", [])]
+    names = [*site.get("uninspected_routers", [])]
+    names += [f"{c['router']} ({c['entrypoint']}: {c['reason']})" for c in site.get("uninspected_catch_all") or []]
     return f"{routers}, PARTIAL: not inspected: {', '.join(names)}"
 
 

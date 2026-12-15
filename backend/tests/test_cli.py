@@ -116,7 +116,9 @@ def test_renderers():
              "modes": {}, "routers": [{"name": "u@docker", "entrypoints": ["web"], "inspected": None,
                                        "mode": "unknown", "status": "enabled"}]},
             {"host": "c.example.com", "inspected": "partial", "uninspected_routers": [],
-             "uninspected_catch_all": ["all@docker"], "mode": "block", "modes": {"block": 1},
+             "uninspected_catch_all": [{"router": "all@docker", "entrypoint": "web",
+                                        "reason": "higher priority than c@docker"}],
+             "mode": "block", "modes": {"block": 1},
              "routers": [{"name": "c@docker", "entrypoints": ["web"], "inspected": True, "mode": "block"}]},
         ],
         "unhosted_routers": [
@@ -150,7 +152,10 @@ def test_renderers():
     assert "  db@docker entrypoints=pg status=enabled rule=HostSNI(`*`)" in text
     assert "u.example.com                    unknown  1 router, inspection UNKNOWN" in text
     assert "    router u@docker entrypoints=web status=enabled: inspection unknown" in text
-    assert "c.example.com                    block    1 router, PARTIAL: not inspected: all@docker" in text
+    assert (
+        "c.example.com                    block    1 router, PARTIAL: not inspected: "
+        "all@docker (web: higher priority than c@docker)" in text
+    )
     assert "      labels from s@docker: applied mode=monitor" in text
     assert "x-203-0-113-9.sslip.io           block    1 router, all inspected (auto domain)" in text
     assert "  waf@file: inspects failOpen=true errorStatus=502 (3 routers)" in text

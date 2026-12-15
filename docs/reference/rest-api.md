@@ -37,7 +37,9 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
       "config_mode": "block",
       "inspected": "partial",
       "uninspected_routers": ["shop-internal@docker"],
-      "uninspected_catch_all": [],
+      "uninspected_catch_all": [
+        {"router": "files@docker", "entrypoint": "web", "reason": "no router on the entrypoint"}
+      ],
       "mode": "block",
       "modes": {"block": 2},
       "routers": [
@@ -76,11 +78,16 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
   listed). Disabled routers are listed with their `status` but do not count.
 - `unhosted_routers`: HTTP routers without a fixed host (`kind`: `HostRegexp`, `path` - PathPrefix / Path only,
   `catch-all` - no rule or `PathPrefix(`/`)`, `other`). Traefik picks a router by rule priority, so such a router
-  can take requests for other hosts. An enabled, uninspected one makes a host `partial` (named in
-  `uninspected_catch_all`) when the host has an active router on one of its entrypoints, or when its HostRegexp
-  matches the host (any entrypoint; a regex the backend cannot read counts as matching). Traefik's own routers
-  (provider `internal`: API, dashboard, ACME challenge, redirections) are listed with `internal: true` and never
-  count.
+  can take requests for other hosts. For each entrypoint E of an enabled, uninspected one R that can match the
+  host (no host constraint, or a HostRegexp matching the host - a regex the backend cannot read counts as matching),
+  the host is `partial` and lists `{router, entrypoint, reason}` in `uninspected_catch_all` when
+  - it has no enabled router on E: its requests on E fall through to R (e.g. plain HTTP on `web` when the app only
+    has a `websecure` router), or
+  - one of its routers on E could lose to R: Traefik tries routers by `priority` (explicit, else the rule's length);
+    R counts when its priority is higher or equal.
+
+  Traefik's own routers (provider `internal`: API, dashboard, ACME challenge, redirections) are listed with
+  `internal: true` and never count. Routers report their effective `priority`.
 - `tcp_routers`: TCP routers - the plugin sees HTTP only, so they are never inspected.
 - `waf_url` is shown without user / password.
 - `mode`: the mode of the inspected routers, `mixed` when they differ (`modes` counts routers per mode), `none` when

@@ -178,6 +178,7 @@ export interface DiscoveredRouter {
   inspected_by: string;
   mode: string; // block | monitor | off, "none" when not inspected, "unknown"
   labels?: ChainLabels; // per-app settings from the router's own settingsOnly middlewares
+  priority?: number; // Traefik's: explicit, else the rule's length
   rule?: string; // routers without a fixed host only
   kind?: string; // HostRegexp | path | catch-all | other
   internal?: boolean; // Traefik's own router: does not count
@@ -191,6 +192,13 @@ export interface TcpRouter {
   status: string;
 }
 
+/** An uninspected router without a fixed host that can take a host's requests on an entrypoint. */
+export interface CatchAll {
+  router: string;
+  entrypoint: string;
+  reason: string; // "no router on the entrypoint" | "higher priority than <router>"
+}
+
 /** A discovered host with all its routers and a worst-case summary. */
 export interface DiscoveredSite {
   host: string;
@@ -198,7 +206,7 @@ export interface DiscoveredSite {
   config_mode: string; // the mode openwaf.yml gives the host
   inspected: 'yes' | 'partial' | 'no' | 'unknown';
   uninspected_routers: string[];
-  uninspected_catch_all: string[]; // uninspected routers without a fixed host that can take its requests
+  uninspected_catch_all: CatchAll[]; // uninspected routers without a fixed host that can take its requests
   mode: string; // the inspected routers' mode, "mixed" or "none"
   modes: Record<string, number>;
   routers: DiscoveredRouter[];

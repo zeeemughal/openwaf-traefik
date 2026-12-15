@@ -20,8 +20,10 @@ All notable changes to this project are documented here. The format is based on
   `engineKeyFile`) is listed once in the new top-level `middlewares` section, with how many routers use it and
   which of its own settings the `labels:` policy ignores. Inline `engineKey` values are never reported.
 - **Routers without a fixed host** (HostRegexp, PathPrefix-only, catch-all) are listed (`unhosted_routers`, CLI,
-  UI) with the same inspected / not inspected verdict. An uninspected one makes every host it can serve `partial`
-  (`uninspected_catch_all`): hosts with a router on one of its entrypoints, and hosts its HostRegexp matches. The UI
+  UI) with the same inspected / not inspected verdict. An uninspected one makes a host `partial`
+  (`uninspected_catch_all`: router, entrypoint, reason) on each of its entrypoints where it can take the host's
+  requests: the host has no router there (requests fall through), or one of the host's routers there has a lower or
+  equal Traefik priority (explicit, else the rule's length). A HostRegexp only counts for hosts it matches. The UI
   warning names it. Traefik's own routers (provider `internal`) are listed but never count; disabled routers do not
   count. **TCP routers** are listed as "not inspected by OpenWAF" (`tcp_routers`).
 - Router status (`enabled` / `warning` / `disabled`) is shown in the CLI and UI.

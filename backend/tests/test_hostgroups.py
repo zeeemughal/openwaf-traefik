@@ -258,7 +258,7 @@ def test_per_app_inspecting_instance(basic_config, monkeypatch):
 
 def test_reviewer_probe_uninspected_catch_all_and_hostregexp(basic_config, monkeypatch):
     """Review of #41, M1: Host(a.com) inspected on websecure, plus an uninspected PathPrefix(`/`) and
-    HostRegexp(`^.+$`) on web - a.com must not be "all inspected", and both routers are listed."""
+    HostRegexp(`^.+$`) on web - plain HTTP for a.com on web falls through to them: a.com is partial."""
     routers = [
         router("a@docker", "Host(`a.com`)", ["websecure"], ["openwaf@file"]),
         router("catchall@docker", "PathPrefix(`/`)", ["web"]),
@@ -267,36 +267,82 @@ def test_reviewer_probe_uninspected_catch_all_and_hostregexp(basic_config, monke
     result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
     a = sites_of(result)["a.com"]
     assert a["inspected"] == "partial" and a["uninspected_routers"] == []
-    assert a["uninspected_catch_all"] == ["regexp@docker"]  # matches a.com; the path router is on web only
+    assert a["uninspected_catch_all"] == [
+        {"router": "catchall@docker", "entrypoint": "web", "reason": "no router on the entrypoint"},
+        {"router": "regexp@docker", "entrypoint": "web", "reason": "no router on the entrypoint"},
+    ]
     unhosted = {r["name"]: r for r in result["unhosted_routers"]}
     assert unhosted["catchall@docker"]["kind"] == "catch-all" and unhosted["catchall@docker"]["inspected"] is False
     assert unhosted["regexp@docker"]["kind"] == "HostRegexp" and unhosted["regexp@docker"]["inspected"] is False
     assert unhosted["catchall@docker"]["entrypoints"] == ["web"]
 
 
-def test_uninspected_unhosted_router_on_a_shared_entrypoint(basic_config, monkeypatch):
+def test_own_inspected_router_that_wins_by_priority(basic_config, monkeypatch):
+    """Traefik's default priority is the rule's length: Host(`shop.example.com`) (24) beats PathPrefix(`/`) (15)."""
     routers = [
-        router("a-web@docker", "Host(`a.example.com`)", ["web"], ["openwaf@file"]),
-        router("b-websecure@docker", "Host(`b.example.com`)", ["websecure"], ["openwaf@file"]),
-        router("files@docker", "PathPrefix(`/files`)", ["web"]),  # no host: takes /files of every host on web
-        router("hdr@docker", "Header(`X-Debug`, `1`) || PathPrefix(`/x`)", ["websecure"], ["openwaf@file"]),
-        router("other@docker", "HostRegexp(`^shop[.]`)", ["internal"]),  # does not match a / b, other entrypoint
-        router("acme-http@internal", "PathPrefix(`/.well-known/acme-challenge/`)", ["web"]),
-        router("off@docker", "PathPrefix(`/`)", ["websecure"]) | {"status": "disabled"},
+        router("shop-web@docker", "Host(`shop.example.com`)", ["web"], ["openwaf@file"]),
+        router("catchall@docker", "PathPrefix(`/`)", ["web"]),
+    ]
+    shop = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")["discovered"][0]
+    assert shop["inspected"] == "yes" and shop["uninspected_catch_all"] == []
+    assert shop["routers"][0]["priority"] == len("Host(`shop.example.com`)")
+
+
+def test_catch_all_with_a_higher_priority(basic_config, monkeypatch):
+    routers = [
+        router("shop-web@docker", "Host(`shop.example.com`)", ["web"], ["openwaf@file"]),
+        router("catchall@docker", "PathPrefix(`/`)", ["web"]) | {"priority": 1000},
+    ]
+    found = sites_of(_sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}"))
+    assert found["shop.example.com"]["inspected"] == "partial"
+    assert found["shop.example.com"]["uninspected_catch_all"] == [
+        {"router": "catchall@docker", "entrypoint": "web", "reason": "higher priority than shop-web@docker"}
+    ]
+
+
+def test_short_host_rule_loses_to_a_longer_path_rule(basic_config, monkeypatch):
+    routers = [  # default priorities: Host(`a.co`) is 12, PathPrefix(`/files`) 20 - /files of a.co goes to files
+        router("a-web@docker", "Host(`a.co`)", ["web"], ["openwaf@file"]),
+        router("files@docker", "PathPrefix(`/files`)", ["web"]),
+    ]
+    a = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")["discovered"][0]
+    assert a["inspected"] == "partial"
+    assert a["uninspected_catch_all"] == [
+        {"router": "files@docker", "entrypoint": "web", "reason": "higher priority than a-web@docker"}
+    ]
+
+
+def test_hostregexp_not_matching_does_not_affect(basic_config, monkeypatch):
+    routers = [
+        router("a@docker", "Host(`a.example.com`)", ["websecure"], ["openwaf@file"]),
+        router("shops@docker", "HostRegexp(`^shop[.]`)", ["web", "websecure"]) | {"priority": 1000},
     ]
     result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
-    found = sites_of(result)
-    assert found["a.example.com"]["inspected"] == "partial"
-    assert found["a.example.com"]["uninspected_catch_all"] == ["files@docker"]  # not Traefik's own acme router
-    assert found["b.example.com"]["inspected"] == "yes"  # hdr inspected, other no match, off disabled
+    a = sites_of(result)["a.example.com"]
+    assert a["inspected"] == "yes" and a["uninspected_catch_all"] == []
+    assert result["unhosted_routers"][0]["inspected"] is False  # still listed, and in the UI warning
+
+
+def test_internal_and_disabled_unhosted_routers_do_not_count(basic_config, monkeypatch):
+    routers = [
+        router("a-web@docker", "Host(`a.example.com`)", ["web"], ["openwaf@file"]),
+        router("hdr@docker", "Header(`X-Debug`, `1`) || PathPrefix(`/x`)", ["web"], ["openwaf@file"]),
+        router("acme-http@internal", "PathPrefix(`/.well-known/acme-challenge/`)", ["web"]),
+        router("off@docker", "PathPrefix(`/`)", ["web"]) | {"status": "disabled", "priority": 1000},
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    assert sites_of(result)["a.example.com"]["inspected"] == "yes"
     unhosted = {r["name"]: r for r in result["unhosted_routers"]}
-    assert unhosted["acme-http@internal"]["internal"] and unhosted["files@docker"]["kind"] == "path"
+    assert unhosted["acme-http@internal"]["internal"] and unhosted["acme-http@internal"]["kind"] == "path"
     assert unhosted["hdr@docker"]["kind"] == "other" and unhosted["hdr@docker"]["inspected"]
     assert unhosted["off@docker"]["status"] == "disabled"
     assert hostgroups.rule_kind("") == "catch-all"
     assert hostgroups.rule_kind('PathPrefix("/")') == "catch-all"
+    assert hostgroups.rule_kind("PathPrefix(`/files`)") == "path"
     # a v2-style regex Python cannot compile counts as matching (conservative)
     assert hostgroups._regex_matches("HostRegexp(`{sub:[a-z]+(}.example.com`)", "a.example.com")
+    assert hostgroups.priority({"rule": "Host(`a`)", "priority": 0}) == 9
+    assert hostgroups.priority({"rule": "Host(`a`)", "priority": 5}) == 5
 
 
 def test_disabled_router_does_not_count(basic_config, monkeypatch):

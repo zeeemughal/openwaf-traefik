@@ -209,7 +209,9 @@ describe('Sites: discovered hosts', () => {
     });
     const a = site('a.example.com', [router('a@docker')], {
       inspected: 'partial',
-      uninspected_catch_all: ['catchall@docker'],
+      uninspected_catch_all: [
+        { router: 'catchall@docker', entrypoint: 'web', reason: 'no router on the entrypoint' },
+      ],
     });
     fakeBackend({
       'GET /api/sites': {
@@ -228,7 +230,11 @@ describe('Sites: discovered hosts', () => {
     });
     render(Sites);
     await screen.findByRole('link', { name: 'a.example.com' });
-    expect(within(hostRow('a.example.com')).getByText('not inspected: catchall@docker')).toBeTruthy();
+    expect(
+      within(hostRow('a.example.com')).getByText(
+        'not inspected: catchall@docker (web: no router on the entrypoint)',
+      ),
+    ).toBeTruthy();
     const banner = screen.getByText('1 router without a fixed host not inspected:')
       .parentElement as HTMLElement;
     expect(banner.textContent).toContain('catchall@docker (web)');

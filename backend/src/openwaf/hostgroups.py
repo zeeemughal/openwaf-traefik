@@ -10,12 +10,17 @@ The options of the OpenWAF middlewares (failOpen, timeoutMillis, ... of the shar
 once per middleware, not as per-app settings of every router: a router's label settings are only what its own
 settingsOnly instances ask for (and app instances that are skipped because the request was inspected earlier).
 
-Routers without a fixed host (HostRegexp, PathPrefix-only, catch-all rules) are listed separately. Such a router that
-no OpenWAF middleware inspects can take requests for a host unchecked (Traefik picks a router by rule priority, not
-"Host first"). A host is at most `partial`, and names the router in `uninspected_catch_all`, when it has an active
-router on one of that router's entrypoints, or when the router's HostRegexp matches the host (on any entrypoint; a
-regex Python cannot read counts as matching). Traefik's own routers (provider `internal`: API, dashboard, ACME
-challenge, entrypoint redirections) are listed but do not count. Disabled routers serve nothing and do not count
+Routers without a fixed host (HostRegexp, PathPrefix-only, catch-all rules) are listed separately. Such a router R
+that no OpenWAF middleware inspects can take requests for a host unchecked. For every entrypoint E of an enabled,
+uninspected R that can match the host (no host constraint, or a HostRegexp that matches the host - a regex Python
+cannot read counts as matching), the host is affected on E when
+- it has no enabled router on E: its requests on E fall through to R (e.g. plain HTTP on `web` when the app has a
+  router on `websecure` only), or
+- one of its enabled routers on E could lose to R: Traefik tries routers by priority, the explicit `priority` or else
+  the rule's length - R wins when its priority is higher or equal (equal = undefined order, counted).
+An affected host is at most `partial` and lists {router, entrypoint, reason} in `uninspected_catch_all`. Traefik's
+own routers (provider `internal`: API, dashboard, ACME challenge, entrypoint redirections) are listed but do not
+count. Disabled routers serve nothing and do not count
 either. TCP routers are never seen by the HTTP plugin: they are listed as not inspected.
 """
 
@@ -49,6 +54,7 @@ class Router(TypedDict, total=False):
     mode: str  # block | monitor | off, "none" when not inspected, "unknown"
     labels: labels.ChainLabels  # per-app settings of this router (settingsOnly instances / skipped app instances)
     # routers without a fixed host only:
+    priority: int  # Traefik's: the explicit priority, else the rule's length
     rule: str
     kind: str  # HostRegexp | path | catch-all | other
     internal: bool  # Traefik's own router (provider internal): does not count
@@ -62,13 +68,19 @@ class TcpRouter(TypedDict):
     status: str
 
 
+class CatchAll(TypedDict):
+    router: str
+    entrypoint: str
+    reason: str  # "no router on the entrypoint" | "higher priority than <router>"
+
+
 class Site(TypedDict):
     host: str
     auto_domain: bool  # a wildcard-DNS name such as Dokploy's *.sslip.io / *.traefik.me
     config_mode: str  # the mode openwaf.yml gives this host (its site's mode, else the global mode)
     inspected: str  # yes | partial | no | unknown
     uninspected_routers: list[str]  # its own active routers that are not inspected
-    uninspected_catch_all: list[str]  # uninspected routers without a fixed host on the same entrypoints
+    uninspected_catch_all: list[CatchAll]  # uninspected routers without a fixed host that can take its requests
     mode: str  # the mode of every inspected router, "mixed", or "none" (nothing inspects)
     modes: dict[str, int]  # inspected routers per mode
     routers: list[Router]
@@ -203,6 +215,7 @@ def _router(
         "inspected": False if known else None,
         "inspected_by": "",
         "mode": NOT_INSPECTED if known else UNKNOWN,
+        "priority": priority(item),
     }
     for name in chain_names:
         if name in middlewares:
@@ -239,10 +252,37 @@ def _regex_matches(rule: str, host: str) -> bool:
     return False
 
 
-def _affects(router: Router, host: str, entrypoints: set[str]) -> bool:
-    if entrypoints & set(router["entrypoints"]):
-        return True
-    return router.get("kind") == "HostRegexp" and _regex_matches(router.get("rule", ""), host)
+def priority(item: dict[str, Any]) -> int:
+    """Traefik's router priority: the explicit one, else the length of the rule."""
+    try:
+        explicit = int(item.get("priority") or 0)
+    except (TypeError, ValueError):
+        explicit = 0
+    return explicit if explicit > 0 else len(str(item.get("rule", "")))
+
+
+def _matches_host(router: Router, host: str) -> bool:
+    if router.get("kind") == "HostRegexp":
+        return _regex_matches(router.get("rule", ""), host)
+    return True  # no host constraint
+
+
+def _catch_all(router: Router, host: str, own: list[Router]) -> list[CatchAll]:
+    """Where an uninspected router without a fixed host can take this host's requests."""
+    if not _matches_host(router, host):
+        return []
+    out: list[CatchAll] = []
+    for entrypoint in router["entrypoints"]:
+        on_entrypoint = [r for r in own if _active(r) and entrypoint in r["entrypoints"]]
+        if not on_entrypoint:
+            out.append({"router": router["name"], "entrypoint": entrypoint, "reason": "no router on the entrypoint"})
+            continue
+        losers = [r["name"] for r in on_entrypoint if r.get("priority", 0) <= router.get("priority", 0)]
+        if losers:
+            out.append(
+                {"router": router["name"], "entrypoint": entrypoint, "reason": f"higher priority than {losers[0]}"}
+            )
+    return out
 
 
 def _counts(router: Router) -> bool:
@@ -268,11 +308,17 @@ def group(
     used: dict[str, set[str]] = {}
     own_ignored: dict[str, list[labels.Ignored]] = {}
     args = (middlewares, known, cfg, modes, key_sha1, used, own_ignored)
+    raw_by_name = {str(r.get("name", "")): r for r in http_routers or []}
     for item in found:
         host = norm_host(item.get("host"))
         if not host:
             continue
-        raw: dict[str, Any] = {**item, "name": item.get("router", ""), "entryPoints": item.get("entrypoints") or []}
+        raw: dict[str, Any] = {
+            **raw_by_name.get(item.get("router", ""), {}),
+            **item,
+            "name": item.get("router", ""),
+            "entryPoints": item.get("entrypoints") or [],
+        }
         router = _router(raw, host, *args)
         routers = by_host.setdefault(host, [])
         if not any(r["name"] == router["name"] for r in routers):  # one router with Host(`a`) || Host(`A.`)
@@ -292,8 +338,7 @@ def group(
     for host in sorted(by_host):
         routers = sorted(by_host[host], key=lambda r: r["name"])
         active = [r for r in routers if _active(r)]
-        entrypoints = {e for r in active for e in r["entrypoints"]}
-        catch_all = [r["name"] for r in unhosted if _counts(r) and _affects(r, host, entrypoints)]
+        catch_all = [entry for r in unhosted if _counts(r) for entry in _catch_all(r, host, routers)]
         counts: dict[str, int] = {}
         for router in active:
             if router["inspected"]:

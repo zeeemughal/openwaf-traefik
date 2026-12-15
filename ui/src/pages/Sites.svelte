@@ -242,7 +242,12 @@
                       tone="ok"
                     />
                   {:else if site.inspected === 'partial'}
-                    {@const names = [...site.uninspected_routers, ...(site.uninspected_catch_all ?? [])]}
+                    {@const names = [
+                      ...site.uninspected_routers,
+                      ...(site.uninspected_catch_all ?? []).map(
+                        (c) => `${c.router} (${c.entrypoint}: ${c.reason})`,
+                      ),
+                    ]}
                     <Badge text="partial: {plural(names.length, 'router')} not inspected" tone="danger" />
                     <div class="muted small wrap">not inspected: {names.join(', ')}</div>
                   {:else if site.inspected === 'unknown'}
