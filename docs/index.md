@@ -92,7 +92,8 @@ unprotected - [your choice](getting-started/turn-off.md). The plugin proves itse
 
     ---
 
-    Mode, paranoia and exclusions next to an app's Docker labels, within the limits you allow.
+    Mode, paranoia and exclusions next to an app's Docker labels, within the limits you allow (needs a
+    router-level middleware; ignored when OpenWAF sits on the entrypoint).
 
     [:octicons-arrow-right-24: Per-app settings](guides/per-app-labels.md)
 
@@ -170,8 +171,8 @@ unprotected - [your choice](getting-started/turn-off.md). The plugin proves itse
 
     ---
 
-    Claude, Cursor and other MCP clients read the logs, explain blocks and propose changes; clients ask you before
-    each change is made.
+    Claude, Cursor and other MCP clients read the logs, explain blocks and propose changes; clients that honour
+    the tool hints (most do) ask you before each change.
 
     [:octicons-arrow-right-24: AI assistants](guides/mcp.md)
 
