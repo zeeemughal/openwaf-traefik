@@ -44,7 +44,7 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.1
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.2
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -105,7 +105,7 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
-## Upgrading from 0.1.1 to the next release
+## Upgrading from 0.1.1 to 0.1.2
 
 - **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself
   ([`limits`](../reference/configuration.md#limits-request-body-limits)); with the backend,
@@ -132,7 +132,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.1` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.2` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints

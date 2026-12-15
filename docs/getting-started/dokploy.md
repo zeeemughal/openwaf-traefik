@@ -16,13 +16,14 @@ Run everything below on the Dokploy server, as a user that may run `docker` (and
     [recovery commands](#recovery-all-sites-404) at hand.
 
 !!! warning "Before you start"
-    Read [Known limitations](../limitations.md). In short: request bodies over 128 KiB are refused even in
-    monitor mode, so **do not put OpenWAF in front of a WordPress site you edit**.
+    Read [Known limitations](../limitations.md). In short: request bodies over 128 KiB are refused in block mode
+    at the default limits, so **do not put OpenWAF in front of a WordPress site you edit** without raising the
+    [limits](../guides/body-limits.md) for its editor paths.
 
 ## 1. Get the files and detect the network
 
 ```sh
-git clone --branch v0.1.1 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
+git clone --branch v0.1.2 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
 ./detect-network.sh dokploy-network
 ```
 
@@ -80,7 +81,7 @@ API or the Dokploy dashboard.
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.1
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.2
 docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600 (-rw-------)
@@ -107,8 +108,8 @@ docker exec openwaf-backend openwaf mode set monitor   # log only; skip this on 
     - `block_direct_ip` (on by default) refuses requests whose Host is an IP address or missing. Uptime monitors or
       health checks that call `http://<server IP>/` get `403`: give them a host name, or see
       [Requests to the bare IP address](../guides/ip-lists.md#requests-to-the-bare-ip-address).
-    - The engine's body limits: request bodies without files over 128 KiB get `413`, bodies with more than 1000
-      fields `400` ([Known limitations](../limitations.md)).
+    - Body size and field limits are only logged in monitor mode - except a multipart body whose non-file part is
+      above the engine's ceiling, which still gets `413` ([Body size and field limits](../guides/body-limits.md)).
 
 Later, when the logs look clean: [Monitor first, then block](../guides/monitor-then-block.md).
 
@@ -121,7 +122,7 @@ docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Dest
 ```
 
 Usually it is `/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic` (the same path inside Traefik). Copy
-[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/dynamic/openwaf.yml)
+[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.2/deploy/dynamic/openwaf.yml)
 there, point `engineKeyFile` to the key as Traefik sees it, and check that Traefik can read it:
 
 ```sh
@@ -248,7 +249,7 @@ docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-
 ```
 
 In step 6 use this block instead of `experimental.plugins` (see
-[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/traefik-static.yml)):
+[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.2/deploy/traefik-static.yml)):
 
 ```yaml
 experimental:

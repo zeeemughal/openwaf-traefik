@@ -58,7 +58,7 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend --profile ui up -d
     ```
 
-    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.1/deploy/docker-compose.mcp.yml)
+    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.2/deploy/docker-compose.mcp.yml)
     turns MCP over HTTP on, makes it listen on the UI network only (`openwaf-api`), and accepts only the Host the
     tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the backend.
 
