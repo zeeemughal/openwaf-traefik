@@ -396,7 +396,8 @@ def test_lint_clean_with_every_kind_of_limit():
 # ---------------------------------------------------------------- collector categories
 def message(rule_id: str, tags: list[str], data: str = "") -> str:
     tag_text = "".join(f' [tag "{tag}"]' for tag in tags)
-    return f'Access denied with code 413 (phase 2). [id "{rule_id}"] [msg "m"] [data "{data}"]{tag_text}'
+    meta = f'[file "/x.conf"] [line "1"] [id "{rule_id}"] [msg "m"] [data "{data}"]'
+    return f"Access denied with code 413 (phase 2). {meta}{tag_text}"
 
 
 def test_collector_categories():

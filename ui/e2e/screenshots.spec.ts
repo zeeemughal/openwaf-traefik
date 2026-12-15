@@ -43,6 +43,8 @@ function event(n: number) {
     score: n % 5 === 4 ? 0 : 10,
     ua: n % 4 === 3 ? 'Nikto/2.5.0' : 'Mozilla/5.0 (X11; Linux x86_64)',
     unique_id: `aZk${(1000 + n).toString(36)}Qx7`,
+    network: n % 6 === 1 ? 'datacenter' : n % 9 === 2 ? 'tor' : '',
+    tags: n % 6 === 1 ? ['datacenter'] : n % 9 === 2 ? ['tor', 'country'] : [],
   };
 }
 
@@ -72,12 +74,12 @@ const CONFIG = {
   block_direct_ip: true,
   ip_allow: ['198.51.100.7'],
   ip_block: ['203.0.113.0/24', '192.0.2.66'],
+  network_exempt_paths: ['/.well-known/'],
   access_rules: [],
   url_allow: [{ path: '/healthz', match: 'exact', site: '' }],
   countries: {
     mode: 'block',
     list: ['XX', 'YY'],
-    exempt_paths: ['/.well-known/'],
     database: 'user',
     sites: {},
   },
@@ -441,6 +443,11 @@ async function mockApi(page: Page) {
           'Local file inclusion',
           'Rate limit',
         ]),
+        top_networks: [
+          { network: 'datacenter', count: 260 },
+          { network: 'tor', count: 74 },
+          { network: 'vpn', count: 31 },
+        ],
       });
     }
     if (path === '/api/sites') {

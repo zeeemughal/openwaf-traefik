@@ -25,6 +25,7 @@ from .choices import (
     IP_LISTS,
     IP_OPS,
     LOG_ACTIONS,
+    LOG_NETWORKS,
     MATCH_TYPES,
     MAX_ARGS,
     MAX_BODY_BYTES,
@@ -51,9 +52,12 @@ def emit(value: Any) -> None:
 
 
 def format_event(event: dict[str, Any]) -> str:
+    tags = event.get("tags") or []
+    context = f" ({', '.join(tags)})" if tags else ""  # network / country / list rules the request also hit
     return (
         f"{event['time']}  {event['action']:<9} {event['status']:>3}  {event['site'] or '-':<24} {event['ip']:<15} "
-        f"{event['method']} {event['uri'][:60]}  [{event['rule_id']}] {event['category']} {event['unique_id']}"
+        f"{event['method']} {event['uri'][:60]}  [{event['rule_id']}] {event['category']}{context} "
+        f"{event['unique_id']}"
     )
 
 
@@ -561,7 +565,8 @@ def cmd_labels_show(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_logs(service: Service, args: argparse.Namespace) -> int:
-    filters = {"site": args.site or "", "ip": args.ip or "", "action": args.action, "rule_id": args.rule or ""}
+    filters = {"site": args.site or "", "ip": args.ip or "", "action": args.action, "rule_id": args.rule or "",
+               "category": args.category or "", "network": args.network or ""}  # fmt: skip
     events = service.logs(**filters, hours=args.hours, limit=args.limit)
     if args.json and not args.tail:
         emit(events)
@@ -831,6 +836,8 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument(
         "--action", default="attacks", choices=LOG_ACTIONS, help="attacks = blocked + monitored + counted"
     )
+    logs.add_argument("--category", help='event category, e.g. "SQL injection" (the attack type)')
+    logs.add_argument("--network", choices=LOG_NETWORKS, help="only events from Tor / VPN / datacenter networks")
     logs.add_argument("--hours", type=float, default=0, help="only the last N hours (0 = all)")
     logs.add_argument("--limit", type=int, default=DEFAULT_LOG_LIMIT, help=f"max events (up to {MAX_LOG_LIMIT})")
 

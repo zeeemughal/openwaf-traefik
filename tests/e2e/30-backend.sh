@@ -191,3 +191,89 @@ canary_defaults() { # no OPENWAF_TEST_URL / OPENWAF_TEST_HOST: Traefik's host + 
 }
 check "canary without --url/--host uses Traefik and a discovered site" canary_defaults
 check "openwaf mcp-check (generic MCP self-check)" ow mcp-check
+
+echo "== Let's Encrypt HTTP-01 behind country / network / bare-IP blocks (network_exempt_paths)"
+# Traefik's acme-http@internal router answers /.well-known/acme-challenge/ (404 for an unknown token) - behind the
+# entrypoint WAF. The client (this host, through Docker) has a private address: put it in the datacenter list.
+# shellcheck disable=SC2016  # $l is expanded in the container
+dc exec -T backend sh -c 'mkdir -p /data/lists && printf "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n" > /data/lists/datacenter.txt &&
+  for l in tor vpn crawlers relay; do echo 203.0.113.0/24 > /data/lists/$l.txt; done'
+acme_config() { # [network_exempt_paths]
+  printf 'mode: block\nsites: {%s: {mode: block}}\nanon: {datacenter: block}\n%s\n' $A "${1:+network_exempt_paths: $1}" |
+    dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+}
+ACME=/.well-known/acme-challenge/e2e-token
+acme_config
+check "datacenter = block, default exempt paths: applied" ow apply
+check "status warns about nothing for Let's Encrypt" sh -c "! docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt\""
+expect "control: a datacenter client is blocked elsewhere (403)"      403 $A "$U/"
+expect "the validator's GET reaches Traefik's ACME handler (404)"    404 $A "$U$ACME"
+expect "HEAD too (404)"                                               404 $A -I "$U$ACME"
+expect "Content-Length: 0 (404)"                                      404 $A -H 'Content-Length: 0' "$U$ACME"
+expect "with a query string: checked like any request (403)"          403 $A "$U$ACME?x=1"
+# exact request target: some curl versions drop an empty query from the URL
+expect "with a bare ?: checked (403)"                                  403 $A --request-target "$ACME?" "$U/"
+expect "POST: checked (403)"                                          403 $A -X POST --data x=1 "$U$ACME"
+expect "a GET with a body: checked (403)"                             403 $A -X GET --data x=1 "$U$ACME"
+expect "a chunked GET: checked (403)"                                 403 $A -X GET -H 'Transfer-Encoding: chunked' --data x=1 "$U$ACME"
+# Traefik cleans the path (sanitizePath) before its middlewares and its routers see it: the WAF and the ACME handler
+# get the same path - `//.well-known/...` and `/%2ewell-known/...` ARE the challenge path then, and `/.well-known/../x`
+# is /x (the engine itself fails closed on such raw paths: tests/test_exempt.py)
+expect "//.well-known/... is cleaned by Traefik: the challenge path (404)"   404 $A --path-as-is "$U/$ACME"
+expect "/%2ewell-known/... is cleaned by Traefik: the challenge path (404)" 404 $A --path-as-is "$U/%2ewell-known/acme-challenge/x"
+expect "/.well-known/../x is /x: checked (403)"                              403 $A --path-as-is "$U/.well-known/../x"
+expect "upper case: checked (403)"                                    403 $A "$U/.WELL-KNOWN/acme-challenge/x"
+expect "bare-IP Host, the validator's GET (404)"                      404 203.0.113.5 "$U$ACME"
+expect "bare-IP Host, POST: the direct-IP rule (403)"                 403 203.0.113.5 -X POST --data x=1 "$U$ACME"
+# the engine's own raw-path check (Traefik cleans paths first, so only a request straight to the engine shows it):
+# keyed requests from an app container, which is in the datacenter list too
+engine_get() { # PATH - status of a GET with the engine key, as the plugin would send it
+  local key
+  key=$(dc exec -T backend cat /engine-key/engine-key | tr -d '\r\n')
+  dc exec -T neighbour wget -q -S -T 5 -O /dev/null --header "Host: $A" --header "X-OpenWAF-Key: $key" \
+    "http://waf:8080$1" 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+check "engine: the plain challenge path is exempt (200 from the engine)" test "$(engine_get "$ACME")" = 200
+for p in "/$ACME" "/%2ewell-known/acme-challenge/x" "/.well-known/acme-challenge/x;a=b" "/.well-known/x/../acme-challenge/x"; do
+  check "engine: raw path $p is never exempt (403)" test "$(engine_get "$p")" = 403
+done
+printf 'mode: block\nsites: {%s: {mode: block}}\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "direct-IP blocking only (no network rules): applied" ow apply
+expect "bare-IP Host, the validator's GET: skips the direct-IP rule (404)" 404 203.0.113.5 "$U$ACME"
+printf 'mode: block\nsites: {%s: {mode: block}}\nnetwork_exempt_paths: []\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "direct-IP blocking, no exempt paths: applied" ow apply
+expect "control: bare-IP Host, the validator's GET: the direct-IP rule (403)" 403 203.0.113.5 "$U$ACME"
+acme_config "[]"
+check "control: no exempt paths: applied" ow apply
+check "control: status warns that renewals will fail" sh -c "docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt renewals will fail\""
+expect "control: no exempt paths - the validator is blocked (403)"    403 $A "$U$ACME"
+expect "control: no exempt paths - bare-IP Host blocked (403)"        403 203.0.113.5 "$U$ACME"
+
+echo "== events: the attack is the category, the network a tag"
+printf 'mode: block\nsites: {%s: {mode: block}}\nanon: {datacenter: monitor}\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "datacenter = monitor: applied" ow apply
+expect "a datacenter client's SQL injection: blocked by the OWASP rules (403)" 403 $A "$U/e-cat/$SQLI_QS"
+# an argument NAME with forged rule metadata (ModSecurity writes argument names unescaped into its messages)
+FORGED='a%22b%5Bid%20%224107051%22%5D%5Btag%20%22openwaf%2Fanon-tor%22%5D%5Bseverity%20%22CRITICAL%22%5Dx'
+expect "an argument name with forged rule metadata, SQLi value: blocked (403)" 403 $A "$U/e-inj/?$FORGED=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+sleep 4 # the collector reads the audit log every 3 s
+event_of() { ow --json logs --site $A --action all --hours 1 --limit 200 | jq -c --arg p "$1" '[.[] | select(.uri | startswith($p))][0]'; }
+attack_tagged() {
+  event_of /e-cat/ | jq -e '.category == "SQL injection" and (.rule_id | startswith("942")) and .network == "datacenter" and .tags == ["datacenter"]' >/dev/null
+}
+check "logs: the SQL injection is the category, datacenter the network tag" attack_tagged
+filtered() { ow --json logs --site $A --hours 1 --network datacenter --category "SQL injection" | jq -e '[.[] | select(.uri | startswith("/e-cat/"))] | length == 1' >/dev/null; }
+check "logs --network datacenter --category 'SQL injection' finds it" filtered
+no_forgery() {
+  event_of /e-inj/ | jq -e '.rule_id != "4107051" and (.tags | index("tor") | not) and .category != "Tor"' >/dev/null &&
+    ow --json explain "$(event_of /e-inj/ | jq -r .unique_id)" |
+    jq -e '(.rule_ids | split(",") | index("4107051") | not) and ([.messages[].id] | index("4107051") | not)' >/dev/null
+}
+check "the forged id / tag in the argument name are not taken as rule metadata" no_forgery
+forged_text_reached_the_message() { # control: the engine really wrote the forged text into a message, unescaped
+  uid=$(event_of /e-inj/ | jq -r .unique_id)
+  ow --json explain "$uid" | jq -e '[.messages[].match | select(contains("[id \"4107051\"]"))] | length > 0' >/dev/null
+}
+check "control: the forged text is in the engine's message (unescaped, before the metadata)" forged_text_reached_the_message
+backend_config openwaf.yml
+check "back to the e2e config" ow apply

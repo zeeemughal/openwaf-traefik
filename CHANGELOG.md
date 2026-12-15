@@ -5,6 +5,44 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed (events)
+- **The attack is an event's category; network, country and list rules are tags.** A datacenter client asking for
+  `/backup.sql.gz` (930130) was listed as "Datacenter / 4107053" and the attack was only visible in Explain. When a
+  request hit OWASP attack rules as well as Tor / VPN / datacenter, country or IP-list rules, the category and rule
+  are now the attack's; the others are kept as `network` (`tor`, `vpn`, `datacenter`) and `tags` (also `country`,
+  `ip-block`, `direct-ip`) - shown as tags in the UI and CLI. A request a network rule alone blocked keeps that
+  category. Events stored by older versions are re-derived on the first collector runs after the upgrade
+  (category, rule, network, tags; the action and score are kept).
+- Log filters for the attack type and the network: `--category` / `--network` (CLI), `category` / `network`
+  (`GET /api/logs`, MCP `logs`), and in the UI's Logs page. The overview counts attacks by network too
+  (`top_networks` in `GET /api/stats`).
+
+### Security (logs)
+- **Forged rule ids and tags in log events.** ModSecurity writes the matched argument name unescaped into its
+  messages, before the rule's metadata; the collector read `[id ...]` / `[tag ...]` from the whole message, so a
+  client could make an event look like another rule (for example a network rule) with an argument name. The
+  metadata is now read only from the rule's own section of the message. Older events are re-read by the same
+  conversion.
+
+### Fixed (Let's Encrypt)
+- **Let's Encrypt HTTP-01 renewals failed with Tor / VPN / datacenter set to block.** Traefik answers
+  `/.well-known/acme-challenge/` with its own router (`acme-http@internal`) behind the entrypoint middlewares, so the
+  WAF sees every validation request - and validators run in datacenters. The network rules had no path exemption
+  (checked on the e2e stack: 403). Country rules and direct-IP blocking already skipped `/.well-known/`.
+- **One setting for exempt paths:** `network_exempt_paths` (top level of `openwaf.yml`, default `/.well-known/`)
+  is shared by the country, Tor / VPN / datacenter and direct-IP rules (same design as OpenWAF for aaPanel 1.6.1).
+  It skips only those three rule groups: the IP block list, access rules, URL allowlist, rate limits and the OWASP
+  rules still apply. **Only plain validation fetches skip:** `GET` / `HEAD`, no query string (not even `?`), no body,
+  and a plain path (no `%`, `;`, `\`, `//`, dot segments; case-sensitive). This is narrower than before for the
+  country and direct-IP rules, which exempted any request under `/.well-known/` (e.g.
+  `/.well-known/webfinger?resource=...` is now checked). An entry without a trailing `/` covers whole segments only.
+- `openwaf status` (and the UI overview) warns when a blocking country, network or direct-IP rule is on and no entry
+  covers `/.well-known/acme-challenge/` ("Let's Encrypt renewals will fail").
+- Upgrade: `countries.exempt_paths` moves to `network_exempt_paths` automatically (and now also applies to the
+  network rules); `/.well-known/` is kept while direct-IP blocking is on; entries the new check refuses (`/`, `;`,
+  `+`, `%`, `//`, dot segments) are dropped with a log line - an upgrade never makes `openwaf.yml` invalid. Rolling
+  back to 0.1.2: rename `network_exempt_paths` to `countries.exempt_paths` first (0.1.2 refuses the new key).
+
 ### Added
 - **Publish the web UI on a domain like any Dokploy app** (`deploy/docker-compose.ui-public.yml`): the UI container
   joins the Traefik network with Traefik labels - HTTPS with your certificate resolver (`OPENWAF_UI_CERTRESOLVER`,

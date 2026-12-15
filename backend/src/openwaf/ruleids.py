@@ -62,6 +62,8 @@ UI_API = 4109020  # the web UI's signed-in API requests on its public domain (ge
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)
+# network_exempt_paths (exempt.py): reset, set (a plain validation fetch of an exempt path), unset (a body)
+EXEMPT = (4100130, 4100131, 4100132)
 COUNTRY_SITE_RESET = 4105100
 COUNTRY_SITE_SKIP = 4105590
 COUNTRY_GLOBAL = 4105900

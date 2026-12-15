@@ -18,7 +18,8 @@ Traefik middleware has its own [plugin options](plugin-options.md).
 | `paranoia` | `1` | OWASP CRS paranoia level 1-4 (blocking and detection level). |
 | `inbound_threshold` | `5` | CRS inbound anomaly score threshold. |
 | `deny_status` | `403` | HTTP status for requests blocked by OpenWAF rules and the CRS (400-599, not 511: reserved for engine authentication). |
-| `block_direct_ip` | `true` | Deny requests without a `Host` header or with an IP address as Host (also in monitor mode). Loopback and `/.well-known/` are exempt. |
+| `block_direct_ip` | `true` | Deny requests without a `Host` header or with an IP address as Host (also in monitor mode). Loopback and `network_exempt_paths` are exempt. |
+| `network_exempt_paths` | `[/.well-known/]` | Paths that skip the country, Tor / VPN / datacenter and direct-IP rules - so Let's Encrypt HTTP-01 validators (they run in datacenters in many countries; Traefik's challenge router is behind the WAF) get through. Only plain fetches: `GET` / `HEAD`, no query string, no body; the path is matched case-sensitively and must be plain (no `%`, `;`, `\`, `//`, dot segments in the request). An entry ending in `/` covers what is below it, any other entry that path and what is below it as whole segments. The IP block list, access rules, URL allowlist, rate limits and the OWASP rules still apply. At most 20; `/` is refused. [Countries and networks](../guides/countries-networks.md#lets-encrypt-and-other-validators). |
 | `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). |
 | `ip_block` | `[]` | IPs / CIDRs that are always denied. |
 | `custom_rules` | `""` | Your own ModSecurity rules, appended last before the CRS rules. Only `SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveById/ByTag/ByMsg`, `SecRuleUpdateTargetById/ByTag/ByMsg`, `SecRuleUpdateActionById`; one directive per line (no backslash continuation lines); ids 1-99999 or 1000000-3999999 (never OpenWAF's 4100000-4199999, also not in remove / update by id); `status:` 3 plain digits 100-599, not 511; tag / msg selectors literal text only; no `exec:`, piped targets or file operators. Syntax is checked by the engine (`httpd -t`); rejected rules are rolled back. See [Custom rules](../guides/custom-rules.md). |
@@ -84,7 +85,6 @@ Needs the country database: `openwaf lists update`. Rules without data are refus
 |---|---|---|
 | `mode` | `off` | `off`, `block` (deny these countries) or `allow` (only these countries; private networks are always allowed). |
 | `list` | `[]` | Two-letter country codes. |
-| `exempt_paths` | `[/.well-known/]` | Path prefixes that skip country rules (at most 99). |
 | `database` | `user` | `user` (ip-location-db user-country, public domain, daily) or `dbip` (DB-IP Lite, CC BY 4.0, monthly). |
 | `sites` | `{}` | Per-site settings, keyed by host (at most 489): |
 

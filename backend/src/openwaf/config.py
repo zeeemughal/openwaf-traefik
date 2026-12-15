@@ -10,6 +10,7 @@ docs/reference/configuration.md.
 from __future__ import annotations
 
 import builtins
+import logging
 import os
 import re
 from collections.abc import Iterator, Sized
@@ -27,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from . import exempt
 from .choices import (
     ACCESS_ACTIONS,
     CATEGORY_MODES,
@@ -47,6 +49,8 @@ from .choices import (
 )
 from .ruleids import LIMITS, RATE_COLLECTIONS, RATE_RULES_PER_COLLECTION
 from .util import norm_host, norm_ip
+
+log = logging.getLogger(__name__)
 
 # Validation patterns: ASCII only and anchored with \A ... \Z (`$` would also match before a trailing newline, which
 # would end a generated ModSecurity directive early). Use them with .match().
@@ -646,17 +650,8 @@ class CountrySite(Strict):
 class Countries(Strict):
     mode: CountryMode = "off"
     list: Codes = Field(default_factory=builtins.list)
-    exempt_paths: builtins.list[str] = Field(default_factory=lambda: ["/.well-known/"])
     database: Literal[GEO_DATABASES] = "user"  # type: ignore[valid-type]
     sites: dict[str, CountrySite] = Field(default_factory=dict)
-
-    @field_validator("exempt_paths")
-    @classmethod
-    def _paths(cls, value: Any) -> Any:
-        _limit("exempt_paths", value, LIMITS["country_exempt_paths"])
-        for p in value:
-            check_path(p, "prefix")
-        return value
 
     @field_validator("sites")
     @classmethod
@@ -792,6 +787,8 @@ class Config(Strict):
     inbound_threshold: int = Field(5, ge=1, le=10000)
     deny_status: DenyStatus = 403
     block_direct_ip: bool = True
+    # paths that skip the country, Tor / VPN / datacenter and direct-IP rules (plain GET/HEAD fetches only): exempt.py
+    network_exempt_paths: list[str] = Field(default_factory=lambda: list(exempt.DEFAULT))
     ip_allow: IPList = Field(default_factory=list)
     ip_block: IPList = Field(default_factory=list)
     access_rules: list[AccessRule] = Field(default_factory=list)
@@ -819,6 +816,42 @@ class Config(Strict):
     @classmethod
     def _custom(cls, value: Any) -> Any:
         return check_custom_rules(value or "")
+
+    @field_validator("network_exempt_paths", mode="before")
+    @classmethod
+    def _exempt(cls, value: Any) -> Any:
+        value = [str(p).strip() for p in value or [] if str(p).strip()]
+        _limit("network_exempt_paths", value, exempt.MAX)
+        for path in value:
+            problem = exempt.check_one(path)
+            if problem:
+                raise ValueError(problem)
+        return list(dict.fromkeys(value))
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_country_exempt_paths(cls, data: Any) -> Any:
+        """0.1.2 and older: `countries.exempt_paths` (country rules only; direct-IP blocking had /.well-known/ built
+        in). Moved to network_exempt_paths, which now also covers the Tor / VPN / datacenter rules. /.well-known/ stays
+        when direct-IP blocking is on (it was always exempt there); entries the new check refuses are dropped and
+        logged - an upgrade never makes a valid openwaf.yml invalid."""
+        if not isinstance(data, dict) or not isinstance(data.get("countries"), dict):
+            return data
+        if "exempt_paths" not in data["countries"]:
+            return data
+        data = {**data, "countries": dict(data["countries"])}
+        old = data["countries"].pop("exempt_paths") or []
+        if "network_exempt_paths" in data:
+            return data
+        paths, dropped = exempt.clean([str(p) for p in old] if isinstance(old, list) else [])
+        for problem in dropped:
+            log.warning("countries.exempt_paths -> network_exempt_paths: dropped: %s", problem)
+        if data.get("block_direct_ip", True) is not False and not exempt.covers(paths, exempt.ACME_SAMPLE):
+            paths = [*exempt.DEFAULT, *paths]
+        if len(paths) > exempt.MAX:
+            log.warning("countries.exempt_paths -> network_exempt_paths: kept %d of %d", exempt.MAX, len(paths))
+        data["network_exempt_paths"] = paths[: exempt.MAX]
+        return data
 
     @model_validator(mode="after")
     def _cross(self) -> Config:

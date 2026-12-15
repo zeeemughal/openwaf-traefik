@@ -75,4 +75,5 @@ url_allow:
 ## Requests to the bare IP address
 
 By default, requests without a hostname or with the server's IP address as the host are refused (`block_direct_ip:
-true`). That is almost always a scanner. `/.well-known/` and loopback are exempt.
+true`). That is almost always a scanner. Loopback and plain `GET` / `HEAD` fetches of `network_exempt_paths`
+(default `/.well-known/`, for Let's Encrypt) are exempt.

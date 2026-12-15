@@ -78,7 +78,10 @@
         · database <code>{c.countries.database}</code>
       </p>
       <p>Countries: {c.countries.list.length ? c.countries.list.join(', ') : 'none'}</p>
-      <p class="muted">Exempt paths: {c.countries.exempt_paths.join(', ') || 'none'}</p>
+      <p class="muted">
+        Paths that skip country, network and bare-IP blocks (plain GET / HEAD only, e.g. Let's Encrypt):
+        {c.network_exempt_paths.join(', ') || 'none'}
+      </p>
       {#if Object.keys(c.countries.sites).length}
         <p class="muted">Per-site rules: {Object.keys(c.countries.sites).join(', ')}</p>
       {/if}

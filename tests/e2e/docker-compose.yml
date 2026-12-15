@@ -30,6 +30,11 @@ services:
       - --certificatesresolvers.letsencrypt.acme.storage=/tmp/acme.json
       - --certificatesresolvers.letsencrypt.acme.caserver=https://127.0.0.1:9/directory
       - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+      # an HTTP-01 resolver like Dokploy's: Traefik's acme-http@internal router answers /.well-known/acme-challenge/ on
+      # web, behind the entrypoint WAF (10-plugin.sh: validators from blocked countries / networks get through)
+      - --certificatesresolvers.le-http.acme.storage=/tmp/acme-http.json
+      - --certificatesresolvers.le-http.acme.caserver=https://127.0.0.1:9/directory
+      - --certificatesresolvers.le-http.acme.httpchallenge.entrypoint=web
     ports: ["8000:80", "8001:81", "8002:82", "8443:443"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

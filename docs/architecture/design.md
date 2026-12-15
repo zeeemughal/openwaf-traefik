@@ -136,7 +136,7 @@ Made while building the backend (simplest secure option where the spec left a ch
   limits"): the image's 200002 (body parse error) is removed per monitor-mode request and its errors are logged,
   200005 likewise (PCRE limits), 200007 is replaced by OpenWAF's field limit.
 - **`block_direct_ip: true` by default** (as in OpenWAF aaPanel): requests without a Host header or with an IP
-  address as Host are denied, also in monitor mode (scanners); loopback and `/.well-known/` are exempt.
+  address as Host are denied, also in monitor mode (scanners); loopback and plain fetches of `network_exempt_paths` are exempt.
 - **Missing list data is an error**: country / anonymous-network rules are refused with "run `openwaf lists update`"
   instead of being skipped (an allow-only country rule without data would lock everyone out; a skipped block rule
   would be a silent gap).

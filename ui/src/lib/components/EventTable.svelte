@@ -4,6 +4,7 @@
   import type { LogEvent } from '../api/types';
   import { href } from '../router.svelte';
   import ActionBadge from './ActionBadge.svelte';
+  import Badge from './Badge.svelte';
 
   let { events }: { events: LogEvent[] } = $props();
 </script>
@@ -40,6 +41,11 @@
             <td class="wrap rule">
               <code>{event.rule_id}</code>
               <div class="muted">{event.category}{event.rule_msg ? ` · ${event.rule_msg}` : ''}</div>
+              {#if event.tags?.length}
+                <div class="tags">
+                  {#each event.tags as tag (tag)}<Badge text={tag} tone="info" />{/each}
+                </div>
+              {/if}
             </td>
             <td>{event.score}</td>
             <td><a href={href('explain', event.unique_id || String(event.id))}>Explain</a></td>
@@ -53,6 +59,13 @@
 {/if}
 
 <style>
+  .tags {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
   .nowrap {
     white-space: nowrap;
   }

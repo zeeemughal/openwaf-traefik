@@ -21,6 +21,8 @@ export function hostileEvent(id = 1): LogEvent {
     score: 10,
     ua: XSS.img,
     unique_id: `uid-${id}`,
+    network: 'tor',
+    tags: ['tor', XSS.svg], // the backend stores only fixed values; rendered as text anyway
   };
 }
 
