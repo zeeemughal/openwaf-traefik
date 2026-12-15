@@ -4,6 +4,7 @@
   import { api } from '../lib/api';
   import {
     SITE_MODES,
+    type DiscoveredRouter,
     type DiscoveredSite,
     type LabelSettings,
     type OpenWafMiddleware,
@@ -92,6 +93,16 @@
       ignored += router.labels.ignored.length;
     }
     return { applied, ignored };
+  }
+
+  const unprotected = $derived(
+    (sites.data?.discovered ?? []).filter((site) => site.inspected === 'partial' || site.inspected === 'no'),
+  );
+  const unchecked = $derived(uncheckedUnhosted(sites.data?.unhosted_routers ?? []));
+
+  /** Routers without a fixed host that take requests unchecked (not Traefik's own, not disabled). */
+  function uncheckedUnhosted(routers: DiscoveredRouter[]): DiscoveredRouter[] {
+    return routers.filter((r) => r.inspected === false && !r.internal && r.status !== 'disabled');
   }
 
   function modeDetail(site: DiscoveredSite): string {
@@ -188,16 +199,26 @@
     {:else if data.discovery !== 'ok'}
       <ErrorNote message="Traefik discovery: {data.discovery}" />
     {/if}
+    {#if unprotected.length || unchecked.length}
+      <Notice tone="warn">
+        {#if unprotected.length}
+          <div>
+            <strong>{plural(unprotected.length, 'host')} not fully inspected:</strong>
+            {unprotected.map((site) => site.host).join(', ')} – Traefik routers without an OpenWAF middleware can
+            take
+            {unprotected.length === 1 ? 'its' : 'their'} requests, which are then not checked.
+          </div>
+        {/if}
+        {#if unchecked.length}
+          <div>
+            <strong>{plural(unchecked.length, 'router')} without a fixed host not inspected:</strong>
+            {unchecked.map((r) => `${r.name} (${r.entrypoints.join(', ')})`).join(', ')} – they can take requests
+            for any host on their entrypoints.
+          </div>
+        {/if}
+      </Notice>
+    {/if}
     {#if data.discovered.length}
-      {@const unprotected = data.discovered.filter((site) => site.inspected !== 'yes')}
-      {#if unprotected.length}
-        <Notice tone="warn">
-          <strong>{plural(unprotected.length, 'host')} not fully inspected:</strong>
-          {unprotected.map((site) => site.host).join(', ')} – {unprotected.length === 1
-            ? 'one or more of its'
-            : 'some of their'} Traefik routers have no OpenWAF middleware, so requests through them are not checked.
-        </Notice>
-      {/if}
       <div class="table-scroll">
         <table class="discovered">
           <thead>
@@ -221,11 +242,11 @@
                       tone="ok"
                     />
                   {:else if site.inspected === 'partial'}
-                    <Badge
-                      text="partial: {site.uninspected_routers.length} of {site.routers.length} not inspected"
-                      tone="danger"
-                    />
-                    <div class="muted small wrap">not inspected: {site.uninspected_routers.join(', ')}</div>
+                    {@const names = [...site.uninspected_routers, ...(site.uninspected_catch_all ?? [])]}
+                    <Badge text="partial: {plural(names.length, 'router')} not inspected" tone="danger" />
+                    <div class="muted small wrap">not inspected: {names.join(', ')}</div>
+                  {:else if site.inspected === 'unknown'}
+                    <Badge text="unknown" />
                   {:else}
                     <Badge text="not inspected" tone="danger" />
                   {/if}
@@ -262,7 +283,9 @@
                     <table aria-label="Routers of {site.host}">
                       <thead>
                         <tr>
-                          <th>Router</th><th>Entrypoints</th><th>Inspected</th><th>Mode</th><th>Labels</th>
+                          <th>Router</th><th>Entrypoints</th><th>Status</th><th>Inspected</th><th>
+                            Mode
+                          </th><th>Labels</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -275,12 +298,8 @@
                               </div>
                             </td>
                             <td>{router.entrypoints.join(', ')}</td>
-                            <td>
-                              {#if router.inspected}<code>{router.inspected_by}</code>{:else}<Badge
-                                  text="not inspected"
-                                  tone="danger"
-                                />{/if}
-                            </td>
+                            <td>{@render status(router.status)}</td>
+                            <td>{@render inspection(router)}</td>
                             <td><Badge text={router.mode} tone={modeTone(router.mode)} /></td>
                             <td>
                               {#if router.labels && (router.labels.settings_from.length || router.labels.ignored.length)}
@@ -307,6 +326,67 @@
         : ''} – change it in <a href={href('settings')}>Settings</a>.
     </p>
   </section>
+
+  {#if (data.unhosted_routers ?? []).length}
+    <section class="card">
+      <h2>Routers without a fixed host</h2>
+      <p class="muted">
+        HostRegexp, path-only and catch-all rules: they can take requests for any host on their entrypoints
+        (Traefik picks a router by rule priority). Traefik's own routers (provider internal) are listed for
+        completeness.
+      </p>
+      <div class="table-scroll">
+        <table aria-label="Routers without a fixed host">
+          <thead>
+            <tr>
+              <th>Router</th><th>Kind</th><th>Entrypoints</th><th>Status</th><th>Inspected</th><th>Mode</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each data.unhosted_routers as router (router.name)}
+              <tr>
+                <td class="wrap">
+                  <code>{router.name}</code>
+                  <div class="muted small wrap">{router.rule || 'no rule'}</div>
+                </td>
+                <td>{router.internal ? 'Traefik internal' : router.kind}</td>
+                <td>{router.entrypoints.join(', ')}</td>
+                <td>{@render status(router.status)}</td>
+                <td>{@render inspection(router)}</td>
+                <td>
+                  <Badge text={router.mode} tone={router.internal ? 'neutral' : modeTone(router.mode)} />
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
+
+  {#if (data.tcp_routers ?? []).length}
+    <section class="card">
+      <h2>TCP routers (not inspected by OpenWAF)</h2>
+      <p class="muted">
+        The plugin sees HTTP requests only: traffic through these routers is never inspected.
+      </p>
+      <div class="table-scroll">
+        <table aria-label="TCP routers">
+          <thead><tr><th>Router</th><th>Rule</th><th>Entrypoints</th><th>Status</th></tr></thead>
+          <tbody>
+            {#each data.tcp_routers as router (router.name)}
+              <tr>
+                <td class="wrap"><code>{router.name}</code></td>
+                <td class="wrap">{router.rule || '-'}</td>
+                <td>{router.entrypoints.join(', ')}</td>
+                <td>{@render status(router.status)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
 
   {#if Object.keys(data.middlewares ?? {}).length}
     <section class="card">
@@ -353,6 +433,19 @@
     </section>
   {/if}
 {/if}
+
+{#snippet status(value: string | undefined)}
+  <Badge
+    text={value || 'unknown'}
+    tone={value === 'enabled' ? 'ok' : value === 'disabled' ? 'neutral' : value ? 'warn' : 'neutral'}
+  />
+{/snippet}
+
+{#snippet inspection(router: DiscoveredRouter)}
+  {#if router.inspected === null}<Badge text="unknown" />{:else if router.inspected}<code>
+      {router.inspected_by}
+    </code>{:else}<Badge text="not inspected" tone={router.internal ? 'neutral' : 'danger'} />{/if}
+{/snippet}
 
 <ChangeHost
   {change}

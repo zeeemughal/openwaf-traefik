@@ -9,41 +9,66 @@ inspecting OpenWAF middleware.
 The options of the OpenWAF middlewares (failOpen, timeoutMillis, ... of the shared entrypoint instance) are reported
 once per middleware, not as per-app settings of every router: a router's label settings are only what its own
 settingsOnly instances ask for (and app instances that are skipped because the request was inspected earlier).
+
+Routers without a fixed host (HostRegexp, PathPrefix-only, catch-all rules) are listed separately. Such a router that
+no OpenWAF middleware inspects can take requests for a host unchecked (Traefik picks a router by rule priority, not
+"Host first"). A host is at most `partial`, and names the router in `uninspected_catch_all`, when it has an active
+router on one of that router's entrypoints, or when the router's HostRegexp matches the host (on any entrypoint; a
+regex Python cannot read counts as matching). Traefik's own routers (provider `internal`: API, dashboard, ACME
+challenge, entrypoint redirections) are listed but do not count. Disabled routers serve nothing and do not count
+either. TCP routers are never seen by the HTTP plugin: they are listed as not inspected.
 """
 
 from __future__ import annotations
 
+import re
+import urllib.parse
 from typing import Any, TypedDict
 
 from . import labels, sites
 from .config import Config
-from .discovery import Discovered
+from .discovery import ARG_RE, Discovered, hosts_from_rule
 from .util import norm_host
 
 # Dokploy / Traefik "auto" domains: wildcard DNS services that resolve a name to the IP inside it
 AUTO_DOMAIN_SUFFIXES = (".sslip.io", ".traefik.me", ".nip.io")
 NOT_INSPECTED = "none"  # the mode of a router (or a host) whose requests no OpenWAF middleware inspects
 MIXED = "mixed"
+UNKNOWN = "unknown"  # the OpenWAF middlewares could not be read from Traefik's API
+DISABLED = "disabled"
 
 
 class Router(TypedDict, total=False):
     name: str
     provider: str
     entrypoints: list[str]
-    status: str
+    status: str  # enabled | warning | disabled (Traefik's)
     middlewares: list[str]  # the router's chain in order (entrypoint middlewares first)
-    inspected: bool  # an inspecting OpenWAF middleware is in the chain
+    inspected: bool | None  # an inspecting OpenWAF middleware is in the chain (None: middlewares unknown)
     inspected_by: str
-    mode: str  # block | monitor | off, "none" when not inspected
+    mode: str  # block | monitor | off, "none" when not inspected, "unknown"
     labels: labels.ChainLabels  # per-app settings of this router (settingsOnly instances / skipped app instances)
+    # routers without a fixed host only:
+    rule: str
+    kind: str  # HostRegexp | path | catch-all | other
+    internal: bool  # Traefik's own router (provider internal): does not count
+
+
+class TcpRouter(TypedDict):
+    name: str
+    provider: str
+    rule: str
+    entrypoints: list[str]
+    status: str
 
 
 class Site(TypedDict):
     host: str
     auto_domain: bool  # a wildcard-DNS name such as Dokploy's *.sslip.io / *.traefik.me
     config_mode: str  # the mode openwaf.yml gives this host (its site's mode, else the global mode)
-    inspected: str  # yes | partial | no
-    uninspected_routers: list[str]
+    inspected: str  # yes | partial | no | unknown
+    uninspected_routers: list[str]  # its own active routers that are not inspected
+    uninspected_catch_all: list[str]  # uninspected routers without a fixed host on the same entrypoints
     mode: str  # the mode of every inspected router, "mixed", or "none" (nothing inspects)
     modes: dict[str, int]  # inspected routers per mode
     routers: list[Router]
@@ -65,6 +90,13 @@ class Middleware(TypedDict, total=False):
     routers: int  # discovered routers with this middleware in their chain
 
 
+class Grouped(TypedDict):
+    discovered: list[Site]
+    unhosted_routers: list[Router]
+    tcp_routers: list[TcpRouter]
+    middlewares: dict[str, Middleware]
+
+
 def auto_domain(host: str) -> bool:
     return host.endswith(AUTO_DOMAIN_SUFFIXES)
 
@@ -76,6 +108,31 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def strip_userinfo(url: str) -> str:
+    """http://user:secret@engine:8080/x -> http://engine:8080/x (credentials never leave the backend)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    if "@" not in parts.netloc:
+        return url
+    return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def rule_kind(rule: str) -> str:
+    """What a router without a fixed host matches: HostRegexp, path (PathPrefix / Path / PathRegexp only),
+    catch-all (no rule, PathPrefix(`/`)), other (headers, methods, client IPs, ...)."""
+    text = (rule or "").strip()
+    if "HostRegexp(" in text:
+        return "HostRegexp"
+    if not text or re.fullmatch(r"PathPrefix\(\s*[`\"]/[`\"]\s*\)", text):
+        return "catch-all"
+    calls = set(re.findall(r"\b([A-Za-z]+)\(", text))
+    if calls and calls <= {"Path", "PathPrefix", "PathRegexp"}:
+        return "path"
+    return "other"
+
+
 def describe_middleware(name: str, options: dict[str, Any]) -> Middleware:
     """The options of one OpenWAF middleware worth showing (an allow list: an inline engineKey must never leak)."""
     out: Middleware = {
@@ -83,7 +140,7 @@ def describe_middleware(name: str, options: dict[str, Any]) -> Middleware:
         "settings_only": labels._bool(labels._option(options, "settingsOnly")),
     }
     if not out["settings_only"]:
-        out["waf_url"] = str(labels._option(options, "wafUrl") or "")
+        out["waf_url"] = strip_userinfo(str(labels._option(options, "wafUrl") or ""))
         out["fail_open"] = labels._bool(labels._option(options, "failOpen"))
         out["skip_static_files"] = labels._bool(labels._option(options, "skipStaticFiles"))
         for option, key in (("errorStatus", "error_status"), ("timeoutMillis", "timeout_millis")):
@@ -125,65 +182,137 @@ def _router_labels(
     }, own
 
 
+def _router(
+    item: dict[str, Any],
+    host: str,
+    middlewares: dict[str, dict[str, Any]],
+    known: bool,
+    cfg: Config,
+    modes: sites.SiteModes,
+    key_sha1: str | None,
+    used: dict[str, set[str]],
+    own_ignored: dict[str, list[labels.Ignored]],
+) -> Router:
+    chain_names = [str(m) for m in item.get("middlewares") or []]
+    router: Router = {
+        "name": str(item.get("name", "")),
+        "provider": str(item.get("provider", "")),
+        "entrypoints": [str(e) for e in item.get("entryPoints") or item.get("entrypoints") or []],
+        "status": str(item.get("status", "")),
+        "middlewares": chain_names,
+        "inspected": False if known else None,
+        "inspected_by": "",
+        "mode": NOT_INSPECTED if known else UNKNOWN,
+    }
+    for name in chain_names:
+        if name in middlewares:
+            used.setdefault(name, set()).add(router["name"])
+    if not known:
+        return router
+    chain = labels.analyse(chain_names, middlewares, cfg.labels, key_sha1)
+    if chain is not None:
+        router["labels"], own = _router_labels(chain, middlewares)
+        if own:
+            seen = own_ignored.setdefault(chain["inspected_by"], [])
+            seen += [entry for entry in own if entry not in seen]
+        if chain["inspected_by"]:
+            router["inspected"] = True
+            router["inspected_by"] = chain["inspected_by"]
+            config_mode = sites.host_mode(modes, host) if host else modes["global_mode"]
+            router["mode"] = labels.effective_mode(config_mode, chain["applied"])
+    return router
+
+
+def _active(router: Router) -> bool:
+    return router.get("status") != DISABLED
+
+
+def _regex_matches(rule: str, host: str) -> bool:
+    """Does a HostRegexp(...) in the rule match the host? Unreadable regexes match (conservative)."""
+    for call in re.findall(r"\bHostRegexp\(([^)]*)\)", rule):
+        for backtick, quoted in ARG_RE.findall(call):
+            try:
+                if re.search(backtick or quoted, host, re.IGNORECASE):
+                    return True
+            except re.error:
+                return True
+    return False
+
+
+def _affects(router: Router, host: str, entrypoints: set[str]) -> bool:
+    if entrypoints & set(router["entrypoints"]):
+        return True
+    return router.get("kind") == "HostRegexp" and _regex_matches(router.get("rule", ""), host)
+
+
+def _counts(router: Router) -> bool:
+    """An unhosted router that can take requests for other hosts unchecked."""
+    return _active(router) and router["inspected"] is False and not router.get("internal")
+
+
 def group(
     found: list[Discovered],
     middlewares: dict[str, dict[str, Any]],
     cfg: Config,
     key_sha1: str | None = None,
-) -> tuple[list[Site], dict[str, Middleware]]:
-    """Discovered routers (one entry per router and host, discovery.discover) -> one site per host, sorted by host,
-    and the OpenWAF middlewares with their options and how many routers use them."""
+    http_routers: list[dict[str, Any]] | None = None,
+    tcp_routers: list[dict[str, Any]] | None = None,
+    known: bool = True,
+) -> Grouped:
+    """Discovered routers (one entry per router and host, discovery.flatten) -> one site per host, sorted by host;
+    the routers without a fixed host (from `http_routers`, every HTTP router as Traefik reports it), the TCP routers,
+    and the OpenWAF middlewares with their options and how many routers use them. known=False: the middlewares
+    could not be read (every verdict is "unknown")."""
     modes = sites.site_modes(cfg)
     by_host: dict[str, list[Router]] = {}
     used: dict[str, set[str]] = {}
     own_ignored: dict[str, list[labels.Ignored]] = {}
+    args = (middlewares, known, cfg, modes, key_sha1, used, own_ignored)
     for item in found:
         host = norm_host(item.get("host"))
         if not host:
             continue
-        chain_names = list(item.get("middlewares") or [])
-        router: Router = {
-            "name": item.get("router", ""),
-            "provider": item.get("provider", ""),
-            "entrypoints": list(item.get("entrypoints") or []),
-            "status": item.get("status", ""),
-            "middlewares": chain_names,
-            "inspected": False,
-            "inspected_by": "",
-            "mode": NOT_INSPECTED,
-        }
-        for name in chain_names:
-            if name in middlewares:
-                used.setdefault(name, set()).add(router["name"])
-        chain = labels.analyse(chain_names, middlewares, cfg.labels, key_sha1)
-        if chain is not None:
-            router["labels"], own = _router_labels(chain, middlewares)
-            if own:
-                seen = own_ignored.setdefault(chain["inspected_by"], [])
-                seen += [item for item in own if item not in seen]
-            if chain["inspected_by"]:
-                router["inspected"] = True
-                router["inspected_by"] = chain["inspected_by"]
-                router["mode"] = labels.effective_mode(sites.host_mode(modes, host), chain["applied"])
+        raw: dict[str, Any] = {**item, "name": item.get("router", ""), "entryPoints": item.get("entrypoints") or []}
+        router = _router(raw, host, *args)
         routers = by_host.setdefault(host, [])
         if not any(r["name"] == router["name"] for r in routers):  # one router with Host(`a`) || Host(`A.`)
             routers.append(router)
+    unhosted: list[Router] = []
+    for entry in http_routers or []:
+        rule = str(entry.get("rule", ""))
+        if hosts_from_rule(rule) and "HostRegexp(" not in rule:
+            continue  # a fixed host only: grouped above
+        router = _router(entry, "", *args)
+        router["rule"] = rule
+        router["kind"] = rule_kind(rule)
+        router["internal"] = router["provider"] == "internal" or router["name"].endswith("@internal")
+        unhosted.append(router)
+    unhosted.sort(key=lambda r: r["name"])
     out: list[Site] = []
     for host in sorted(by_host):
         routers = sorted(by_host[host], key=lambda r: r["name"])
+        active = [r for r in routers if _active(r)]
+        entrypoints = {e for r in active for e in r["entrypoints"]}
+        catch_all = [r["name"] for r in unhosted if _counts(r) and _affects(r, host, entrypoints)]
         counts: dict[str, int] = {}
-        for router in routers:
+        for router in active:
             if router["inspected"]:
                 counts[router["mode"]] = counts.get(router["mode"], 0) + 1
-        uninspected = [r["name"] for r in routers if not r["inspected"]]
+        uninspected = [r["name"] for r in active if r["inspected"] is False]
+        if not known:
+            inspected, mode = UNKNOWN, UNKNOWN
+        else:
+            inspected = "no" if not counts else "partial" if uninspected or catch_all else "yes"
+            mode = NOT_INSPECTED if not counts else next(iter(counts)) if len(counts) == 1 else MIXED
         out.append(
             {
                 "host": host,
                 "auto_domain": auto_domain(host),
                 "config_mode": sites.host_mode(modes, host),
-                "inspected": "no" if len(uninspected) == len(routers) else "partial" if uninspected else "yes",
+                "inspected": inspected,
                 "uninspected_routers": uninspected,
-                "mode": NOT_INSPECTED if not counts else next(iter(counts)) if len(counts) == 1 else MIXED,
+                "uninspected_catch_all": catch_all,
+                "mode": mode,
                 "modes": counts,
                 "routers": routers,
             }
@@ -194,4 +323,19 @@ def group(
         info["routers"] = len(used.get(name, ()))
         info["ignored"] = own_ignored.get(name, [])
         described[name] = info
-    return out, described
+    tcp: list[TcpRouter] = [
+        {
+            "name": str(item.get("name", "")),
+            "provider": str(item.get("provider", "")),
+            "rule": str(item.get("rule", "")),
+            "entrypoints": [str(e) for e in item.get("entryPoints") or []],
+            "status": str(item.get("status", "")),
+        }
+        for item in tcp_routers or []
+    ]
+    return {
+        "discovered": out,
+        "unhosted_routers": unhosted,
+        "tcp_routers": sorted(tcp, key=lambda r: r["name"]),
+        "middlewares": described,
+    }

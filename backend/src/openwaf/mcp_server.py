@@ -132,7 +132,10 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         """Sites with settings, plus hosts discovered from the Traefik API: one entry per host with its Traefik
         routers (one per entrypoint, e.g. web + websecure). `inspected` is yes / partial / no - partial means some
         router for the host has no inspecting OpenWAF middleware (`uninspected_routers`: requests there are not
-        checked). `mode` is the mode of the inspected routers ("mixed" when they differ, "none" when nothing inspects).
+        checked), or an uninspected router without a fixed host (catch-all, PathPrefix-only, HostRegexp) can take
+        its requests (`uninspected_catch_all`); `unknown` when the middlewares could not be read. Routers without a
+        fixed host are in `unhosted_routers`, TCP routers (never inspected by the HTTP plugin) in `tcp_routers`.
+        `mode` is the mode of the inspected routers ("mixed" when they differ, "none" when nothing inspects).
         Per router: the per-app settings from its own settingsOnly middlewares (Traefik / Docker labels): what is
         applied and what is ignored and why (openwaf.yml `labels:` policy). `middlewares` lists the OpenWAF
         middlewares in Traefik with their own options once (failOpen, errorStatus, timeoutMillis, ... of the

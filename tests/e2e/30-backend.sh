@@ -26,6 +26,11 @@ sites_partial() {
       and ([.routers[].name] == ["app@docker", "web-app@docker"])' >/dev/null &&
     ow sites | grep -q 'app.localhost .*2 routers, PARTIAL: not inspected: app@docker'
 }
+sites_unhosted() { # Traefik's own routers (api@internal, ...) listed, marked internal, never counted against a host
+  ow --json sites | jq -e '([.unhosted_routers[] | select(.internal)] | length > 0)
+    and ([.discovered[].uninspected_catch_all[]] | length == 0)' >/dev/null &&
+    ow sites | grep -q 'routers without a fixed host'
+}
 sites_middlewares() {
   ow --json sites | jq -e '.middlewares["waf@file"] | .settings_only == false and .fail_open == false
     and .error_status == 502 and .routers > 1' >/dev/null &&
@@ -52,6 +57,7 @@ check "sites discovered from the Traefik API" sites_discovered
 check "sites: one entry per host" sites_one_per_host
 check "sites: host with an uninspected router is partial" sites_partial
 check "sites: middleware options once, not as per-app labels" sites_middlewares
+check "sites: routers without a fixed host listed (Traefik internal ones not counted)" sites_unhosted
 expect "block site: SQLi blocked"           403 $A "$U/$SQLI_QS"
 expect "monitor site: SQLi let through"     200 $MON "$U/$SQLI_QS"
 expect "monitor site: normal page"          200 $MON "$U/"

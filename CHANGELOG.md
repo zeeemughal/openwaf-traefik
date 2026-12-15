@@ -19,6 +19,14 @@ All notable changes to this project are documented here. The format is based on
   entrypoint middleware's `failOpen` (and `errorStatus`, `timeoutMillis`, `maxBodyBytes`, `skipStaticFiles`,
   `engineKeyFile`) is listed once in the new top-level `middlewares` section, with how many routers use it and
   which of its own settings the `labels:` policy ignores. Inline `engineKey` values are never reported.
+- **Routers without a fixed host** (HostRegexp, PathPrefix-only, catch-all) are listed (`unhosted_routers`, CLI,
+  UI) with the same inspected / not inspected verdict. An uninspected one makes every host it can serve `partial`
+  (`uninspected_catch_all`): hosts with a router on one of its entrypoints, and hosts its HostRegexp matches. The UI
+  warning names it. Traefik's own routers (provider `internal`) are listed but never count; disabled routers do not
+  count. **TCP routers** are listed as "not inspected by OpenWAF" (`tcp_routers`).
+- Router status (`enabled` / `warning` / `disabled`) is shown in the CLI and UI.
+- When the OpenWAF middlewares cannot be read from Traefik, the hosts are still listed with inspection `unknown`.
+- `middlewares[].waf_url` never includes user / password.
 - Dokploy's generated domains (`*.sslip.io`, `*.traefik.me`, `*.nip.io`) are listed like any other host, marked
   `auto_domain` ("auto domain" in the UI).
 - API shape change (0.1.x, no compatibility promise yet): `discovered[]` entries no longer have `router`,

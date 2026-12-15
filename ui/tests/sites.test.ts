@@ -34,6 +34,7 @@ function site(
     config_mode: 'block',
     inspected: uninspected.length === routers.length ? 'no' : uninspected.length ? 'partial' : 'yes',
     uninspected_routers: uninspected,
+    uninspected_catch_all: [],
     mode: 'block',
     modes: { block: routers.length - uninspected.length },
     routers,
@@ -50,6 +51,8 @@ function data(discovered: DiscoveredSite[], middlewares: SitesData['middlewares'
     discovered,
     discovery: 'ok',
     middlewares,
+    unhosted_routers: [],
+    tcp_routers: [],
     labels_policy: { allowed: true, stricter_only: false, exclude_rules: [] },
   } as SitesData;
 }
@@ -116,7 +119,7 @@ describe('Sites: discovered hosts', () => {
     expect(screen.getAllByRole('link', { name: 'both.example.com' })).toHaveLength(1); // not one per router
     expect(within(hostRow('both.example.com')).getByText('all 2 routers')).toBeTruthy();
     const half = hostRow('half.example.com');
-    expect(within(half).getByText('partial: 1 of 2 not inspected')).toBeTruthy();
+    expect(within(half).getByText('partial: 1 router not inspected')).toBeTruthy();
     expect(within(half).getByText('not inspected: half-bare@docker')).toBeTruthy();
     const warning = screen.getByText('1 host not fully inspected:').parentElement as HTMLElement;
     expect(warning.textContent).toContain('half.example.com');
@@ -163,6 +166,7 @@ describe('Sites: discovered hosts', () => {
     const bare = within(routers).getByText('half-bare@docker').closest('tr') as HTMLElement;
     expect(within(bare).getByText('not inspected')).toBeTruthy();
     expect(within(bare).getAllByText('none')).toHaveLength(2); // mode none, no labels
+    expect(within(bare).getByText('enabled')).toBeTruthy(); // the router's status
     expect(within(routers).getByText('half-web@docker')).toBeTruthy();
     await fireEvent.click(toggle);
     expect(screen.queryByRole('table', { name: 'Routers of half.example.com' })).toBeNull();
@@ -185,5 +189,80 @@ describe('Sites: discovered hosts', () => {
     expect(container.querySelector('svg')).toBeNull();
     expect(container.querySelector('[onerror],[onload]')).toBeNull();
     expect(xssRan()).toBe(false);
+  });
+
+  it('routers without a fixed host and TCP routers: listed, an uninspected catch-all raises the warning', async () => {
+    const catchAll = router('catchall@docker', {
+      ...UNINSPECTED,
+      entrypoints: ['web'],
+      rule: 'PathPrefix(`/`)',
+      kind: 'catch-all',
+      internal: false,
+    });
+    const acme = router('acme-http@internal', {
+      ...UNINSPECTED,
+      provider: 'internal',
+      entrypoints: ['web'],
+      rule: 'PathPrefix(`/.well-known/acme-challenge/`)',
+      kind: 'path',
+      internal: true,
+    });
+    const a = site('a.example.com', [router('a@docker')], {
+      inspected: 'partial',
+      uninspected_catch_all: ['catchall@docker'],
+    });
+    fakeBackend({
+      'GET /api/sites': {
+        ...data([a], MIDDLEWARES),
+        unhosted_routers: [acme, catchAll],
+        tcp_routers: [
+          {
+            name: 'db@docker',
+            provider: 'docker',
+            rule: 'HostSNI(`*`)',
+            entrypoints: ['pg'],
+            status: 'enabled',
+          },
+        ],
+      },
+    });
+    render(Sites);
+    await screen.findByRole('link', { name: 'a.example.com' });
+    expect(within(hostRow('a.example.com')).getByText('not inspected: catchall@docker')).toBeTruthy();
+    const banner = screen.getByText('1 router without a fixed host not inspected:')
+      .parentElement as HTMLElement;
+    expect(banner.textContent).toContain('catchall@docker (web)');
+    expect(banner.textContent).not.toContain('acme-http@internal'); // Traefik's own router does not count
+    const unhosted = screen.getByRole('table', { name: 'Routers without a fixed host' });
+    const row = within(unhosted).getByText('catchall@docker').closest('tr') as HTMLElement;
+    expect(within(row).getByText('catch-all')).toBeTruthy();
+    expect(within(row).getByText('not inspected')).toBeTruthy();
+    expect(within(unhosted).getByText('Traefik internal')).toBeTruthy();
+    const tcp = screen.getByRole('table', { name: 'TCP routers' });
+    expect(within(tcp).getByText('db@docker')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'TCP routers (not inspected by OpenWAF)' })).toBeTruthy();
+  });
+
+  it('unknown inspection when the middlewares could not be read: hosts still listed', async () => {
+    const u = site(
+      'u.example.com',
+      [router('u@docker', { inspected: null, inspected_by: '', mode: 'unknown', labels: undefined })],
+      {
+        inspected: 'unknown',
+        mode: 'unknown',
+        modes: {},
+      },
+    );
+    fakeBackend({
+      'GET /api/sites': {
+        ...data([u]),
+        discovery: 'error: OpenWAF middlewares not readable, inspection unknown: reset',
+      },
+    });
+    render(Sites);
+    await screen.findByRole('link', { name: 'u.example.com' });
+    expect(screen.getByRole('alert').textContent).toContain('OpenWAF middlewares not readable');
+    expect(within(hostRow('u.example.com')).getAllByText('unknown')).toHaveLength(2);
+    expect(screen.queryByText(/not fully inspected/)).toBeNull();
   });
 });

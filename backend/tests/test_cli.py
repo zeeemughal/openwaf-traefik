@@ -101,7 +101,7 @@ def test_renderers():
                 "routers": [
                     {"name": "a-bare@docker", "entrypoints": ["bare"], "inspected": False, "mode": "none"},
                     {"name": "a-web@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
-                     "mode": "off"},
+                     "mode": "off", "status": "enabled"},
                     {"name": "b-web@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
                      "mode": "monitor", "labels": {"inspected_by": "waf@file", "settings_from": ["s@docker"],
                                                    "requested": {"mode": "monitor"}, "applied": {"mode": "monitor"},
@@ -112,7 +112,20 @@ def test_renderers():
              "uninspected_routers": [], "mode": "block", "modes": {"block": 1},
              "routers": [{"name": "x@docker", "entrypoints": ["web"], "inspected": True, "inspected_by": "waf@file",
                           "mode": "block"}]},
+            {"host": "u.example.com", "inspected": "unknown", "uninspected_routers": [], "mode": "unknown",
+             "modes": {}, "routers": [{"name": "u@docker", "entrypoints": ["web"], "inspected": None,
+                                       "mode": "unknown", "status": "enabled"}]},
+            {"host": "c.example.com", "inspected": "partial", "uninspected_routers": [],
+             "uninspected_catch_all": ["all@docker"], "mode": "block", "modes": {"block": 1},
+             "routers": [{"name": "c@docker", "entrypoints": ["web"], "inspected": True, "mode": "block"}]},
         ],
+        "unhosted_routers": [
+            {"name": "all@docker", "entrypoints": ["web"], "status": "enabled", "inspected": False, "mode": "none",
+             "rule": "PathPrefix(`/`)", "kind": "catch-all", "internal": False},
+            {"name": "acme@internal", "entrypoints": ["web"], "status": "enabled", "inspected": False, "mode": "none",
+             "rule": "PathPrefix(`/.well-known/acme-challenge/`)", "kind": "path", "internal": True},
+        ],
+        "tcp_routers": [{"name": "db@docker", "entrypoints": ["pg"], "status": "enabled", "rule": "HostSNI(`*`)"}],
         "middlewares": {
             "waf@file": {"settings_only": False, "fail_open": True, "error_status": 502, "engine_key_file": "/k",
                          "settings": {"fail_open": True}, "routers": 3},
@@ -128,8 +141,16 @@ def test_renderers():
         "a.example.com                    mixed (monitor 1, off 1) 3 routers, PARTIAL: not inspected: a-bare@docker"
         in (text)
     )
-    assert "    router a-bare@docker entrypoints=bare: NOT INSPECTED" in text
-    assert "    router a-web@docker entrypoints=web: off by waf@file" in text
+    assert "    router a-bare@docker entrypoints=bare status=?: NOT INSPECTED" in text
+    assert "    router a-web@docker entrypoints=web status=enabled: off by waf@file" in text
+    assert "routers without a fixed host" in text
+    assert "  router all@docker entrypoints=web status=enabled: NOT INSPECTED [catch-all] rule=PathPrefix(`/`)" in text
+    assert "  router acme@internal entrypoints=web status=enabled: NOT INSPECTED [Traefik internal]" in text
+    assert "TCP routers (not inspected by OpenWAF" in text
+    assert "  db@docker entrypoints=pg status=enabled rule=HostSNI(`*`)" in text
+    assert "u.example.com                    unknown  1 router, inspection UNKNOWN" in text
+    assert "    router u@docker entrypoints=web status=enabled: inspection unknown" in text
+    assert "c.example.com                    block    1 router, PARTIAL: not inspected: all@docker" in text
     assert "      labels from s@docker: applied mode=monitor" in text
     assert "x-203-0-113-9.sslip.io           block    1 router, all inspected (auto domain)" in text
     assert "  waf@file: inspects failOpen=true errorStatus=502 (3 routers)" in text

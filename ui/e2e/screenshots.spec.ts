@@ -251,6 +251,7 @@ function site(host: string, routers: ReturnType<typeof router>[], extra: Record<
     config_mode: 'block',
     inspected: uninspected.length === routers.length ? 'no' : uninspected.length ? 'partial' : 'yes',
     uninspected_routers: uninspected,
+    uninspected_catch_all: [],
     mode: names.length === 0 ? 'none' : names.length === 1 ? names[0] : 'mixed',
     modes,
     routers,
@@ -449,6 +450,30 @@ async function mockApi(page: Page) {
         discovered: DISCOVERED,
         discovery: 'ok',
         middlewares: MIDDLEWARES,
+        unhosted_routers: [
+          {
+            name: 'acme-http@internal',
+            provider: 'internal',
+            rule: 'PathPrefix(`/.well-known/acme-challenge/`)',
+            kind: 'path',
+            entrypoints: ['web'],
+            status: 'enabled',
+            middlewares: [],
+            inspected: false,
+            inspected_by: '',
+            mode: 'none',
+            internal: true,
+          },
+        ],
+        tcp_routers: [
+          {
+            name: 'postgres-db@docker',
+            provider: 'docker',
+            rule: 'HostSNI(`*`)',
+            entrypoints: ['postgres'],
+            status: 'enabled',
+          },
+        ],
         labels_policy: CONFIG.labels,
       });
     }

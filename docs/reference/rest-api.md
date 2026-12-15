@@ -37,6 +37,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
       "config_mode": "block",
       "inspected": "partial",
       "uninspected_routers": ["shop-internal@docker"],
+      "uninspected_catch_all": [],
       "mode": "block",
       "modes": {"block": 2},
       "routers": [
@@ -48,6 +49,15 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
                     "ignored": []}}
       ]
     }
+  ],
+  "unhosted_routers": [
+    {"name": "files@docker", "provider": "docker", "rule": "PathPrefix(`/files`)", "kind": "path",
+     "entrypoints": ["web"], "status": "enabled", "middlewares": [], "inspected": false, "inspected_by": "",
+     "mode": "none", "internal": false}
+  ],
+  "tcp_routers": [
+    {"name": "db@docker", "provider": "docker", "rule": "HostSNI(`*`)", "entrypoints": ["postgres"],
+     "status": "enabled"}
   ],
   "middlewares": {
     "openwaf@file": {"provider": "file", "settings_only": false, "waf_url": "http://openwaf-engine:8080",
@@ -61,7 +71,18 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 
 - One entry per host (lower-case, no port or trailing dot); Traefik reports one router per entrypoint.
 - `inspected`: `yes` (every router goes through an inspecting OpenWAF middleware), `partial` (some do not:
-  `uninspected_routers` - requests through them are not checked), `no`.
+  `uninspected_routers` - requests through them are not checked; or `uninspected_catch_all`, see below), `no`,
+  `unknown` (the OpenWAF middlewares could not be read from Traefik: `discovery` says why, the hosts are still
+  listed). Disabled routers are listed with their `status` but do not count.
+- `unhosted_routers`: HTTP routers without a fixed host (`kind`: `HostRegexp`, `path` - PathPrefix / Path only,
+  `catch-all` - no rule or `PathPrefix(`/`)`, `other`). Traefik picks a router by rule priority, so such a router
+  can take requests for other hosts. An enabled, uninspected one makes a host `partial` (named in
+  `uninspected_catch_all`) when the host has an active router on one of its entrypoints, or when its HostRegexp
+  matches the host (any entrypoint; a regex the backend cannot read counts as matching). Traefik's own routers
+  (provider `internal`: API, dashboard, ACME challenge, redirections) are listed with `internal: true` and never
+  count.
+- `tcp_routers`: TCP routers - the plugin sees HTTP only, so they are never inspected.
+- `waf_url` is shown without user / password.
 - `mode`: the mode of the inspected routers, `mixed` when they differ (`modes` counts routers per mode), `none` when
   nothing inspects. `config_mode`: the mode `openwaf.yml` gives the host.
 - `auto_domain`: a generated wildcard-DNS name (`*.sslip.io`, `*.traefik.me`, `*.nip.io`), e.g. Dokploy's.

@@ -174,10 +174,21 @@ export interface DiscoveredRouter {
   entrypoints: string[];
   status?: string;
   middlewares: string[];
-  inspected: boolean;
+  inspected: boolean | null; // null: the OpenWAF middlewares could not be read
   inspected_by: string;
-  mode: string; // block | monitor | off, "none" when not inspected
+  mode: string; // block | monitor | off, "none" when not inspected, "unknown"
   labels?: ChainLabels; // per-app settings from the router's own settingsOnly middlewares
+  rule?: string; // routers without a fixed host only
+  kind?: string; // HostRegexp | path | catch-all | other
+  internal?: boolean; // Traefik's own router: does not count
+}
+
+export interface TcpRouter {
+  name: string;
+  provider: string;
+  rule: string;
+  entrypoints: string[];
+  status: string;
 }
 
 /** A discovered host with all its routers and a worst-case summary. */
@@ -185,8 +196,9 @@ export interface DiscoveredSite {
   host: string;
   auto_domain: boolean; // *.sslip.io / *.traefik.me / *.nip.io (Dokploy's generated domains)
   config_mode: string; // the mode openwaf.yml gives the host
-  inspected: 'yes' | 'partial' | 'no';
+  inspected: 'yes' | 'partial' | 'no' | 'unknown';
   uninspected_routers: string[];
+  uninspected_catch_all: string[]; // uninspected routers without a fixed host that can take its requests
   mode: string; // the inspected routers' mode, "mixed" or "none"
   modes: Record<string, number>;
   routers: DiscoveredRouter[];
@@ -215,6 +227,8 @@ export interface Sites {
   discovered: DiscoveredSite[];
   discovery: string; // off | ok | error: ...
   middlewares: Record<string, OpenWafMiddleware>;
+  unhosted_routers: DiscoveredRouter[];
+  tcp_routers: TcpRouter[];
   labels_policy: LabelsPolicy;
 }
 

@@ -191,7 +191,23 @@ def render_inspection(site: dict[str, Any]) -> str:
         return f"{routers}, all inspected"
     if site["inspected"] == "no":
         return f"{routers}, NOT INSPECTED"
-    return f"{routers}, PARTIAL: not inspected: {', '.join(site['uninspected_routers'])}"
+    if site["inspected"] == "unknown":
+        return f"{routers}, inspection UNKNOWN (OpenWAF middlewares not readable)"
+    names = [*site.get("uninspected_routers", []), *site.get("uninspected_catch_all", [])]
+    return f"{routers}, PARTIAL: not inspected: {', '.join(names)}"
+
+
+def render_router(router: dict[str, Any], indent: str = "    ") -> str:
+    if router.get("inspected") is None:
+        state = "inspection unknown"
+    else:
+        state = router["mode"] if router.get("inspected") else "NOT INSPECTED"
+    by = f" by {router['inspected_by']}" if router.get("inspected_by") else ""
+    status = router.get("status") or "?"
+    return (
+        f"{indent}router {router['name']} entrypoints={','.join(router.get('entrypoints') or [])} "
+        f"status={status}: {state}{by}"
+    )
 
 
 def render_middleware(name: str, info: dict[str, Any]) -> str:
@@ -230,12 +246,23 @@ def render_sites(result: dict[str, Any]) -> str:
         auto = " (auto domain)" if site.get("auto_domain") else ""
         lines.append(f"  {site['host']:<32} {render_host_mode(site):<8} {render_inspection(site)}{auto}")
         for router in site["routers"]:
-            state = router["mode"] if router.get("inspected") else "NOT INSPECTED"
-            by = f" by {router['inspected_by']}" if router.get("inspected_by") else ""
-            lines.append(
-                f"    router {router['name']} entrypoints={','.join(router.get('entrypoints') or [])}: {state}{by}"
-            )
+            lines.append(render_router(router))
             lines += render_labels(router.get("labels") or {}, indent="      ")
+    unhosted = result.get("unhosted_routers") or []
+    if unhosted:
+        lines.append("routers without a fixed host (they can take requests for any host on their entrypoints):")
+        for router in unhosted:
+            kind = "Traefik internal" if router.get("internal") else router.get("kind", "")
+            lines.append(render_router(router, indent="  ") + f" [{kind}] rule={router.get('rule') or '-'}")
+            lines += render_labels(router.get("labels") or {}, indent="    ")
+    tcp = result.get("tcp_routers") or []
+    if tcp:
+        lines.append("TCP routers (not inspected by OpenWAF: the plugin sees HTTP only):")
+        lines += [
+            f"  {r['name']} entrypoints={','.join(r.get('entrypoints') or [])} status={r.get('status') or '?'} "
+            f"rule={r.get('rule') or '-'}"
+            for r in tcp
+        ]
     middlewares = result.get("middlewares") or {}
     if middlewares:
         lines.append("OpenWAF middlewares in Traefik (their own options, for every router they are on):")

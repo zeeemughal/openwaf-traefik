@@ -62,7 +62,7 @@ ROUTERS = [
 @pytest.fixture
 def result(basic_config, monkeypatch):
     def fetch(url, timeout=5.0, auth=""):
-        return MIDDLEWARES if "/middlewares" in url else ROUTERS
+        return MIDDLEWARES if "/middlewares" in url else [] if "/tcp/" in url else ROUTERS
 
     monkeypatch.setattr(discovery, "http_get_json", fetch)
     basic_config.traefik_api = "http://traefik:8080"
@@ -162,7 +162,9 @@ def test_settings_instance_fail_open_is_a_label(basic_config, monkeypatch):
     ]
     routers = [router("x@docker", "Host(`x.example.com`)", ["bare"], ["open@docker", "openwaf@file"])]
     monkeypatch.setattr(
-        discovery, "http_get_json", lambda url, timeout=5.0, auth="": middlewares if "middlewares" in url else routers
+        discovery,
+        "http_get_json",
+        lambda url, timeout=5.0, auth="": middlewares if "middlewares" in url else [] if "/tcp/" in url else routers,
     )
     basic_config.traefik_api = "http://traefik:8080"
     labels = Service(basic_config).sites()["discovered"][0]["routers"][0]["labels"]
@@ -197,14 +199,16 @@ def test_group_without_routers(basic_config):
     from openwaf import config
 
     cfg = config.loads("mode: monitor\n")
-    sites, middlewares = hostgroups.group([], {"w@file": {"wafUrl": "http://x"}}, cfg)
-    assert sites == [] and middlewares["w@file"]["routers"] == 0
+    grouped = hostgroups.group([], {"w@file": {"wafUrl": "http://x"}}, cfg)
+    assert grouped["discovered"] == [] and grouped["unhosted_routers"] == [] and grouped["tcp_routers"] == []
+    assert grouped["middlewares"]["w@file"]["routers"] == 0
 
 
-def _sites(basic_config, monkeypatch, middlewares, routers, policy):
-    monkeypatch.setattr(
-        discovery, "http_get_json", lambda url, timeout=5.0, auth="": middlewares if "middlewares" in url else routers
-    )
+def _sites(basic_config, monkeypatch, middlewares, routers, policy, tcp=()):
+    def fetch(url, timeout=5.0, auth=""):
+        return middlewares if "middlewares" in url else list(tcp) if "/tcp/" in url else routers
+
+    monkeypatch.setattr(discovery, "http_get_json", fetch)
     basic_config.traefik_api = "http://traefik:8080"
     with open(basic_config.config_file, "a") as f:
         f.write(f"labels: {policy}\n")
@@ -250,3 +254,104 @@ def test_per_app_inspecting_instance(basic_config, monkeypatch):
     assert labels["inspected_by"] == "shop-waf@file"
     assert labels["settings_from"] == [] and labels["requested"] == {} and labels["applied"] == {}
     assert result["middlewares"]["shop-waf@file"]["settings"] == {"mode": "monitor"}
+
+
+def test_reviewer_probe_uninspected_catch_all_and_hostregexp(basic_config, monkeypatch):
+    """Review of #41, M1: Host(a.com) inspected on websecure, plus an uninspected PathPrefix(`/`) and
+    HostRegexp(`^.+$`) on web - a.com must not be "all inspected", and both routers are listed."""
+    routers = [
+        router("a@docker", "Host(`a.com`)", ["websecure"], ["openwaf@file"]),
+        router("catchall@docker", "PathPrefix(`/`)", ["web"]),
+        router("regexp@docker", "HostRegexp(`^.+$`)", ["web"]),
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    a = sites_of(result)["a.com"]
+    assert a["inspected"] == "partial" and a["uninspected_routers"] == []
+    assert a["uninspected_catch_all"] == ["regexp@docker"]  # matches a.com; the path router is on web only
+    unhosted = {r["name"]: r for r in result["unhosted_routers"]}
+    assert unhosted["catchall@docker"]["kind"] == "catch-all" and unhosted["catchall@docker"]["inspected"] is False
+    assert unhosted["regexp@docker"]["kind"] == "HostRegexp" and unhosted["regexp@docker"]["inspected"] is False
+    assert unhosted["catchall@docker"]["entrypoints"] == ["web"]
+
+
+def test_uninspected_unhosted_router_on_a_shared_entrypoint(basic_config, monkeypatch):
+    routers = [
+        router("a-web@docker", "Host(`a.example.com`)", ["web"], ["openwaf@file"]),
+        router("b-websecure@docker", "Host(`b.example.com`)", ["websecure"], ["openwaf@file"]),
+        router("files@docker", "PathPrefix(`/files`)", ["web"]),  # no host: takes /files of every host on web
+        router("hdr@docker", "Header(`X-Debug`, `1`) || PathPrefix(`/x`)", ["websecure"], ["openwaf@file"]),
+        router("other@docker", "HostRegexp(`^shop[.]`)", ["internal"]),  # does not match a / b, other entrypoint
+        router("acme-http@internal", "PathPrefix(`/.well-known/acme-challenge/`)", ["web"]),
+        router("off@docker", "PathPrefix(`/`)", ["websecure"]) | {"status": "disabled"},
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    found = sites_of(result)
+    assert found["a.example.com"]["inspected"] == "partial"
+    assert found["a.example.com"]["uninspected_catch_all"] == ["files@docker"]  # not Traefik's own acme router
+    assert found["b.example.com"]["inspected"] == "yes"  # hdr inspected, other no match, off disabled
+    unhosted = {r["name"]: r for r in result["unhosted_routers"]}
+    assert unhosted["acme-http@internal"]["internal"] and unhosted["files@docker"]["kind"] == "path"
+    assert unhosted["hdr@docker"]["kind"] == "other" and unhosted["hdr@docker"]["inspected"]
+    assert unhosted["off@docker"]["status"] == "disabled"
+    assert hostgroups.rule_kind("") == "catch-all"
+    assert hostgroups.rule_kind('PathPrefix("/")') == "catch-all"
+    # a v2-style regex Python cannot compile counts as matching (conservative)
+    assert hostgroups._regex_matches("HostRegexp(`{sub:[a-z]+(}.example.com`)", "a.example.com")
+
+
+def test_disabled_router_does_not_count(basic_config, monkeypatch):
+    routers = [
+        router("a@docker", "Host(`a.example.com`)", ["web"], ["openwaf@file"]),
+        router("a-old@docker", "Host(`a.example.com`)", ["bare"]) | {"status": "disabled"},
+    ]
+    a = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")["discovered"][0]
+    assert a["inspected"] == "yes" and a["uninspected_routers"] == []
+    assert [(r["name"], r["status"]) for r in a["routers"]] == [("a-old@docker", "disabled"), ("a@docker", "enabled")]
+
+
+def test_tcp_routers_are_listed(basic_config, monkeypatch):
+    tcp = [{"name": "db@docker", "rule": "HostSNI(`*`)", "entryPoints": ["postgres"], "provider": "docker",
+            "status": "enabled", "service": "db"}]  # fmt: skip
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, [], "{stricter_only: true}", tcp)
+    assert result["tcp_routers"] == [
+        {"name": "db@docker", "provider": "docker", "rule": "HostSNI(`*`)", "entrypoints": ["postgres"],
+         "status": "enabled"}
+    ]  # fmt: skip
+
+
+def test_waf_url_credentials_are_stripped(basic_config, monkeypatch):
+    middlewares = [{"name": "w@file", "plugin": {"openwaf": {**ENTRY, "wafUrl": "http://user:s3cret@engine:8080/x"}}}]
+    result = _sites(basic_config, monkeypatch, middlewares, [], "{stricter_only: true}")
+    assert result["middlewares"]["w@file"]["waf_url"] == "http://engine:8080/x"
+    assert "s3cret" not in json.dumps(result)
+    assert hostgroups.strip_userinfo("http://engine:8080") == "http://engine:8080"
+
+
+def test_hosts_listed_when_middlewares_unreadable(basic_config, monkeypatch):
+    """Review of #41, L2: the inventory survives a failing /api/http/middlewares; verdicts are unknown."""
+
+    def fetch(url, timeout=5.0, auth=""):
+        if "middlewares" in url:
+            raise ConnectionResetError("reset")
+        return [] if "/tcp/" in url else ROUTERS
+
+    monkeypatch.setattr(discovery, "http_get_json", fetch)
+    basic_config.traefik_api = "http://traefik:8080"
+    result = Service(basic_config).sites()
+    assert result["discovery"].startswith("error: OpenWAF middlewares not readable")
+    both = sites_of(result)["both.example.com"]
+    assert both["inspected"] == "unknown" and both["mode"] == "unknown"
+    assert {r["inspected"] for r in both["routers"]} == {None}
+    assert result["middlewares"] == {}
+
+
+def test_tcp_failure_is_not_fatal(basic_config, monkeypatch):
+    def fetch(url, timeout=5.0, auth=""):
+        if "/tcp/" in url:
+            raise ConnectionResetError("reset")
+        return MIDDLEWARES if "middlewares" in url else ROUTERS
+
+    monkeypatch.setattr(discovery, "http_get_json", fetch)
+    basic_config.traefik_api = "http://traefik:8080"
+    result = Service(basic_config).sites()
+    assert result["discovery"] == "ok" and result["tcp_routers"] == [] and result["discovered"]
