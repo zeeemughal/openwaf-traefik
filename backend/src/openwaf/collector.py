@@ -331,9 +331,10 @@ def _context_rule(message: Message | dict[str, Any]) -> bool:
     return any(t in CONTEXT_TAGS for t in message.get("tags") or [])
 
 
-def _crs_rule(message: Message | dict[str, Any]) -> bool:
+def _inbound_crs_rule(message: Message | dict[str, Any]) -> bool:
+    """A CRS request rule (911000-949999): the ones the inbound anomaly score adds up (`score` in classify)."""
     rule_id = str(message.get("id") or "")
-    return len(rule_id) == 6 and rule_id.startswith("9")
+    return rule_id.isdigit() and 911000 <= int(rule_id) < 950000
 
 
 def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:
@@ -385,13 +386,14 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
             pool = [m for m in real if not m["id"].startswith("41")] or real
 
         # another rule seen together with a network / country / list rule describes the event. OpenWAF's own rules
-        # (rate limit, body limit, ...), 200005 (not fully inspected) and custom rules always do; CRS rules (9xxxxx)
-        # only when they are an attack: the anomaly score reaches the site's inbound threshold, or the CRS blocked
-        # (as in OpenWAF for aaPanel). Below it, CRS matches are noise the network rule happened to let through: the
-        # event stays the network rule's (the CRS rule ids remain in rule_ids / Explain)
+        # (rate limit, body limit, ...), 200005 (not fully inspected), custom rules and the CRS response rules
+        # (95xxxx, e.g. data leakage: the response itself leaked something) always do. CRS request rules
+        # (911000-949999) only when they are an attack: their anomaly score reaches the site's inbound threshold, or
+        # the CRS blocked (as in OpenWAF for aaPanel). Below it, they are noise the network rule happened to let
+        # through: the event stays the network rule's (the CRS rule ids remain in rule_ids / Explain)
         attacks = [m for m in pool if not _context_rule(m)]
         attack_level = (
-            any(not _crs_rule(m) for m in attacks)
+            any(not _inbound_crs_rule(m) for m in attacks)
             or score >= sites.host_threshold(modes, host)
             or (intercepted and blocker in ("949110", "959100"))
         )

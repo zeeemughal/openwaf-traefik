@@ -7,7 +7,7 @@ GO_IMAGE ?= golang:1.22
 UI      := ui
 NPM     := npm --prefix $(UI)
 
-.PHONY: help setup lint lint-ui fmt test test-backend test-plugin test-ui e2e e2e-ui screenshots lock all clean
+.PHONY: help setup lint lint-ui fmt test test-backend test-plugin test-ui e2e e2e-ui screenshots lock bundle all clean
 
 help:
 	@echo "make setup   - virtualenv with the backend + dev tools, UI dependencies (npm ci), pre-commit hooks"
@@ -18,6 +18,7 @@ help:
 	@echo "make e2e-ui  - the web UI in a real browser (Playwright, chromium) against the e2e stack + UI container"
 	@echo "make screenshots - docs/img/ui/*.png from the UI with a mocked API (made-up data)"
 	@echo "make lock    - regenerate backend/requirements*.lock (hashed)"
+	@echo "make bundle  - release asset dist/openwaf-traefik-<version>.tar.gz + .sha256 (REF=v0.1.3; default HEAD)"
 	@echo "make all     - lint + test + e2e"
 
 setup:
@@ -77,3 +78,6 @@ all: lint test e2e e2e-ui
 clean:
 	rm -rf $(VENV) tests/e2e/run $(BACKEND)/.pytest_cache $(BACKEND)/.mypy_cache $(BACKEND)/.ruff_cache \
 		$(UI)/node_modules $(UI)/dist $(UI)/test-results $(UI)/playwright-report
+
+bundle:
+	tools/release-bundle.sh $(or $(REF),HEAD) dist

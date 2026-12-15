@@ -58,6 +58,11 @@ jobs:
           persist-credentials: false
       - name: shellcheck
         run: shellcheck -x engine/watcher.sh deploy/*.sh tests/e2e/*.sh tools/*.sh tools/*/*.sh
+      - name: release bundle (versions agree, the archive builds and lists the install files)
+        run: |
+          tools/release-bundle.sh HEAD dist
+          tar -tzf dist/openwaf-traefik-*.tar.gz | grep -E '/deploy/docker-compose\.yml$|/engine/waf-vhosts\.conf$|/plugin/\.traefik\.yml$'
+          (cd dist && sha256sum -c openwaf-traefik-*.tar.gz.sha256)
   plugin-catalog:
     # The plugin catalog repo (github.com/zeeemughal/traefik-openwaf) is built from plugin/ by
     # tools/sync-plugin-repo.sh. Fails when the generated tree is broken; differences to the published repo are a

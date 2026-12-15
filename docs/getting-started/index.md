@@ -28,7 +28,7 @@ Both take the same steps:
 
 1. **Make a folder for the [engine key](../guides/engine-key.md)** inside Traefik's dynamic configuration directory.
 2. **Start the engine and the backend** next to Traefik (`deploy/docker-compose.yml`, released images
-   `ghcr.io/zeeemughal/openwaf-backend:0.1.2` and `openwaf-ui:0.1.2`), then `openwaf apply` creates the key.
+   `ghcr.io/zeeemughal/openwaf-backend:0.1.3` and `openwaf-ui:0.1.3`), then `openwaf apply` creates the key.
 3. **Switch to monitor mode** if the server has real visitors: attacks are logged, not blocked.
 4. **Give Traefik the plugin and the middleware** (with `engineKeyFile`), and turn it on for the entrypoints
    (`web`, `websecure`).

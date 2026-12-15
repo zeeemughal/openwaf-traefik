@@ -44,7 +44,7 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.2
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.3
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -107,6 +107,11 @@ start (its internal router starts before the file provider has loaded); ignore t
 
 ## Upgrading from 0.1.2 to 0.1.3
 
+The [steps](#steps) as usual: `git checkout v0.1.3`, `wafc pull`, `wafc up -d` (re-creates the backend and the UI),
+`openwaf apply`. The engine and the plugin did not change: `up -d` does not re-create the engine and no Traefik
+restart is needed (skip the `--force-recreate` line, unless your engine was not re-created since 0.1.1 - see
+`network_exempt_paths` below). Before and after, check these:
+
 - **The REST API (and MCP over HTTP) listen on a Unix socket** shared with the web UI container
   (`openwaf-sockets` volume) instead of the `openwaf-ui` network. `OPENWAF_LISTEN_HOST=openwaf-api` and
   `OPENWAF_MCP_HOST=openwaf-api` in `deploy/.env` are no longer used - remove them. `docker compose ... up -d`
@@ -114,8 +119,15 @@ start (its internal router starts before the file provider has loaded); ignore t
   with your own setup, set `OPENWAF_LISTEN_SOCKET=` (empty) in `.env`.
 - REST API: `DELETE /api/ip/{list}/{ip}` and `DELETE /api/rate-limits/{name}` are now `DELETE /api/ip/{list}?ip=...`
   and `DELETE /api/rate-limits?name=...` (update your own scripts; the UI, CLI and MCP need nothing).
+- **`GET /api/sites` (and `openwaf sites --json`, the MCP `sites` tool) changed shape:** one entry per host in
+  `discovered[]`, with its Traefik routers in `routers[]`; `router`, `entrypoints`, `middlewares` and `labels` are no
+  longer at the top level of an entry. New: `unhosted_routers`, `tcp_routers` and the top-level `middlewares`.
+  Scripts that read the old fields need updating (0.1.x makes no compatibility promise yet).
 - The dashboard can now be published on a domain: [Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain)
-  (it replaces the hand-written Traefik labels of earlier versions' "Remote access" section).
+  (`OPENWAF_UI_DOMAIN` + `docker-compose.ui-public.yml`; it replaces the hand-written Traefik labels of earlier
+  versions' "Remote access" section). With `OPENWAF_UI_DOMAIN` set the backend needs an API token of 32 or more
+  characters, and every compose command must name the override file too (put it in `wafc`). Without it nothing
+  changes: the SSH tunnel as before.
 
 - **`countries.exempt_paths` becomes `network_exempt_paths`** (top level), shared by the country, Tor / VPN /
   datacenter and direct-IP rules - so Let's Encrypt keeps renewing with network blocks on. It moves automatically on
@@ -126,9 +138,13 @@ start (its internal router starts before the file provider has loaded); ignore t
   The exemption relies on the engine's raw-path check: an engine not re-created since 0.1.1 exempts nothing (see
   the `--force-recreate openwaf-engine` step [above](#steps)).
 - **Log events:** the first collector runs after the upgrade re-derive the category, rule, `network` and `tags` of
-  stored events (in batches; the action and score stay).
+  stored events, with your current global and per-site inbound thresholds (at most 20,000 events or 1.5 s per run, every 10 s
+  by default: a million events take about 10 minutes; the action and score stay). The Logs page and `openwaf logs`
+  work meanwhile; older events show their old category until they are converted.
 - **Rolling back to 0.1.2:** rename `network_exempt_paths` back to `countries.exempt_paths` in `openwaf.yml` first
-  (0.1.2 refuses the new key). The events database keeps working (0.1.2 ignores the new columns).
+  (0.1.2 refuses the new key). With the web UI, set `OPENWAF_LISTEN_HOST=openwaf-api` (and `OPENWAF_MCP_HOST` if you
+  used it) in `deploy/.env` again, and stop using `docker-compose.ui-public.yml`. The events database keeps working
+  (0.1.2 ignores the new columns).
 
 ## Upgrading from 0.1.1 to 0.1.2
 
@@ -160,7 +176,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.2` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.3` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints

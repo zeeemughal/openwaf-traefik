@@ -363,3 +363,35 @@ def test_backfill_v3_redoes_rows_v2_already_converted(settings):
     conn.close()
     events = collector.query(settings.db_file, action="all", limit=10)
     assert sorted(e["category"] for e in events) == ["Datacenter"] * 4 + ["SQL injection"]
+
+
+# Re-review of #45, L-3: CRS response rules (95xxxx) never add to the inbound score, so the inbound threshold does not
+# gate them - data leakage seen with a network rule is the event (as before #45)
+LEAK = msg("951220", "SQL Information Leakage", ["attack-disclosure", "paranoia-level/1"], severity="ERROR")
+
+
+def test_outbound_rules_with_a_network_rule_are_the_event():
+    _label, category, rule_id, _msg, rule_ids, score, network, _tags = collector.classify(
+        entry([ANON["datacenter"], LEAK], intercepted=False), MODES
+    )
+    assert (category, rule_id, score, network) == ("Data leakage", "951220", 0, "datacenter")
+    assert rule_ids == "4107053,951220"
+    # country + Tor, monitored: the same
+    e = entry([COUNTRY, ANON["tor"], LEAK], intercepted=False)
+    assert collector.classify(e, MODES)[1:3] == ("Data leakage", "951220")
+    # with request noise under the threshold too: the leak (the noise does not decide)
+    warning = msg("920350", "Host header is a numeric IP address", ["attack-protocol"], severity="WARNING")
+    e = entry([ANON["vpn"], warning, LEAK], intercepted=False)
+    assert collector.classify(e, MODES)[1:3] == ("Data leakage", "951220")
+    # request noise alone stays the network event (L1), and the backfill gives the same answers
+    e = entry([ANON["vpn"], warning], intercepted=False)
+    assert collector.classify(e, MODES)[1] == "VPN"
+
+
+def test_backfill_gives_data_leakage_too(settings):
+    old_database(settings.db_file, [entry([ANON["datacenter"], LEAK], intercepted=False)])
+    conn = collector.open_db(settings.db_file)
+    assert collector.backfill(conn, MODES) == 1
+    conn.close()
+    (event,) = collector.query(settings.db_file, action="all")
+    assert (event["category"], event["rule_id"], event["network"]) == ("Data leakage", "951220", "datacenter")
