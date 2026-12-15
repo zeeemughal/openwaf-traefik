@@ -221,3 +221,43 @@ def test_the_ui_knows_every_category_and_network():
     assert tuple(re.findall(r"'([^']+)'", block)) == collector.CATEGORIES
     networks = re.search(r"export const LOG_NETWORKS = \[([^\]]*)\]", types)
     assert networks and tuple(re.findall(r"'([^']+)'", networks.group(1))) == collector.NETWORKS
+
+
+def test_old_database_opened_twice_at_once(settings):
+    """Right after an upgrade the collector thread and a request can both add the new columns."""
+    old_database(settings.db_file, [entry([SQLI], intercepted=False)])
+    first = sqlite3.connect(settings.db_file)
+    second = collector.open_db(settings.db_file)  # adds the columns
+    first.close()
+    orig = sqlite3.Connection.execute
+
+    class Stale(sqlite3.Connection):  # sees the table before the other connection's ALTER: tries again
+        def execute(self, sql, *args):  # type: ignore[override]
+            if sql.startswith("PRAGMA table_info"):
+                return orig(self, "SELECT 1, 'id' WHERE 0")
+            return orig(self, sql, *args)
+
+    real_connect = sqlite3.connect
+    sqlite3.connect = lambda *a, **k: real_connect(*a, factory=Stale, **k)  # type: ignore[assignment]
+    try:
+        collector.open_db(settings.db_file).close()  # "duplicate column name": ignored
+    finally:
+        sqlite3.connect = real_connect  # type: ignore[assignment]
+    second.close()
+
+
+def test_backfill_is_time_boxed(settings):
+    old_database(settings.db_file, [entry([ANON["tor"], SQLI], intercepted=False) for _ in range(5)])
+    conn = collector.open_db(settings.db_file)
+    assert collector.backfill(conn, seconds=0) == 0  # nothing done, resumes next run
+    assert collector.backfill(conn) == 5
+    conn.close()
+
+
+def test_targets_are_the_variables_the_engine_names():
+    from test_collector import INJECTED
+
+    forged = INJECTED.replace('a"b', "x REQUEST_COOKIES ARGS:password", 1)
+    plain = SQLI.replace('[data ""]', '[data "Matched Data: union found within ARGS:q: 1 union select"]')
+    stored = {"audit_data": {"messages": [INJECTED, forged, plain]}}
+    assert collector.suggest_targets(stored) == ["ARGS:q"]  # nothing from the forged names

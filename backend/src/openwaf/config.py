@@ -848,6 +848,8 @@ class Config(Strict):
             log.warning("countries.exempt_paths -> network_exempt_paths: dropped: %s", problem)
         if data.get("block_direct_ip", True) is not False and not exempt.covers(paths, exempt.ACME_SAMPLE):
             paths = [*exempt.DEFAULT, *paths]
+        if len(paths) > exempt.MAX:
+            log.warning("countries.exempt_paths -> network_exempt_paths: kept %d of %d", exempt.MAX, len(paths))
         data["network_exempt_paths"] = paths[: exempt.MAX]
         return data
 

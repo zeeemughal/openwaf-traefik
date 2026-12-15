@@ -197,7 +197,11 @@ def open_db(path: str) -> sqlite3.Connection:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
     for column in ("network", "tags"):  # a database of 0.1.2 or older: CREATE IF NOT EXISTS adds no columns
         if column not in columns:
-            conn.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            try:
+                conn.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as error:  # another connection added it a moment ago
+                if "duplicate column" not in str(error):
+                    raise
     conn.execute("CREATE INDEX IF NOT EXISTS ev_category ON events(category, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS ev_network ON events(network, ts)")
     conn.commit()
@@ -267,14 +271,15 @@ def parse_messages(messages: Any) -> list[Message]:
 
 
 def suggest_targets(entry: dict[str, Any]) -> list[str]:
-    """Candidate exclusion targets (e.g. ARGS:comment) found in the matched rule messages."""
+    """Candidate exclusion targets (e.g. ARGS:comment): the variable each matched rule names (suggest.matched_variable)
+    - never any variable-like text elsewhere in a message, which a client controls (argument names, values)."""
+    from .suggest import matched_variable  # suggest.py imports this module
+
     found: list[str] = []
-    for message in (entry.get("audit_data", {}) or {}).get("messages", []) or []:
-        if not isinstance(message, str):
-            continue
-        for target in TARGET_RE.findall(message):
-            if target not in found:
-                found.append(target)
+    for message in parse_messages((entry.get("audit_data", {}) or {}).get("messages", []) or []):
+        target = matched_variable(message)
+        if target and TARGET_RE.fullmatch(target) and target not in found:
+            found.append(target)
     return found[:10]
 
 
@@ -848,9 +853,10 @@ def detail(db_path: str, unique_id: str = "", event_id: int | None = None) -> Ev
 
 BACKFILL_BATCH = 500
 BACKFILL_PER_RUN = 20000  # rows per collector run: a big database is converted over a few runs
+BACKFILL_SECONDS = 1.5  # ... and at most this long per run (the collector also runs before `logs`, `explain`, ...)
 
 
-def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN) -> int:
+def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN, seconds: float = BACKFILL_SECONDS) -> int:
     """Re-derive category, rule, network and tags of events stored before SCHEMA_VERSION 2 (attack-first categories;
     metadata read only from the rule section of a message) from their stored detail. `action` and `score` stay: they
     depended on the mode and threshold at the time. Resumable (meta: backfill_v2 = last id done); returns rows done."""
@@ -865,7 +871,8 @@ def backfill(conn: sqlite3.Connection, limit: int = BACKFILL_PER_RUN) -> int:
     end = int(end_row[0]) if end_row else 0
     modes: sites.SiteModes = {"global_mode": "block", "hosts": {}, "thresholds": {}, "inbound_threshold": 5}
     done = 0
-    while done < limit:
+    deadline = time.monotonic() + seconds
+    while done < limit and time.monotonic() < deadline:
         rows = conn.execute(
             "SELECT id, detail FROM events WHERE id>? AND id<=? ORDER BY id LIMIT ?",
             (last, end, min(BACKFILL_BATCH, limit - done)),

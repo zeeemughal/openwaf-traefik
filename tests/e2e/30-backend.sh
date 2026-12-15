@@ -214,7 +214,7 @@ expect "with a query string: checked like any request (403)"          403 $A "$U
 expect "with a bare ?: checked (403)"                                  403 $A "$U$ACME?"
 expect "POST: checked (403)"                                          403 $A -X POST --data x=1 "$U$ACME"
 expect "a GET with a body: checked (403)"                             403 $A -X GET --data x=1 "$U$ACME"
-expect "chunked: checked (403)"                                       403 $A -H 'Transfer-Encoding: chunked' --data x=1 "$U$ACME"
+expect "a chunked GET: checked (403)"                                 403 $A -X GET -H 'Transfer-Encoding: chunked' --data x=1 "$U$ACME"
 # Traefik cleans the path (sanitizePath) before its middlewares and its routers see it: the WAF and the ACME handler
 # get the same path - `//.well-known/...` and `/%2ewell-known/...` ARE the challenge path then, and `/.well-known/../x`
 # is /x (the engine itself fails closed on such raw paths: tests/test_exempt.py)
@@ -224,6 +224,24 @@ expect "/.well-known/../x is /x: checked (403)"                              403
 expect "upper case: checked (403)"                                    403 $A "$U/.WELL-KNOWN/acme-challenge/x"
 expect "bare-IP Host, the validator's GET (404)"                      404 203.0.113.5 "$U$ACME"
 expect "bare-IP Host, POST: the direct-IP rule (403)"                 403 203.0.113.5 -X POST --data x=1 "$U$ACME"
+# the engine's own raw-path check (Traefik cleans paths first, so only a request straight to the engine shows it):
+# keyed requests from an app container, which is in the datacenter list too
+engine_get() { # PATH - status of a GET with the engine key, as the plugin would send it
+  local key
+  key=$(dc exec -T backend cat /engine-key/engine-key | tr -d '\r\n')
+  dc exec -T neighbour wget -q -S -T 5 -O /dev/null --header "Host: $A" --header "X-OpenWAF-Key: $key" \
+    "http://waf:8080$1" 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
+}
+check "engine: the plain challenge path is exempt (200 from the engine)" test "$(engine_get "$ACME")" = 200
+for p in "/$ACME" "/%2ewell-known/acme-challenge/x" "/.well-known/acme-challenge/x;a=b" "/.well-known/x/../acme-challenge/x"; do
+  check "engine: raw path $p is never exempt (403)" test "$(engine_get "$p")" = 403
+done
+printf 'mode: block\nsites: {%s: {mode: block}}\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "direct-IP blocking only (no network rules): applied" ow apply
+expect "bare-IP Host, the validator's GET: skips the direct-IP rule (404)" 404 203.0.113.5 "$U$ACME"
+printf 'mode: block\nsites: {%s: {mode: block}}\nnetwork_exempt_paths: []\n' $A | dc exec -T backend sh -c 'cat > /data/openwaf.yml'
+check "direct-IP blocking, no exempt paths: applied" ow apply
+expect "control: bare-IP Host, the validator's GET: the direct-IP rule (403)" 403 203.0.113.5 "$U$ACME"
 acme_config "[]"
 check "control: no exempt paths: applied" ow apply
 check "control: status warns that renewals will fail" sh -c "docker compose exec -T backend openwaf status | grep -q \"Let's Encrypt renewals will fail\""

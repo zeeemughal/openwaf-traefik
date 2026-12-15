@@ -117,6 +117,19 @@ start (its internal router starts before the file provider has loaded); ignore t
 - The dashboard can now be published on a domain: [Publish the dashboard on a domain](../guides/web-ui.md#publish-the-dashboard-on-a-domain)
   (it replaces the hand-written Traefik labels of earlier versions' "Remote access" section).
 
+- **`countries.exempt_paths` becomes `network_exempt_paths`** (top level), shared by the country, Tor / VPN /
+  datacenter and direct-IP rules - so Let's Encrypt keeps renewing with network blocks on. It moves automatically on
+  the first load. `/.well-known/` is kept (or added back) while `block_direct_ip` is on, because direct-IP blocking
+  always exempted it - it then also exempts the country rules if you had removed it there. Entries the new check
+  refuses (`/`, `;`, `+`, `%`, `//`, dot segments) and entries past 20 are dropped, each with a log line in the
+  backend. Exemptions now apply only to plain `GET` / `HEAD` fetches (no query string, no body). Run `openwaf apply`.
+  The exemption relies on the engine's raw-path check: an engine not re-created since 0.1.1 exempts nothing (see
+  the `--force-recreate openwaf-engine` step [above](#steps)).
+- **Log events:** the first collector runs after the upgrade re-derive the category, rule, `network` and `tags` of
+  stored events (in batches; the action and score stay).
+- **Rolling back to 0.1.2:** rename `network_exempt_paths` back to `countries.exempt_paths` in `openwaf.yml` first
+  (0.1.2 refuses the new key). The events database keeps working (0.1.2 ignores the new columns).
+
 ## Upgrading from 0.1.1 to 0.1.2
 
 - **Body limits move into `openwaf.yml`.** `openwaf apply` now sets the engine's body and field ceilings itself
