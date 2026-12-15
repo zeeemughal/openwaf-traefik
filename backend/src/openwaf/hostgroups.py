@@ -16,8 +16,12 @@ uninspected R that can match the host (no host constraint, or a HostRegexp that 
 cannot read counts as matching), the host is affected on E when
 - it has no enabled router on E: its requests on E fall through to R (e.g. plain HTTP on `web` when the app has a
   router on `websecure` only), or
-- one of its enabled routers on E could lose to R: Traefik tries routers by priority, the explicit `priority` or else
-  the rule's length - R wins when its priority is higher or equal (equal = undefined order, counted).
+- none of its enabled routers on E covers every request for it - only a plain Host(...) rule (or Host(a) ||
+  Host(b)) does; `Host(x) && PathPrefix(/api)`, methods, headers, a rule that cannot be read cover only part, or
+- every covering router on E could lose to R: Traefik tries routers by priority, the explicit `priority` or else the
+  rule's length - R wins when its priority is higher or equal (equal = undefined order, counted).
+A rule mixing host and host-free branches (`Host(a) || PathPrefix(/x)`) is also treated as a router without a fixed
+host (its host-free branch takes requests for every host), except for its own hosts.
 An affected host is at most `partial` and lists {router, entrypoint, reason} in `uninspected_catch_all`. Traefik's
 own routers (provider `internal`: API, dashboard, ACME challenge, entrypoint redirections) are listed but do not
 count. Disabled routers serve nothing and do not count
@@ -55,6 +59,7 @@ class Router(TypedDict, total=False):
     labels: labels.ChainLabels  # per-app settings of this router (settingsOnly instances / skipped app instances)
     # routers without a fixed host only:
     priority: int  # Traefik's: the explicit priority, else the rule's length
+    covers_host: bool  # a plain Host(...) rule: matches every request for its hosts (routers with a host only)
     rule: str
     kind: str  # HostRegexp | path | catch-all | other
     internal: bool  # Traefik's own router (provider internal): does not count
@@ -129,6 +134,66 @@ def strip_userinfo(url: str) -> str:
     if "@" not in parts.netloc:
         return url
     return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+BARE_HOST_RE = re.compile(r"Host\([^()]*\)")
+
+
+def branches(rule: str) -> list[str] | None:
+    """The top-level `||` branches of a rule, outer parentheses removed (None: unbalanced, cannot be read)."""
+    text = (rule or "").strip()
+    while text.startswith("(") and text.endswith(")") and _balanced(text[1:-1]):
+        text = text[1:-1].strip()
+    out, depth, start, quote = [], 0, 0, ""
+    for i, char in enumerate(text):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in '`"':
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == "|" and depth == 0 and text[i : i + 2] == "||":
+            out.append(text[start:i])
+            start = i + 2
+    if depth or quote:
+        return None
+    out.append(text[start:])
+    stripped = []
+    for branch in out:
+        branch = branch.strip().lstrip("|").strip()
+        while branch.startswith("(") and branch.endswith(")") and _balanced(branch[1:-1]):
+            branch = branch[1:-1].strip()
+        stripped.append(branch)
+    return stripped
+
+
+def _balanced(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def covers_host(rule: str) -> bool:
+    """Does the rule match every request for its hosts: Host(...) only, or Host(...) || Host(...)? Anything else
+    (&& PathPrefix, Method, Header, Query, ClientIP, ...; a rule that cannot be read) covers only part of it."""
+    parts = branches(rule)
+    return bool(parts) and all(BARE_HOST_RE.fullmatch(part) for part in parts or [])
+
+
+def host_free_branches(rule: str) -> list[str] | None:
+    """`Host(a) || PathPrefix(/x)`: the branches without a Host condition, which match every host ([] when every
+    branch has one; None when the rule cannot be read - treated as matching every host)."""
+    parts = branches(rule)
+    if parts is None:
+        return None
+    return [part for part in parts if "Host(" not in part and "HostRegexp(" not in part]
 
 
 def rule_kind(rule: str) -> str:
@@ -268,20 +333,25 @@ def _matches_host(router: Router, host: str) -> bool:
 
 
 def _catch_all(router: Router, host: str, own: list[Router]) -> list[CatchAll]:
-    """Where an uninspected router without a fixed host can take this host's requests."""
-    if not _matches_host(router, host):
+    """Where an uninspected router without a fixed host can take this host's requests: on an entrypoint where the
+    host has no router, where none of its routers covers every request (a plain Host() rule), or where every
+    covering router has a priority lower than or equal to the router's (Traefik tries higher priorities first)."""
+    if not _matches_host(router, host) or any(r["name"] == router["name"] for r in own):
         return []
     out: list[CatchAll] = []
+    mine = router.get("priority", 0)
     for entrypoint in router["entrypoints"]:
         on_entrypoint = [r for r in own if _active(r) and entrypoint in r["entrypoints"]]
+        covering = [r for r in on_entrypoint if r.get("covers_host")]
         if not on_entrypoint:
-            out.append({"router": router["name"], "entrypoint": entrypoint, "reason": "no router on the entrypoint"})
-            continue
-        losers = [r["name"] for r in on_entrypoint if r.get("priority", 0) <= router.get("priority", 0)]
-        if losers:
-            out.append(
-                {"router": router["name"], "entrypoint": entrypoint, "reason": f"higher priority than {losers[0]}"}
-            )
+            reason = "no router on the entrypoint"
+        elif not covering:
+            reason = f"{on_entrypoint[0]['name']} only covers part of the host (path / method / header condition)"
+        elif all(r.get("priority", 0) <= mine for r in covering):
+            reason = f"higher priority than {covering[0]['name']}"
+        else:
+            continue  # a plain Host() router of the host is tried first and takes every request
+        out.append({"router": router["name"], "entrypoint": entrypoint, "reason": reason})
     return out
 
 
@@ -320,17 +390,20 @@ def group(
             "entryPoints": item.get("entrypoints") or [],
         }
         router = _router(raw, host, *args)
+        router["covers_host"] = covers_host(str(raw.get("rule", "")))
         routers = by_host.setdefault(host, [])
         if not any(r["name"] == router["name"] for r in routers):  # one router with Host(`a`) || Host(`A.`)
             routers.append(router)
     unhosted: list[Router] = []
     for entry in http_routers or []:
         rule = str(entry.get("rule", ""))
-        if hosts_from_rule(rule) and "HostRegexp(" not in rule:
-            continue  # a fixed host only: grouped above
+        free = host_free_branches(rule)
+        if hosts_from_rule(rule) and "HostRegexp(" not in rule and free == []:
+            continue  # a fixed host in every branch: grouped above
         router = _router(entry, "", *args)
         router["rule"] = rule
-        router["kind"] = rule_kind(rule)
+        # Host(a) || PathPrefix(/x): the branch without a host takes requests for every host
+        router["kind"] = rule_kind(" || ".join(free) if free and hosts_from_rule(rule) else rule)
         router["internal"] = router["provider"] == "internal" or router["name"].endswith("@internal")
         unhosted.append(router)
     unhosted.sort(key=lambda r: r["name"])

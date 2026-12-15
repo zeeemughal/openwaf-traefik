@@ -401,3 +401,91 @@ def test_tcp_failure_is_not_fatal(basic_config, monkeypatch):
     basic_config.traefik_api = "http://traefik:8080"
     result = Service(basic_config).sites()
     assert result["discovery"] == "ok" and result["tcp_routers"] == [] and result["discovered"]
+
+
+def test_equal_priority_counts_as_affected(basic_config, monkeypatch):
+    """Equal priority: Traefik's order is undefined - counted (conservative)."""
+    rule = "Host(`abcdefghij.io`)"  # 21 characters, as PathPrefix(`/static`)
+    routers = [
+        router("tie-web@docker", rule, ["web"], ["openwaf@file"]),
+        router("static@docker", "PathPrefix(`/static`)", ["web"]),
+    ]
+    assert len(rule) == len("PathPrefix(`/static`)")
+    tie = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")["discovered"][0]
+    assert tie["inspected"] == "partial"
+    assert tie["uninspected_catch_all"][0]["reason"] == "higher priority than tie-web@docker"
+
+
+def test_host_router_with_extra_conditions_does_not_cover_the_host(basic_config, monkeypatch):
+    """Review of #41 (M1'): Host(x) && PathPrefix(/api) outranks PathPrefix(/) by length, but /other of x goes to
+    the uninspected catch-all."""
+    routers = [
+        router("pathonly@docker", "Host(`pathonly.example.com`) && PathPrefix(`/api`)", ["web"], ["openwaf@file"])
+        | {"priority": 50},
+        router("catchall@docker", "PathPrefix(`/`)", ["web"]),
+        # with a plain Host() router next to it, the host is covered again
+        router("both-api@docker", "Host(`both.example.com`) && Method(`POST`)", ["web"], ["openwaf@file"]),
+        router("both@docker", "(Host(`both.example.com`) || Host(`www.both.example.com`))", ["web"], ["openwaf@file"]),
+    ]
+    found = sites_of(_sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}"))
+    pathonly = found["pathonly.example.com"]
+    assert pathonly["inspected"] == "partial"
+    assert pathonly["uninspected_catch_all"] == [
+        {
+            "router": "catchall@docker",
+            "entrypoint": "web",
+            "reason": "pathonly@docker only covers part of the host (path / method / header condition)",
+        }
+    ]
+    assert not pathonly["routers"][0]["covers_host"]
+    both = found["both.example.com"]
+    assert both["inspected"] == "yes" and both["uninspected_catch_all"] == []
+    assert [r["covers_host"] for r in both["routers"]] == [False, True]
+
+
+def test_host_or_path_rule_is_also_a_catch_all(basic_config, monkeypatch):
+    """Review of #41 (low): Host(a) || PathPrefix(/x) takes /x of every host."""
+    routers = [
+        router("mixed@docker", "Host(`a.example.com`) || PathPrefix(`/x`)", ["web"]),
+        router("b@docker", "Host(`b.example.com`)", ["web"], ["openwaf@file"]),
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    found = sites_of(result)
+    assert found["b.example.com"]["inspected"] == "partial"
+    assert found["b.example.com"]["uninspected_catch_all"][0]["router"] == "mixed@docker"
+    assert found["a.example.com"]["inspected"] == "no"  # its own router, not inspected (not counted twice)
+    assert found["a.example.com"]["uninspected_catch_all"] == []
+    unhosted = {r["name"]: r for r in result["unhosted_routers"]}
+    assert unhosted["mixed@docker"]["kind"] == "path"
+    assert hostgroups.branches("Host(`a`") is None and not hostgroups.covers_host("Host(`a`")
+    assert hostgroups.covers_host("Host(`a`, `b`) || Host(`c`)")
+
+
+@pytest.mark.parametrize(
+    ("host_rule", "host_eps", "catch_all", "verdict"),
+    [  # the reviewer's real Traefik v3.8.0 probe (which router served each request, read from a response header)
+        ("Host(`a.com`)", ["websecure"], {"priority": 0}, "partial"),  # 13 < 15 on websecure, no router on web
+        ("Host(`longhost.example.com`)", ["web", "websecure"], {"priority": 0}, "yes"),  # 28 > 15
+        ("Host(`b.io`)", ["web", "websecure"], {"priority": 0}, "partial"),  # 12 < 15
+        ("Host(`b.io`)", ["web", "websecure"], {"priority": 1}, "yes"),  # catch-all with priority 1
+        ("Host(`b.io`)", ["web", "websecure"], {"priority": 5000, "status": "disabled"}, "yes"),  # serves nothing
+    ],
+)
+def test_reviewer_real_traefik_probe(basic_config, monkeypatch, host_rule, host_eps, catch_all, verdict):
+    routers = [
+        router("site@file", host_rule, host_eps, ["openwaf@file"]),
+        router("catchall@file", "PathPrefix(`/`)", ["web", "websecure"]) | catch_all,
+    ]
+    site = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")["discovered"][0]
+    assert site["inspected"] == verdict
+
+
+def test_reviewer_probe_hostregexp_with_priority(basic_config, monkeypatch):
+    routers = [
+        router("app@file", "Host(`app.rx.test`)", ["web"], ["openwaf@file"]),
+        router("other@file", "Host(`other.test`)", ["web"], ["openwaf@file"]),
+        router("rx@file", "HostRegexp(`^.+\\.rx\\.test$`)", ["web"]) | {"priority": 1000},
+    ]
+    found = sites_of(_sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}"))
+    assert found["app.rx.test"]["inspected"] == "partial"
+    assert found["other.test"]["inspected"] == "yes"

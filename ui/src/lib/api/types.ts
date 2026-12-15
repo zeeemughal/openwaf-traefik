@@ -179,6 +179,7 @@ export interface DiscoveredRouter {
   mode: string; // block | monitor | off, "none" when not inspected, "unknown"
   labels?: ChainLabels; // per-app settings from the router's own settingsOnly middlewares
   priority?: number; // Traefik's: explicit, else the rule's length
+  covers_host?: boolean; // a plain Host() rule: matches every request for its hosts
   rule?: string; // routers without a fixed host only
   kind?: string; // HostRegexp | path | catch-all | other
   internal?: boolean; // Traefik's own router: does not count

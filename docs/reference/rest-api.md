@@ -83,8 +83,14 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
   the host is `partial` and lists `{router, entrypoint, reason}` in `uninspected_catch_all` when
   - it has no enabled router on E: its requests on E fall through to R (e.g. plain HTTP on `web` when the app only
     has a `websecure` router), or
-  - one of its routers on E could lose to R: Traefik tries routers by `priority` (explicit, else the rule's length);
-    R counts when its priority is higher or equal.
+  - none of its routers on E covers every request for the host: only a plain `Host(...)` rule (or
+    `Host(a) || Host(b)`) does - `Host(x) && PathPrefix(/api)`, methods, headers or a rule the backend cannot read
+    cover only part of it (`covers_host: false`), or
+  - every covering router on E could lose to R: Traefik tries routers by `priority` (explicit, else the rule's
+    length); R counts when its priority is higher or equal.
+
+  A rule with a branch without a host (`Host(a) || PathPrefix(/x)`) is also listed here: that branch takes requests
+  for every host.
 
   Traefik's own routers (provider `internal`: API, dashboard, ACME challenge, redirections) are listed with
   `internal: true` and never count. Routers report their effective `priority`.
