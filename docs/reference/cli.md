@@ -94,6 +94,10 @@ openwaf collect                      # read new audit log entries into the datab
 | `counted` | A rate limit in `count` mode fired. |
 | `logged` | Below the threshold (only with `logs.low_score: true`). |
 
+The status column is the engine's answer: the status the visitor got for a `blocked` request. For every other
+label it reads `pass`: the request went on to the app, and the app's own answer is not logged (the engine never
+sees it; the stored `status` is then the engine's `200`).
+
 ## Lists
 
 ```

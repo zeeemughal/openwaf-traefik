@@ -282,6 +282,8 @@ export interface LogEvent {
   country: string;
   method: string;
   uri: string;
+  /** The engine's answer: the visitor's status when `action` is blocked; otherwise 200 = passed on to the app,
+   * whose own answer is not logged. */
   status: number;
   action: StoredAction;
   category: string;

@@ -66,7 +66,15 @@
       <dt>Time</dt>
       <dd>{ev.time}</dd>
       <dt>Action</dt>
-      <dd><ActionBadge action={ev.action} /> HTTP {ev.status} · score {ev.score} · {ev.category}</dd>
+      <dd>
+        <ActionBadge action={ev.action} />
+        {#if ev.action === 'blocked'}HTTP {ev.status}{:else}<span
+            title="The engine let the request through to the app. The app's own answer is not logged."
+          >
+            passed to the app
+          </span>{/if}
+        · score {ev.score} · {ev.category}
+      </dd>
       <dt>Site</dt>
       <dd>{ev.site}</dd>
       <dt>Client</dt>
