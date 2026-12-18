@@ -11,6 +11,12 @@ import pytest
 from openwaf import lists
 
 
+def accept(lst, name, **kwargs):
+    """An admin's accept of the held list as it is now (its SHA-256: what they reviewed)."""
+    held = ((lst.state().get(name) or {}).get("refused") or {}).get("sha256", "")
+    return lst.update([name], accept_large_change=True, expected_sha256={name: held}, **kwargs)
+
+
 @pytest.fixture
 def net(monkeypatch):
     """Replace every download; record the URLs."""
@@ -172,9 +178,9 @@ def test_update_anon_refuses_a_list_that_changes_too_much(settings, net):
     before = lst.text("tor")
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))  # a different list
     result = lst.update(["tor"])["tor"]
-    assert "update held" in result["error"] and "--accept-large-change tor" in result["error"]
+    assert "update held" in result["error"] and "update tor --accept-large-change --sha256" in result["error"]
     assert lst.text("tor") == before  # the list in use is kept
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # an admin can accept it
+    assert accept(lst, "tor")["tor"]["updated"]  # an admin can accept it
     assert (lst.text("tor") or "").startswith("203.0.113.")
 
 
@@ -256,9 +262,10 @@ def test_accepting_a_large_change_is_separate_from_downloading_again(settings, n
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
-    assert "--accept-large-change tor" in lst.update(["tor"], force=True)["tor"]["error"]  # force: no bypass
+    # force: no bypass
+    assert "update tor --accept-large-change --sha256" in lst.update(["tor"], force=True)["tor"]["error"]
     assert lst.state()["tor"]["refused"]["reason"].startswith("tor: update held - ")
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]
+    assert accept(lst, "tor")["tor"]["updated"]
     assert "refused" not in lst.state()["tor"]  # applied: the refusal is gone
 
 
@@ -279,17 +286,17 @@ def test_accept_applies_only_the_refused_content(settings, net):
     responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"] is False  # nothing refused: ordinary
+    assert "nothing is held to accept" in accept(lst, "tor")["tor"]["error"]  # nothing held: nothing to accept
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
     lst.update(["tor"])  # refused, kept for review
     refused = lst.state()["tor"]["refused"]
     with open(lst.refused_path("tor")) as f:
         assert f.read().startswith("203.0.113.") and len(refused["sha256"]) == 64
     responses["torbulkexitlist"] = "\n".join(f"192.0.2.{i}" for i in range(1, 200))  # the source changed again
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    result = accept(lst, "tor")["tor"]
     assert "changed since it was held" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.")
     assert lst.state()["tor"]["refused"]["sha256"] != refused["sha256"]  # the new content is up for review now
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # the reviewed content: applied
+    assert accept(lst, "tor")["tor"]["updated"]  # the reviewed content: applied
     assert (lst.text("tor") or "").startswith("192.0.2.") and not os.path.exists(lst.refused_path("tor"))
 
 
@@ -301,7 +308,7 @@ def test_accept_keeps_a_hard_space_cap(settings, net):
     small = [f"198.51.100.{i}" for i in range(1, 200)]
     responses["torbulkexitlist"] = "\n".join([*small, *(f"{n}.0.0.0/8" for n in (20, 22, 24, 26, 28))])
     lst.update(["tor"])  # refused
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    result = accept(lst, "tor")["tor"]
     assert "also when accepted" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.1\n")
     assert "20.0.0.0" not in (lst.text("tor") or "")  # the list in use is kept
 
@@ -668,7 +675,7 @@ def test_accept_starts_the_budget_afresh(tor):
     clock.days(1)
     serve([*BASE, "25.0.0.0/8", "28.0.0.0/9"])  # 1.5 x /8: held
     assert lst.update(["tor"])["tor"]["held"]
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]
+    assert accept(lst, "tor")["tor"]["updated"]
     clock.days(1)
     serve([*BASE, "25.0.0.0/8", "28.0.0.0/9", *under_8(30)])  # the next day just under a /8 more: normal
     assert lst.update(["tor"])["tor"]["updated"]
@@ -679,13 +686,13 @@ def test_accept_applies_a_normal_download_when_the_held_list_is_gone(tor):
     serve([*BASE, "25.0.0.0/8"])
     assert lst.update(["tor"])["tor"]["held"]
     serve([*BASE, "203.0.113.0/24"])  # the source moved on: a normal update
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    result = accept(lst, "tor")["tor"]
     assert result["updated"] and "the held list is gone" in result["note"]
     assert "refused" not in lst.state()["tor"] and "203.0.113.0/24" in (lst.text("tor") or "")
     serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])  # an abnormal one stays held, also on accept
     lst.update(["tor"])
     serve([*BASE, "25.0.0.0/8", "30.0.0.0/8"])
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    result = accept(lst, "tor")["tor"]
     assert result["held"] and "changed since it was held" in result["error"]
 
 
@@ -733,7 +740,7 @@ def test_a_damaged_history_holds_until_accepted(tor):
     serve([*BASE, "203.0.113.0/24"])
     result = lst.update(["tor"])["tor"]
     assert result["held"] and "not readable" in result["error"]
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # accepting starts the history afresh
+    assert accept(lst, "tor")["tor"]["updated"]  # accepting starts the history afresh
     clock.days(1)
     serve([*BASE, "203.0.113.0/24", "203.0.114.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
@@ -748,15 +755,15 @@ def test_beyond_the_hard_cap_only_with_the_extra_flag_and_the_held_sha(tor):
     serve(REBUILD)
     held = lst.update(["tor"])["tor"]
     assert held["held"] and lst.state()["tor"]["refused"]["beyond_hard_cap"] is True
-    refused = lst.update(["tor"], accept_large_change=True)["tor"]  # without the flag: refused, with the summary
+    refused = accept(lst, "tor")["tor"]  # without the flag: refused, with the summary
     assert "also when accepted" in refused["error"] and "--beyond-hard-cap" in refused["error"]
     assert "IPv6: added 2 x /20" in refused["error"] and "2a0d" not in (lst.text("tor") or "")
     assert lst.state()["tor"]["refused"]["sha256"]  # still held
     serve([*REBUILD, "203.0.113.0/24"])  # the source changed: not the held bytes - held again, not applied
-    changed = lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]
+    changed = accept(lst, "tor", beyond_hard_cap=True)["tor"]
     assert changed["held"] and "changed since it was held" in changed["error"] and "2a0d" not in (lst.text("tor") or "")
     sha = lst.state()["tor"]["refused"]["sha256"]
-    accepted = lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]  # the held bytes: applied
+    accepted = accept(lst, "tor", beyond_hard_cap=True)["tor"]  # the held bytes: applied
     assert accepted["updated"] and f"accepted sha256 {sha} beyond the hard limit" in accepted["note"]
     assert "IPv6: added 2 x /20" in accepted["note"] and "2a0d::/20" in (lst.text("tor") or "")
     for day in range(1, 6):  # afterwards routine updates apply by themselves (the budget starts afresh)
@@ -769,6 +776,28 @@ def test_beyond_the_hard_cap_keeps_the_entry_checks(tor):
     lst, serve, _clock = tor
     serve([*REBUILD, "0.0.0.0/1", "10.0.0.0/8"])  # dropped entry by entry, also for an accept beyond the cap
     lst.update(["tor"])
-    assert lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]["updated"]
+    assert accept(lst, "tor", beyond_hard_cap=True)["tor"]["updated"]
     entries = (lst.text("tor") or "").split()
     assert "2a0d::/20" in entries and "0.0.0.0/1" not in entries and "10.0.0.0/8" not in entries
+
+
+# fixes #17: an accept applies only the held list the admin reviewed (its SHA-256)
+def test_an_accept_is_bound_to_the_reviewed_sha256(tor):
+    lst, serve, _clock = tor
+    serve([*BASE, "25.0.0.0/8"])
+    held = lst.update(["tor"])["tor"]
+    reviewed = lst.state()["tor"]["refused"]["sha256"]
+    assert f"--sha256 {reviewed}" in held["error"]  # the hold says how to accept exactly this list
+    missing = lst.update(["tor"], accept_large_change=True)["tor"]  # no SHA-256: refused, says how to get it
+    assert "needs the SHA-256 of the held list you reviewed" in missing["error"]
+    assert "openwaf lists status" in missing["error"] and v4_added(lst) == 0
+    wrong = lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": "0" * 64})["tor"]
+    assert "changed since you reviewed it" in wrong["error"] and v4_added(lst) == 0
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])  # a race: a new held list between the review and the accept
+    lst.update(["tor"])
+    stale = lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": reviewed})["tor"]
+    assert "changed since you reviewed it" in stale["error"] and "IPv4: added 2 x /8" in stale["error"]
+    assert v4_added(lst) == 0
+    now = lst.state()["tor"]["refused"]["sha256"]
+    assert lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": now.upper()})["tor"]["updated"]
+    assert v4_added(lst) == 2

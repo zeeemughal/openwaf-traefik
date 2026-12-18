@@ -376,6 +376,8 @@ def test_accept_large_change_needs_names_and_refusals_show_in_status(client, bas
 
     r = client.post("/api/lists/update", headers=H, json={"accept_large_change": True})
     assert r.status_code == 400 and "needs the names" in r.json()["error"]
+    r = client.post("/api/lists/update", headers=H, json={"names": ["tor"], "accept_large_change": True})
+    assert r.status_code == 400 and "SHA-256 of the held list you reviewed" in r.json()["error"]
     lst = lists.Lists(basic_config.data_dir)
     lst._save_state({"tor": {"error": "x", "refused": {"time": 1, "reason": "tor: the new list changes too much"}}})
     assert "tor: the new list changes too much" in client.get("/api/status", headers=H).json()["warnings"]

@@ -858,8 +858,9 @@ class Lists:
         used = " (monitor mode uses it; block mode keeps the list in use)" if monitor else ""
         raise ChangeRefused(
             f"{name}: update held - {problem} ({change.summary()}); the list in use is kept and the next download is "
-            f"checked again. The held list is in {self.refused_path(name)}{used}; if the change is expected, accept "
-            f"the list stored there with `openwaf lists update --accept-large-change {name}`",
+            f"checked again. The held list (sha256 {digest}) is in {self.refused_path(name)}{used}; if the change is "
+            f"expected, accept exactly that list with `openwaf lists update {name} --accept-large-change --sha256 "
+            f"{digest}`",
             digest,
             problem,
             change.summary(),
@@ -1003,7 +1004,7 @@ class Lists:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise ChangeRefused(
                 f"country database: {refusal} - keeping the one in use; check it and accept this version ({version}) "
-                "with `openwaf lists update --accept-large-change geo`",
+                f"with `openwaf lists update geo --accept-large-change --sha256 {version}`",
                 version,
             )
         old = self.geo_dir + ".old"
@@ -1064,6 +1065,7 @@ class Lists:
         force: bool = False,
         accept_large_change: bool = False,
         beyond_hard_cap: bool = False,
+        expected_sha256: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Update the given lists (default: all). Returns {name: result}; errors are reported per list. `force`:
         download even when unchanged (country database); `accept_large_change`: apply an update the change check
@@ -1078,17 +1080,26 @@ class Lists:
                 busy = "another list update is running - try again when it is done"
                 return {name: {"error": busy, "updated": False} for name in names}
             try:
-                return self._update(names, geo_source, force, accept_large_change, beyond_hard_cap)
+                return self._update(names, geo_source, force, accept_large_change, beyond_hard_cap,
+                                    expected_sha256 or {})  # fmt: skip
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def _update(
-        self, names: list[str], geo_source: str, force: bool, accept_large_change: bool, beyond_hard_cap: bool
+        self,
+        names: list[str],
+        geo_source: str,
+        force: bool,
+        accept_large_change: bool,
+        beyond_hard_cap: bool,
+        expected_sha256: dict[str, str],
     ) -> dict[str, Any]:
         state = self.state()
         out: dict[str, Any] = {}
         for name in names:
             try:
+                if accept_large_change:  # only the held list the admin reviewed (its SHA-256), checked first
+                    self._check_reviewed(name, state.get(name) or {}, expected_sha256.get(name, ""))
                 if name == "geo":
                     result = self.update_geo(geo_source, force, accept_large_change)
                     ranges = result.get("ranges") or (state.get("geo") or {}).get("ranges")
@@ -1134,6 +1145,24 @@ class Lists:
                 log.error("%s: %s", name, error)
         self._save_state(state)
         return out
+
+    @staticmethod
+    def _check_reviewed(name: str, item: dict[str, Any], expected: str) -> None:
+        """An accept applies only the held list the admin reviewed: `expected` must be its recorded SHA-256 (the
+        country database: its version). Raises RuntimeError (nothing is applied) otherwise."""
+        refused = item.get("refused") or {}
+        held = str(refused.get("sha256") or "")
+        if not held:
+            raise RuntimeError(f"{name}: nothing is held to accept (a held update may have been applied by itself)")
+        how = f"`openwaf lists status` shows it; accept with `--accept-large-change {name} --sha256 {held}`"
+        if not expected:
+            raise RuntimeError(f"{name}: an accept needs the SHA-256 of the held list you reviewed - {how}")
+        if expected.strip().lower() != held.lower():
+            raise RuntimeError(
+                f"{name}: the held list changed since you reviewed it (or the SHA-256 is wrong) - nothing applied. "
+                f"Held now: {refused.get('summary') or refused.get('reason', '')}; sha256 {held}. Review it again; "
+                f"{how}"
+            )
 
     def summary(self, geo_source: str = "user") -> dict[str, Any]:
         """State of every list plus its source and credit."""

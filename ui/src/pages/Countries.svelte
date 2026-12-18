@@ -48,9 +48,10 @@
           ? 'This EXCEEDS THE HARD LIMIT for accepted updates (four /8s / a /20) - accept it only after a known ' +
             'reorganisation of the source. '
           : '') +
-        'Accept it only if the change is expected: the list is downloaded again and applied only if it is exactly ' +
-        'the held list (same SHA-256); the entry checks still apply.',
-      commit: () => api.updateLists([name], false, true, beyond),
+        `Accept it only if the change is expected: only the held list you see here (sha256 ${refused?.sha256 ?? '?'}) ` +
+        'is applied - if a newer one was held meanwhile, nothing is applied and you review that one. The entry ' +
+        'checks still apply.',
+      commit: () => api.updateLists([name], false, true, beyond, refused?.sha256 ?? ''),
       confirmLabel: beyond ? 'Accept beyond the hard limit' : 'Accept and apply',
       destructive: true,
       successText: `The new ${name} list is applied`,
@@ -147,6 +148,10 @@
                         : ''}
                     </span>
                     {#if item.refused.summary}<div class="wrap muted">{item.refused.summary}</div>{/if}
+                    {#if item.refused.sha256}<div class="wrap muted">
+                        sha256 <code title={item.refused.sha256}>{item.refused.sha256.slice(0, 12)}</code>
+                        <span>({item.refused.sha256})</span>
+                      </div>{/if}
                     <div class="wrap muted">
                       The list in use is kept; the next download is checked again and applies by itself when
                       it is normal.{item.refused.used_by_monitor

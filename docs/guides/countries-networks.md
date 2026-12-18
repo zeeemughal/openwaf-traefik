@@ -142,26 +142,24 @@ To look at it or apply it now:
 
 1. The held download is **kept for review**: `deploy/data/backend/lists/<name>.refused.txt` (for example
    `vpn.refused.txt`), with its SHA-256 in the backend's state. Look at it, or compare it with the list in use.
-2. If the change is expected, **accept** it:
+2. If the change is expected, **accept exactly the list you reviewed** - by its SHA-256, which `openwaf lists
+   status`, `openwaf status` and the UI show next to the summary:
 
     ```sh
-    docker exec openwaf-backend openwaf lists update --accept-large-change vpn
+    docker exec openwaf-backend openwaf lists status          # HELD sha256 1a2b3c4d5e6f (1a2b...): ...
+    docker exec openwaf-backend openwaf lists update vpn --accept-large-change --sha256 <the full SHA-256>
     ```
 
-    (One or more list names; in the UI: **Accept new list…**; REST / MCP: `accept_large_change`.) This downloads the
-    list again and applies it only if it matches the held list **currently** in `<name>.refused.txt` (same
-    SHA-256). A different download is checked like any update: a normal one is applied ("the held list is gone"), an
-    abnormal one is held and stored there instead. Accepting starts the 30-day budget afresh from the accepted list.
-
-    !!! warning "Re-check the file right before you accept"
-        The automatic update keeps running. If it holds a newer download while you review, it **replaces**
-        `<name>.refused.txt` (and its SHA-256), and accepting then applies that newer content, not the one you looked
-        at. Look at `<name>.refused.txt` again right before you accept. Binding the acceptance to the reviewed
-        content is [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17).
+    (One list at a time; in the UI: **Accept new list…**, which sends the SHA-256 of the list it showed; REST:
+    `accept_large_change` + `expected_sha256`; MCP: the same, never beyond the hard limit.) Nothing is applied when
+    the held list changed since you looked at it - an automatic round may hold a newer download meanwhile: the error
+    names the new SHA-256 and summary, review that one. The list is downloaded again and applied only if it is that
+    held list; a download that has moved on to a normal list is applied as an ordinary update ("the held list is
+    gone"), an abnormal one is held instead. Accepting starts the 30-day budget afresh from the accepted list.
 
     An accepted update may add at most four `/8`s (IPv4) or a `/20` (IPv6) at once (the hard limit). A held list that
     adds more - after a reorganisation of the source - needs one more explicit flag: `--accept-large-change NAME
-    --beyond-hard-cap` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
+    --beyond-hard-cap --sha256 HEX` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
     show what it changes first ("IPv6: added 2 x /20 ..."); it applies only the held list's exact bytes (same
     SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary. A held
     country database is accepted only for the same version.
@@ -170,7 +168,8 @@ To look at it or apply it now:
         The X4BNet datacenter list added more IPv6 than the hard limit twice in 2026 (IPv6 added in August: about 1.6
         x `/20`; the IPv6 list rebuilt on 2026-10-29: about 2.1 x `/20`). An installation whose datacenter list in use
         is from before such a rebuild stays held. Look at the held list once, then accept it:
-        `docker exec openwaf-backend openwaf lists update datacenter --accept-large-change --beyond-hard-cap`.
+        `docker exec openwaf-backend openwaf lists update datacenter --accept-large-change --beyond-hard-cap --sha256
+        <the SHA-256 shown by openwaf lists status>`.
         Routine updates apply by themselves again afterwards.
 3. `--force` is something else: it only downloads again even when the source says nothing changed. It never
    accepts a held update.

@@ -336,14 +336,19 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
 
     @mcp.tool(annotations=CHANGE_NET)
     def lists_update(
-        names: list[ListName] | None = None, force: bool = False, accept_large_change: bool = False
+        names: list[ListName] | None = None,
+        force: bool = False,
+        accept_large_change: bool = False,
+        expected_sha256: str = "",
     ) -> dict[str, Any]:
         """Download country / Tor / VPN / datacenter / crawler / iCloud relay lists (default: the ones the config
         uses) and re-apply the rules if they changed. force: download again even when unchanged. An update that
         changes a list far more than normal churn is held (safety check against a broken or compromised source; the
-        next download is checked again); accept_large_change applies it for the named lists - only when a human
-        asked for it after looking at the held list, never to make an error go away."""
-        return _run(make().lists_update, names, force, accept_large_change)
+        next download is checked again); accept_large_change applies it for ONE named list, only with
+        expected_sha256 = the SHA-256 of the held list the human reviewed (status shows it) and only when a human
+        asked for it after looking at that list, never to make an error go away. Never beyond the hard limit (that
+        needs the CLI / REST / UI)."""
+        return _run(make().lists_update, names, force, accept_large_change, False, expected_sha256)
 
     return mcp
 

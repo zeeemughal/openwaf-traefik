@@ -100,6 +100,8 @@ openwaf collect                      # read new audit log entries into the datab
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
                                      # --force: download again; --accept-large-change NAME: apply the held
                                      # list currently in lists/NAME.refused.txt (re-check it right before);
+                                     # --sha256 HEX (required with --accept-large-change): the held
+                                     # list you reviewed (`lists status` shows it);
                                      # --beyond-hard-cap: also when it adds more than four /8s / a /20
 openwaf lists status                 # state, sources and credits of the downloaded lists
 ```

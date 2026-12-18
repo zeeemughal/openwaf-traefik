@@ -334,5 +334,16 @@ def test_beyond_hard_cap_needs_accept_and_is_audited(basic_config, monkeypatch):
     assert error.value.status == 400
     monkeypatch.setattr(lists, "http_get", lambda url, method="GET", timeout=0: (b"192.0.2.1\n" * 0, {}))
     with pytest.raises(OpError):
-        svc(basic_config).lists_update(["tor"], accept_large_change=True, beyond_hard_cap=True)
+        svc(basic_config).lists_update(["tor"], accept_large_change=True, beyond_hard_cap=True, expected_sha256="ab")
     assert audit.tail(basic_config.audit_trail)[-1]["arguments"]["beyond_hard_cap"] is True
+
+
+def test_an_accept_needs_one_list_and_the_reviewed_sha256(basic_config):
+    s = svc(basic_config)
+    with pytest.raises(OpError, match="needs the SHA-256 of the held list you reviewed") as error:
+        s.lists_update(["tor"], accept_large_change=True)
+    assert error.value.status == 400 and "openwaf lists status" in str(error.value)
+    with pytest.raises(OpError, match="exactly one list"):
+        s.lists_update(["tor", "vpn"], accept_large_change=True, expected_sha256="a" * 64)
+    with pytest.raises(OpError, match="only goes with accept_large_change"):
+        s.lists_update(["tor"], expected_sha256="a" * 64)

@@ -21,8 +21,7 @@ All notable changes to this project are documented here. The format is based on
   not come back whole or in large pieces, while the day's routine churn still applies.
 - **A held update is checked again with every download**: the list in use stays, and the next normal download is
   applied by itself (also when the source goes back to the list in use). An abnormal list that keeps coming back,
-  whole or in pieces, is never applied by itself - only `--accept-large-change` applies it (the held list stored at
-  that moment - re-check it right before, [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17)). If
+  whole or in pieces, is never applied by itself - only `--accept-large-change` applies it. If
   the source has moved on to a normal list meanwhile, accepting applies that one ("the held list is gone"). A list in
   use that is old because downloads failed gets more room - two `/8`s / a `/22` after a week, three `/8`s / a `/21`
   after a month, never more - and the age stops when a hold starts (a lost `state.json` or a hold from 0.1.3 gets the
@@ -31,9 +30,16 @@ All notable changes to this project are documented here. The format is based on
   (`<name>-held.txt`), unless it has too many new entries; `block` always uses the list in use, the last accepted one
   - also when a switch is interrupted. Crawler and relay exemptions never use a held list.
 - One list update at a time (a second one fails at once); a `state.json` of the wrong shape is ignored.
+- **An accept applies only the list the admin reviewed** (closes
+  [#17](https://github.com/zeeemughal/openwaf-traefik/issues/17)): `openwaf lists update NAME --accept-large-change
+  --sha256 HEX` (REST `expected_sha256`; the UI sends the SHA-256 of the list it showed; MCP the same, never beyond
+  the hard limit). The SHA-256 is shown next to the summary in `openwaf lists status`, `openwaf status` and the UI. If
+  the held list changed since (a newer download held meanwhile), nothing is applied and the error names the new one.
+  One list per accept; an accept without the SHA-256 is refused (400) with how to get it. **Breaking** for scripts that
+  accept without it.
 - **Accepting beyond the hard limit:** a held list that adds more than four `/8`s / a `/20` (the X4BNet datacenter
   IPv6 reorganisations of August and October 2026 did) can be accepted with `--accept-large-change NAME
-  --beyond-hard-cap` (REST / UI `beyond_hard_cap`, **Accept beyond the hard limit…**): only the held list's exact
+  --beyond-hard-cap --sha256 HEX` (REST / UI `beyond_hard_cap`, **Accept beyond the hard limit…**): only the held list's exact
   bytes (SHA-256), entry checks still applied, the summary shown first and recorded in the audit trail with the
   SHA-256. Automatic updates never go beyond it. An installation stuck since such a rebuild accepts the held list once.
 - Replayed day by day through the shipped update code (X4BNet, Dec 2025 - Dec 2026, starting afresh after each

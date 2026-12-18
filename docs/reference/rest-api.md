@@ -124,7 +124,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/sites/{host}/limits/paths` | `{"path": "/upload", "match": "prefix", "body_bytes": 0, "args": 0, "comment": "", "replace": false}` |
 | `DELETE /api/sites/{host}/limits/paths` | `{"path": "/upload", "match": "prefix"}` (`match` optional) |
 | `PUT /api/labels` | `{"allowed": true, "stricter_only": true, "exclude_rules": []}` (any of them) |
-| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false, "beyond_hard_cap": false}` (`force` downloads again; `accept_large_change` applies the named lists the safety check held - the content currently in `lists/<name>.refused.txt`, which a later automatic round can replace: re-check it right before accepting; `beyond_hard_cap` (only with `accept_large_change`) also when it adds more than four /8s / a /20 ([issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17); see [Countries and networks](../guides/countries-networks.md#a-held-update))) |
+| `POST /api/lists/update` | optional `{"names": ["geo", "tor"], "force": false, "accept_large_change": false, "beyond_hard_cap": false, "expected_sha256": ""}` (`force` downloads again; `accept_large_change` applies the named lists the safety check held - the held list in `lists/<name>.refused.txt`; an accept takes exactly one list and `expected_sha256` = the SHA-256 of the held list you reviewed (status shows it; nothing is applied if it changed since); `beyond_hard_cap` (only with `accept_large_change`) also when it adds more than four /8s / a /20 (see [Countries and networks](../guides/countries-networks.md#a-held-update))) |
 
 ## Dry run and preview binding
 

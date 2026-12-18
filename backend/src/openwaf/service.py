@@ -1406,6 +1406,7 @@ class Service:
         force: bool = False,
         accept_large_change: bool = False,
         beyond_hard_cap: bool = False,
+        expected_sha256: str = "",
     ) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
         OpError if any list failed or the re-apply failed (lists in use are kept). `force` downloads even unchanged
@@ -1415,9 +1416,21 @@ class Service:
             raise OpError("accept_large_change needs the names of the lists to accept", status=400)
         if beyond_hard_cap and not accept_large_change:
             raise OpError("beyond_hard_cap only goes with accept_large_change", status=400)
+        if accept_large_change and (not names or len(names) != 1):
+            raise OpError("accept_large_change takes exactly one list (with the SHA-256 you reviewed)", status=400)
+        if accept_large_change and not expected_sha256:
+            raise OpError(
+                "accept_large_change needs the SHA-256 of the held list you reviewed (expected_sha256; CLI --sha256): "
+                "`openwaf lists status` / `openwaf status` show it next to the summary",
+                status=400,
+            )
+        if expected_sha256 and not accept_large_change:
+            raise OpError("expected_sha256 only goes with accept_large_change", status=400)
         cfg = self.load()
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
-        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change, beyond_hard_cap)
+        expected = {selected[0]: expected_sha256} if accept_large_change else None
+        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change, beyond_hard_cap,
+                                       expected)  # fmt: skip
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
         # a new held update of a category in monitor mode changes its rules too (lists.MONITOR_HELD)
         held_used = [
@@ -1438,7 +1451,7 @@ class Service:
                 result["apply"] = {"ok": False, "error": str(error)}
                 result["ok"] = False
         arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change,
-                     "beyond_hard_cap": beyond_hard_cap}  # fmt: skip
+                     "beyond_hard_cap": beyond_hard_cap, "expected_sha256": expected_sha256}  # fmt: skip
         self._audit("lists update", arguments, result)
         if not result["ok"]:
             held = [name for name, r in downloaded.items() if r.get("held")]
