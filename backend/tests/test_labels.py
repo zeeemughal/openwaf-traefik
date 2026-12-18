@@ -173,4 +173,6 @@ def test_the_engines_initial_rules_mask_the_key_like_the_generated_ones():
 
     initial = (Path(__file__).resolve().parents[2] / "engine" / "rules" / "openwaf-before.conf").read_text()
     rules = [line for line in initial.splitlines() if line.startswith(("SecRule", "SecAction"))]
-    assert rules == [generator.engine_auth_rules([DIGEST])[0]]
+    assert rules[0] == generator.engine_auth_rules([DIGEST])[0]
+    # the rest: the multipart check (tests/test_multipart.py), no other rule
+    assert [r for r in rules[1:] if "id:41090" not in r] == []
