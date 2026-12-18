@@ -9,9 +9,9 @@ import pytest
 from openwaf import autoupdate, lists, server
 from openwaf.service import Service
 
-TOR = "\n".join(f"192.0.2.{i}" for i in range(1, 200)).encode()
+TOR = "\n".join(f"192.0.4.{i}" for i in range(1, 200)).encode()
 # a normal day's change: 50 new addresses (a list that changes by more than half is refused, see test_lists.py)
-TOR_NEW = TOR + b"\n" + "\n".join(f"198.51.100.{i}" for i in range(1, 51)).encode()
+TOR_NEW = TOR + b"\n" + "\n".join(f"198.51.102.{i}" for i in range(1, 51)).encode()
 
 
 class Clock:
@@ -72,7 +72,7 @@ def test_schedule_only_lists_in_use_and_reapply_on_change(tor_config, watcher, d
     state = updater.tick()
     assert state["changed"] == ["tor"] and state["applied"]
     with open(lists.Lists(tor_config.data_dir).path("tor")) as f:
-        assert "198.51.100.1\n" in f.read()
+        assert "198.51.102.1\n" in f.read()
 
 
 def test_failure_keeps_the_old_list_and_is_reported(tor_config, watcher, downloads):
@@ -85,7 +85,7 @@ def test_failure_keeps_the_old_list_and_is_reported(tor_config, watcher, downloa
     clock.now = updater.next_run
     state = updater.tick()
     assert not state["ok"] and "lists failed: tor" in state["error"] and state["changed"] == []
-    assert lists.Lists(tor_config.data_dir).text("tor").startswith("192.0.2.1")
+    assert lists.Lists(tor_config.data_dir).text("tor").startswith("192.0.4.1")
     status = Service(tor_config).status()["lists_auto"]
     assert status["enabled"] and status["ok"] is False and "tor" in status["error"]
     assert Service(tor_config).lists.summary()["tor"]["error"] == "network down"
@@ -204,7 +204,7 @@ def test_lists_update_applies_the_config_as_it_is_after_the_downloads(tor_config
 
     def slow_download(url, method="GET", timeout=0):
         cfg = config.load(tor_config.config_file)  # an admin blocks an attacker while the lists download
-        cfg.ip_block = [*cfg.ip_block, "203.0.113.66"]
+        cfg.ip_block = [*cfg.ip_block, "203.0.99.66"]
         config.save(cfg, tor_config.config_file)
         return real(url, method, timeout)
 
@@ -212,4 +212,4 @@ def test_lists_update_applies_the_config_as_it_is_after_the_downloads(tor_config
     result = Service(tor_config).lists_update(["tor"])
     assert result["ok"] and result["apply"]["result"] == "reloaded"
     with open(os.path.join(tor_config.rules_dir, "openwaf-lists", "ip_block.txt")) as f:
-        assert "203.0.113.66" in f.read()
+        assert "203.0.99.66" in f.read()

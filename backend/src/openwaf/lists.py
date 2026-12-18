@@ -38,13 +38,13 @@ import shutil
 import sqlite3
 import time
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from functools import lru_cache
 from typing import IO, Any, NoReturn, TypedDict
 
 from .config import Config
-from .util import norm_ip
+from .util import ip_address, ip_network, list_text_ok, net_str, norm_ip
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +56,18 @@ UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 INSERT_BATCH = 50000  # rows per executemany while building the country database
 MIN_GEO_RANGES = 100000  # sanity check: a real country database has several hundred thousand ranges
-# Never in a downloaded list: special-purpose address space (RFC 6890). A block / VPN / datacenter rule on one of these
-# would hit Traefik's own network, the LAN or loopback; an exemption list containing them would exempt them.
+# Never in a downloaded list: special-purpose address space that is not globally reachable (the IANA IPv4 / IPv6
+# Special-Purpose Address Registries, RFC 6890) and the transition prefixes that embed IPv4 addresses (6to4, Teredo,
+# IPv4-compatible, SIIT). A block / VPN / datacenter rule on one of these would hit Traefik's own network, the LAN or
+# loopback; an exemption list containing them would exempt them.
 SPECIAL_NETS = [
     ipaddress.ip_network(n)
     for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-              "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96",
-              "fc00::/7", "fe80::/10", "ff00::/8")
+              "192.0.0.0/29", "192.0.0.8/32", "192.0.0.170/31", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+              "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+              "::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64",
+              "100:0:0:1::/64", "2001::/32", "2001:2::/48", "2001:10::/28", "2001:db8::/32", "2002::/16", "3fff::/20",
+              "5f00::/16", "fc00::/7", "fe80::/10", "ff00::/8")
 ]  # fmt: skip
 # Shortest prefix accepted per IP version (the real lists: datacenter /8 and /20, countries /7 - legacy US blocks)
 MIN_PREFIX = {4: 8, 6: 16}
@@ -158,16 +163,31 @@ def _number(value: Any) -> float:
         return 0.0
 
 
-def _net_str(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> str:
-    return str(net.network_address) if net.num_addresses == 1 else str(net)
+_net_str = net_str
+
+
+def _valid_nets(entries: Iterable[str]) -> Iterator[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """The networks of the entries that are valid IPs / CIDRs (only for comparing with a list in use, which may have
+    been written by an older version - never for what is written)."""
+    for entry in entries:
+        try:
+            yield ip_network(entry)
+        except ValueError:
+            continue
+
+
+def _valid_lines(text: str) -> list[str]:
+    """The lines of a stored list that are a plain IP / CIDR in canonical form."""
+    return [line for line in text.split("\n") if line and norm_ip(line) == line]
 
 
 def merge(entries: Iterable[str]) -> list[str]:
-    """Collapse adjacent / overlapping ranges (same coverage, far fewer entries)."""
+    """Collapse adjacent / overlapping ranges (same coverage, far fewer entries). Raises ValueError for an entry
+    that is not a plain IP / CIDR (util.ip_network); the result is always in canonical form."""
     v4: list[ipaddress.IPv4Network] = []
     v6: list[ipaddress.IPv6Network] = []
     for entry in entries:
-        net = ipaddress.ip_network(entry, strict=False)
+        net = ip_network(entry)
         if isinstance(net, ipaddress.IPv4Network):
             v4.append(net)
         else:
@@ -200,13 +220,19 @@ def special(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
 
 
 def sane(entries: Iterable[str], min_prefix: dict[int, int] | None = None) -> tuple[list[str], list[str]]:
-    """(accepted, rejected): entries overlapping special address space or wider than `min_prefix` are rejected."""
+    """(accepted, rejected): entries that are not a plain IP / CIDR in canonical form (util.norm_ip), overlap special
+    address space or are wider than `min_prefix` are rejected. Accepted entries are written to list files as they
+    are."""
     min_prefix = min_prefix or MIN_PREFIX
     accepted: list[str] = []
     rejected: list[str] = []
     for entry in entries:
-        net = ipaddress.ip_network(entry, strict=False)
-        if net.prefixlen < min_prefix[net.version] or special(net):
+        try:
+            net = ip_network(entry)
+        except ValueError:
+            rejected.append(repr(entry))
+            continue
+        if entry != net_str(net) or net.prefixlen < min_prefix[net.version] or special(net):
             rejected.append(entry)
         else:
             accepted.append(entry)
@@ -217,7 +243,7 @@ def log_rejected(name: str, rejected: list[str]) -> None:
     if rejected:
         more = f" and {len(rejected) - LOGGED_REJECTS} more" if len(rejected) > LOGGED_REJECTS else ""
         log.warning(
-            "%s: %d entries rejected (special address space or prefix too wide): %s%s",
+            "%s: %d entries rejected (not a plain IP / CIDR, special address space or prefix too wide): %s%s",
             name,
             len(rejected),
             ", ".join(rejected[:LOGGED_REJECTS]),
@@ -226,7 +252,7 @@ def log_rejected(name: str, rejected: list[str]) -> None:
 
 
 def _intervals(entries: Iterable[str], version: int) -> list[tuple[int, int]]:
-    nets = [ipaddress.ip_network(e, strict=False) for e in entries]
+    nets = list(_valid_nets(entries))
     out: list[tuple[int, int]] = []
     for net in sorted(n for n in nets if n.version == version):
         first, last = int(net.network_address), int(net.broadcast_address)
@@ -258,8 +284,7 @@ def _covered(nets: list[str], intervals_by_version: dict[int, list[tuple[int, in
     """How many of `nets` are completely covered by the (merged, sorted) intervals - O(n log m)."""
     starts = {version: [first for first, _last in spans] for version, spans in intervals_by_version.items()}
     count = 0
-    for entry in nets:
-        net = ipaddress.ip_network(entry, strict=False)
+    for net in _valid_nets(nets):
         spans = intervals_by_version[net.version]
         i = bisect.bisect_right(starts[net.version], int(net.network_address)) - 1
         if i >= 0 and spans[i][1] >= int(net.broadcast_address):  # merged intervals: one must hold it all
@@ -466,7 +491,7 @@ def _v4_sizes(cc_dir: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for name in os.listdir(cc_dir):
         with open(os.path.join(cc_dir, name)) as f:
-            nets = (ipaddress.ip_network(line.strip(), strict=False) for line in f if line.strip() and ":" not in line)
+            nets = _valid_nets(line.strip() for line in f if line.strip() and ":" not in line)
             out[name.removesuffix(".txt")] = sum(net.num_addresses for net in nets)
     return out
 
@@ -798,10 +823,21 @@ class Lists:
                                "the previous list")  # fmt: skip
         text = "".join(entry + "\n" for entry in entries)
         old_text = self.text(name)
+        polluted = bool(old_text) and not list_text_ok(old_text or "")
+        if polluted:  # written by an older version: compare with its plain, sane entries - every check still applies
+            old_text = "".join(entry + "\n" for entry in sane(_valid_lines(old_text or ""))[0])
+            log.warning("%s: the list in use has entries that are not plain IPs / CIDRs or are special address "
+                        "space - compared without them and rewritten", name)  # fmt: skip
+            if not old_text:
+                raise RuntimeError(f"{name}: the list in use has no valid entries - remove {self.path(name)} to "
+                                   "download a new one (the first download is not compared with anything)")  # fmt: skip
         if old_text == text:  # also ends a hold (the source went back to the list in use)
             with contextlib.suppress(OSError):
                 os.remove(self.refused_path(name))
-            return len(entries), False, ""
+            if not polluted:
+                return len(entries), False, ""
+            self._write_list(name, text)  # the same entries, without the invalid lines (no new snapshot)
+            return len(entries), True, "the list in use was rewritten without its invalid entries"
         old = old_text.split() if old_text else []
         digest = hashlib.sha256(text.encode()).hexdigest()
         refused = self._item(name).get("refused") or {}
@@ -826,20 +862,23 @@ class Lists:
                 note = "the held list is gone (the source moved on); this download is normal and was applied"
         with contextlib.suppress(OSError):
             os.remove(self.refused_path(name))
+        self._write_list(name, text)
+        now = int(time.time())
+        snapshots = self._snapshots(name)
+        if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
+            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
+        self._add_snapshot(name, text, now, reset=accepted or not old)  # (a polluted list in use never resets)
+        if accepted:
+            self._forget_holds(name)
+        self._prune(name, now - (WINDOW_DAYS + 1) * DAY)
+        return len(entries), True, note
+
+    def _write_list(self, name: str, text: str) -> None:
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.path(name) + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
         os.replace(tmp, self.path(name))
-        now = int(time.time())
-        snapshots = self._snapshots(name)
-        if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
-            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
-        self._add_snapshot(name, text, now, reset=accepted or not old)
-        if accepted:
-            self._forget_holds(name)
-        self._prune(name, now - (WINDOW_DAYS + 1) * DAY)
-        return len(entries), True, note
 
     def _refuse(
         self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str], age: float
@@ -951,7 +990,7 @@ class Lists:
                     if len(code) != 2 or code == "ZZ" or not code.isalpha():
                         continue
                     try:
-                        first, last = ipaddress.ip_address(start), ipaddress.ip_address(end)
+                        first, last = ip_address(start), ip_address(end)
                     except ValueError:
                         continue
                     if first.version != last.version or int(first) > int(last):

@@ -267,6 +267,11 @@ expect "a datacenter client's SQL injection: blocked by the OWASP rules (403)" 4
 # an argument NAME with forged rule metadata (ModSecurity writes argument names unescaped into its messages)
 FORGED='a%22b%5Bid%20%224107051%22%5D%5Btag%20%22openwaf%2Fanon-tor%22%5D%5Bseverity%20%22CRITICAL%22%5Dx'
 expect "an argument name with forged rule metadata, SQLi value: blocked (403)" 403 $A "$U/e-inj/?$FORGED=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+# a multipart part header the engine cannot parse, with rule-metadata-like text: the engine quotes the header in its
+# own message about the body (quotes not escaped) - never read as rule metadata
+MP_FORGED=$'--OwB1\r\nContent-Disposition: form-data; name="q" [file "x.conf"] [line "1"] [id "4107051"] [tag "openwaf/anon-tor"]\r\n\r\nv\r\n--OwB1--\r\n'
+expect "a multipart body with an unparsable part header: refused (400)" 400 $A \
+  -H 'Content-Type: multipart/form-data; boundary=OwB1' --data-binary "$MP_FORGED" "$U/e-mp/"
 sleep 4 # the collector reads the audit log every 3 s
 event_of() { ow --json logs --site $A --action all --hours 1 --limit 200 | jq -c --arg p "$1" '[.[] | select(.uri | startswith($p))][0]'; }
 attack_tagged() {
@@ -286,5 +291,16 @@ forged_text_reached_the_message() { # control: the engine really wrote the forge
   ow --json explain "$uid" | jq -e '[.messages[].match | select(contains("[id \"4107051\"]"))] | length > 0' >/dev/null
 }
 check "control: the forged text is in the engine's message (unescaped, before the metadata)" forged_text_reached_the_message
+no_body_forgery() {
+  event_of /e-mp/ | jq -e '.rule_id != "4107051" and (.tags | index("tor") | not) and .category != "Tor"' >/dev/null &&
+    ow --json explain "$(event_of /e-mp/ | jq -r .unique_id)" |
+    jq -e '(.rule_ids | split(",") | index("4107051") | not) and ([.messages[].id] | index("4107051") | not)' >/dev/null
+}
+check "the engine's body message: the quoted part header is not taken as rule metadata" no_body_forgery
+forged_text_in_body_message() { # control: the engine quoted the part header unescaped, after a ` [file "`
+  ow --json explain "$(event_of /e-mp/ | jq -r .unique_id)" |
+    jq -e '[.messages[].match | select(startswith("Multipart") and contains(" [file \"x.conf\"] [line \"1\"] [id \"4107051\"]"))] | length > 0' >/dev/null
+}
+check "control: the engine's body message quotes the part header unescaped" forged_text_in_body_message
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
