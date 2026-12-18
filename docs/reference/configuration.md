@@ -133,9 +133,8 @@ file back when a rule has no `collection` yet (a hand-written rule, an older con
 then. Requests of one
 IP that arrive at the same moment are all counted but read the same stored counter: a burst of parallel requests can
 pass before it is counted (the next request is then refused). A request in progress when a ban starts can end the
-ban of a client that then stays silent at the end of the window; one in progress across the end of a window can
-reset that client's counters once - limits of ModSecurity's persistent collections, see the
-[rate limits guide](../guides/rate-limits.md#good-to-know). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
+ban of a client that then stays silent at the end of the window - a limit of ModSecurity's persistent collections,
+see the [rate limits guide](../guides/rate-limits.md#good-to-know). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
 not on sites switched `off`, allow-listed IPs or URLs. Counters live in the engine (`SecDataDir`, in the container)
 and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del` (`del` takes the name, or the number from `rate list` when no rule
 has that name).

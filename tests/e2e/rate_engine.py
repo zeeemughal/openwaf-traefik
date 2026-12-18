@@ -11,8 +11,8 @@ Expects these rules per collection C (resource, session, user), all for Host rat
   /rlx-C/b/  limit 5, window 120, penalty 600
   /rlx-C/w/  limit 5, window 10            (window boundary)
   /rlx-C/f/  limit 1, window 120, penalty 600   (many simultaneous first hits)
-Usage: python3 rate_engine.py [collection,...]  - prints PASS/FAIL/INFO lines, then a JSON line with the
-measurements.
+  /rlx-C/v/  limit 2, window 10, penalty 30     (a ban across a window boundary)
+Usage: python3 rate_engine.py [collection,...]  - prints PASS/FAIL lines, then a JSON line with the measurements.
 """
 
 import http.client
@@ -103,7 +103,7 @@ def check(name: str, ok: bool, detail: object) -> None:
 
 
 def run(c: str) -> None:
-    p, a, b, w, f = (f"/rlx-{c}/{x}/" for x in "pabwf")
+    p, a, b, w, f, v = (f"/rlx-{c}/{x}/" for x in "pabwfv")
     m: dict = results.setdefault(c, {})
 
     # 1. N plain concurrent requests count N: 30 at once on a limit of 40 leave exactly 10
@@ -191,19 +191,43 @@ def run(c: str) -> None:
         after,
     )
 
-    # 7. a request in progress across the window boundary (window 10 s). Not a check: the request writes back the
-    # old window's expiry, so the new window's counter can expire with it (a known ModSecurity 2 limit, documented
-    # in docs/guides/rate-limits.md) - measured and printed only
-    ip = new_ip(c)
+    # 7. a request in progress on another rule of the record does not keep a counter (or a block) past its window
+    ip1, ip2 = new_ip(c), new_ip(c)
+    socks = [held(a, ip1), held(a, ip2)]
+    time.sleep(0.5)
+    for _ in range(5):
+        req(w, ip1)
+    tripped = [req(w, ip2)[0] for _ in range(6)]
+    [finish(s) for s in socks]
+    time.sleep(11)  # the window (10 s) has ended
+    k, released = allowed_before_429(w, ip1, 10), req(w, ip2)
+    m["other_rule_then_window_end"] = {"allowed_after": k, "tripped": tripped, "released": released}
+    check(f"{c}: a counter ends with its window after a request in progress on another rule (5 allowed)", k == 5, k)
+    check(
+        f"{c}: a block ends with its window after a request in progress on another rule",
+        tripped[-1] == 429 and released[0] == 200,
+        (tripped, released),
+    )
+
+    # 8. a request in progress across the end of a window (window 10 s) does not end the new window's block, on a
+    # rule without and with a penalty (its loaded expiry is in the past: moved to now + window before it is stored)
+    ip, ipb = new_ip(c), new_ip(c)
     req(w, ip)
+    req(v, ipb)
     time.sleep(9.3)
-    s = held(w, ip)
+    socks = [held(w, ip), held(v, ipb)]
     time.sleep(1.5)  # the old window has ended
     seq = [req(w, ip)[0] for _ in range(7)]
-    finish(s)
-    after = req(w, ip)
-    m["window_boundary"] = {"seq": seq, "after": after}
-    print(f"INFO {c}: after a request in progress since the previous window ended: {after} (documented limit)")
+    seqb = [req(v, ipb) for _ in range(3)]
+    [finish(s) for s in socks]
+    after, ban_after = req(w, ip), req(v, ipb)
+    m["window_boundary"] = {"seq": seq, "after": after, "ban_seq": seqb, "ban_after": ban_after}
+    check(f"{c}: a request in progress since the previous window does not end the block", after[0] == 429, after)
+    check(
+        f"{c}: a request in progress since the previous window does not end a ban (Retry-After about the penalty)",
+        ban_after[0] == 429 and (ban_after[1] or 0) >= 25,
+        ban_after,
+    )
 
 
 for coll in (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(","):

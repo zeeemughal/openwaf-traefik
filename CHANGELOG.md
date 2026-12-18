@@ -159,12 +159,16 @@ All notable changes to this project are documented here. The format is based on
     so the engine combines them.
   - New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`, `rate_engine.py`) send concurrent requests through
     Traefik and at the engine for each collection.
+  - Known limits: see the rate-limits guide ("Good to know").
 - **Rate limits: a ban is re-armed by every refused request.** A client that keeps sending while banned stays
   banned until `penalty` seconds after its last request (before: `penalty` seconds after the first refused one).
   Why: a request already in progress when a ban starts can shorten the ban of a client that then stays silent,
   down to the end of the current window (documented in the rate-limits guide).
-- **Rate limits: the "already logged" counter value now depends on the rule's limit** (limit + 100000), so that
-  many requests over the limit at the same moment can never push the stored counter past its maximum value.
+- **Rate limits: the "already logged" counter value is now 1100000** (was 9000000), so that many requests over the
+  limit at the same moment can never push the stored counter past its maximum value.
+- **Rate limits: a rule's window now starts with the client's first request in any rule of the same counter
+  collection** (`openwaf rate list` shows it), not only with its first request in that rule. Windows stay fixed;
+  a request in progress across the end of a window can make the client's next window longer, never shorter.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

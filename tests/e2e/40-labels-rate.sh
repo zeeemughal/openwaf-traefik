@@ -211,7 +211,7 @@ check "no per-IP record was too large to store" \
 
 echo "== rate limits: all 30 rules replaced; every new rule bans on its own, all at once for one client (#20)"
 # The same client as above still holds the 30 counters of the rules just replaced (one ban of 600 s, the rest
-# expire with their window). One SDBM record holds about 13 counters: without deleting the removed rules' counters
+# expire with their window). One SDBM record holds about 12 counters: without deleting the removed rules' counters
 # the new rules overflow the client's records and stop counting it. Then the worst case: each of the 30 new rules
 # (10 per collection) at its ban value - every rule must still ban and every record must still be stored.
 # Host echo.localhost: the events stay out of app.localhost's logs (70-body-limits.sh reads those).
