@@ -6,10 +6,10 @@ from __future__ import annotations
 import ipaddress
 import re
 
-# The only characters an IP / CIDR may contain (ASCII). `ipaddress` alone is not enough: since Python 3.9 it accepts
-# any text after a `%` as an IPv6 scope id - spaces, newlines, NUL - and keeps it in str(), so a value could carry a
-# second line into a list file. Scope ids are never accepted (they mean nothing to a WAF rule).
+# The only characters an IP / CIDR may contain (ASCII), checked before `ipaddress` parses it: `ipaddress` is lenient
+# about IPv6 scope ids (`%...`), which are never accepted here - they mean nothing to a WAF rule.
 IP_TEXT_RE = re.compile(r"[0-9A-Fa-f:./]+", re.ASCII)
+LIST_TEXT_RE = re.compile(r"(?:[0-9A-Fa-f:./]+\n)*", re.ASCII)  # a list file: one such entry a line
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 

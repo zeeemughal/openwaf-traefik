@@ -126,8 +126,11 @@ All notable changes to this project are documented here. The format is based on
   (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
   only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
   lose nothing.
-- Events: the engine's own messages about a request body it could not parse (multipart, JSON, XML) or accept are
-  never read for rule metadata - they quote parts of the body as they are.
+- Events: the engine's own messages about a request body it could not parse (multipart, JSON, XML) or accept, and
+  @ipMatch's error about a value that is not an IP, are never read for rule metadata - they quote request data as
+  it is.
+- A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is replaced by the
+  next `openwaf lists update` without being compared with it (it is not a baseline for the change checks).
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

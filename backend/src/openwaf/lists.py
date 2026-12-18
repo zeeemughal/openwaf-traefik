@@ -44,7 +44,7 @@ from functools import lru_cache
 from typing import IO, Any, NoReturn, TypedDict
 
 from .config import Config
-from .util import ip_address, ip_network, net_str, norm_ip
+from .util import LIST_TEXT_RE, ip_address, ip_network, net_str, norm_ip
 
 log = logging.getLogger(__name__)
 
@@ -818,6 +818,10 @@ class Lists:
                                "the previous list")  # fmt: skip
         text = "".join(entry + "\n" for entry in entries)
         old_text = self.text(name)
+        if old_text and not LIST_TEXT_RE.fullmatch(old_text):  # written by an older version: no baseline
+            log.warning("%s: the list in use has lines that are not plain IPs / CIDRs - replaced without comparing "
+                        "with it", name)  # fmt: skip
+            old_text = None
         if old_text == text:  # also ends a hold (the source went back to the list in use)
             with contextlib.suppress(OSError):
                 os.remove(self.refused_path(name))

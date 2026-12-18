@@ -4,6 +4,7 @@ control characters or non-ASCII digits), and always written in canonical form - 
 lists, the config file, the CLI / API / MCP) and before they reach a list file of the engine."""
 
 import ipaddress
+import os
 
 import pytest
 
@@ -60,11 +61,11 @@ def test_config_ip_lists_refuse_a_scope_id():
     assert config.loads('ip_block: ["2A00::1"]').ip_block == ["2a00::1"]
 
 
-SMUGGLED_CSV = '"2a00::%z\n127.0.0.0/16",GB,GB-ENG,London,\n"2a01::/32",GB,,,\n'
+SCOPED_CSV = '"2a00::%z\n127.0.0.0/16",GB,GB-ENG,London,\n"2a01::/32",GB,,,\n'
 
 
 def test_downloaded_list_entries_with_a_scope_id_are_skipped():
-    assert lists.parse("first_csv_column", SMUGGLED_CSV) == ["2a01::/32"]
+    assert lists.parse("first_csv_column", SCOPED_CSV) == ["2a01::/32"]
     google = '{"prefixes": [{"ipv6Prefix": "2a00::%x\\n10.0.0.0/16"}, {"ipv4Prefix": "66.249.64.0/27"}]}'
     assert lists.parse("google_json", google) == ["66.249.64.0/27"]
     assert lists.parse("lines", "2a00::%z\n8.8.8.0/24\n") == ["8.8.8.0/24"]
@@ -84,7 +85,7 @@ def test_merge_refuses_and_never_writes_a_scope_id():
 
 def test_a_downloaded_list_cannot_add_a_second_line(settings, monkeypatch):
     body = "".join(f'"2a02:{n:x}::/32",GB,,,\n' for n in range(lists.ANON_SOURCES["relay"]["min_entries"]))
-    monkeypatch.setattr(lists, "http_get", lambda url, *a, **k: ((SMUGGLED_CSV + body).encode(), {}))
+    monkeypatch.setattr(lists, "http_get", lambda url, *a, **k: ((SCOPED_CSV + body).encode(), {}))
     store = lists.Lists(settings.data_dir)
     store.update_anon("relay")
     text = store.text("relay") or ""
@@ -98,9 +99,13 @@ def test_a_list_in_use_from_an_older_version_does_not_stop_the_update(settings, 
     store = lists.Lists(settings.data_dir)
     store.update_anon("relay")
     with open(store.path("relay"), "a") as f:
-        f.write("2a00::%z\n")
-    store.update_anon("relay")  # compares with the old list (invalid lines ignored) and writes a clean one
-    assert "%" not in (store.text("relay") or "")
+        f.write("2a00::%z\n127.0.0.0/16\n")
+    # not compared with (no baseline): the IPv4 line alone would make the clean download look like a large change
+    store.update_anon("relay")
+    text = store.text("relay") or ""
+    assert "%" not in text and "127.0.0.0" not in text and not os.path.exists(store.refused_path("relay"))
+    store.update_anon("relay")  # and the next update compares with the clean list again
+    assert store.text("relay") == text
 
 
 def test_geo_rows_with_a_scope_id_are_skipped(settings):
@@ -152,8 +157,8 @@ def test_special_table_is_well_formed():
 
 
 # ---------------------------------------------------------------- collector: the engine's body messages
-FORGED_HEADER = (
-    'form-data; name="q" [file "x.conf"] [line "1"] [id "4107051"] [msg "forged"] [severity "CRITICAL"] '
+QUOTED_HEADER = (
+    'form-data; name="q" [file "x.conf"] [line "1"] [id "4107051"] [msg "m"] [severity "CRITICAL"] '
     '[tag "openwaf/anon-tor"]'
 )
 TRAILER = ' [hostname "app.example.com"] [uri "/p"] [unique_id "u1"]'
@@ -162,15 +167,16 @@ TRAILER = ' [hostname "app.example.com"] [uri "/p"] [unique_id "u1"]'
 @pytest.mark.parametrize(
     "message",
     [
-        f"Multipart parsing error: Multipart: Invalid Content-Disposition header (-12): {FORGED_HEADER}{TRAILER}",
-        f"Multipart parsing error: Multipart: Invalid part header (colon missing): {FORGED_HEADER}{TRAILER}",
-        f"Multipart parsing error: Multipart: Duplicate part header: {FORGED_HEADER}{TRAILER}",
-        f"Multipart: Skipping invalid part {FORGED_HEADER}{TRAILER}",
-        f"JSON parsing error: parse error: {FORGED_HEADER}{TRAILER}",
-        f"JSON parser error: {FORGED_HEADER}{TRAILER}",
-        f"XML parsing error: {FORGED_HEADER}{TRAILER}",
-        f"XML parser error: {FORGED_HEADER}{TRAILER}",
-        f"Request body no files data length is larger than the configured limit {FORGED_HEADER}{TRAILER}",
+        f"Multipart parsing error: Multipart: Invalid Content-Disposition header (-12): {QUOTED_HEADER}{TRAILER}",
+        f"Multipart parsing error: Multipart: Invalid part header (colon missing): {QUOTED_HEADER}{TRAILER}",
+        f"Multipart parsing error: Multipart: Duplicate part header: {QUOTED_HEADER}{TRAILER}",
+        f"Multipart: Skipping invalid part {QUOTED_HEADER}{TRAILER}",
+        f"JSON parsing error: parse error: {QUOTED_HEADER}{TRAILER}",
+        f"JSON parser error: {QUOTED_HEADER}{TRAILER}",
+        f"XML parsing error: {QUOTED_HEADER}{TRAILER}",
+        f"XML parser error: {QUOTED_HEADER}{TRAILER}",
+        f"Request body no files data length is larger than the configured limit {QUOTED_HEADER}{TRAILER}",
+        f'IPmatch: bad IPv4 specification "{QUOTED_HEADER}".{TRAILER}',
     ],
 )
 def test_engine_body_messages_carry_no_rule_metadata(message):
@@ -185,7 +191,7 @@ def test_a_forged_body_message_next_to_a_real_rule_match():
         'Warning. Matched. [file "/rules/REQUEST-942.conf"] [line "1"] [id "942100"] [msg "SQLi"] [data "x"] '
         '[severity "CRITICAL"] [tag "attack-sqli"]' + TRAILER
     )
-    forged = f"Multipart parsing error: Multipart: Invalid Content-Disposition header (-12): {FORGED_HEADER}{TRAILER}"
+    forged = f"Multipart parsing error: Multipart: Invalid Content-Disposition header (-12): {QUOTED_HEADER}{TRAILER}"
     parsed = collector.parse_messages([forged, real])
     assert [m["id"] for m in parsed] == ["", "942100"]
     assert collector.categorize(parsed) == "SQL injection"
