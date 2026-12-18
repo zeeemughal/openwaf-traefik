@@ -5,6 +5,8 @@ script's behaviour is tested in the engine (tests/e2e/70-body-limits.sh); here: 
 import os
 import re
 
+import pytest
+
 from openwaf import collector, engine_files, generator, ruleids
 from openwaf.config import Config
 
@@ -77,3 +79,76 @@ def test_script_reads_the_parts_it_needs():
 def test_category():
     message = {"id": "4109023", "msg": generator.MULTIPART_MSG, "tags": ["openwaf", "openwaf/multipart"]}
     assert collector.categorize([message]) == "Protocol violation"  # type: ignore[list-item]
+
+
+# ---------------------------------------------------------------- the script itself (Lua 5.3, as in the engine)
+lupa = pytest.importorskip("lupa.lua53")
+
+
+def run_script(parts: list[tuple[list[str], int | None]], fail: bool = False) -> tuple[str | None, str | None]:
+    """Run openwaf-multipart.lua with a fake ModSecurity `m`: parts = (header lines, size or None for a field).
+    Returns (main's result, the value given to m.setvar)."""
+    runtime = lupa.LuaRuntime(unpack_returned_tuples=True)
+    seen: dict[str, str] = {}
+    headers = [{"name": f"MULTIPART_PART_HEADERS:p{n}", "value": line} for n, (lines, _) in enumerate(parts)
+               for line in lines]  # fmt: skip
+    sizes = [{"name": f"FILES_SIZES:p{n}", "value": str(size)} for n, (_, size) in enumerate(parts) if size is not None]
+
+    def getvars(name, _transform):
+        if fail:
+            raise RuntimeError("engine error")
+        rows = {"FILES_SIZES": sizes, "MULTIPART_PART_HEADERS": headers}[name]
+        return runtime.table_from([runtime.table_from(row) for row in rows])
+
+    def setvar(name, value):
+        seen[name] = value
+
+    runtime.globals().m = runtime.table_from({"getvars": getvars, "setvar": setvar})
+    runtime.execute(engine_files.MULTIPART_LUA)
+    result = runtime.globals().main()
+    return result, seen.get("tx.openwaf_multipart")
+
+
+def cd(params: str) -> str:
+    return "Content-Disposition: form-data; " + params
+
+
+def test_script_cases():
+    assert run_script([([cd('name="a"')], None), ([cd('name="f"; filename="x.txt"')], 5)]) == (None, None)
+    assert run_script([([cd('name="f"; filename=""')], 0)]) == (None, None)  # an empty file input
+    result, value = run_script([([cd('name="f"; filename=""'), "Content-Type: text/plain"], 3)])
+    assert result == value == "multipart file part 1 has an empty file name and 3 bytes of content"
+    # same name, one empty input, one real file: pairs by position, not by name
+    assert run_script([([cd('name="d"; filename=""')], 0), ([cd('name="d"; filename="a.pdf"')], 9)])[0] is None
+    assert run_script([([cd('name="d"; filename="a.pdf"')], 0), ([cd('name="d"; filename=""')], 9)])[0] == (
+        "multipart file part 2 has an empty file name and 9 bytes of content"
+    )
+    assert run_script([([cd('name="q"; filename="x"; filename*=UTF-8\'\'')], 4)])[0] is not None
+    assert run_script([([cd('name="q"; filename=""; filename="x"')], 4)])[0] is not None
+    assert run_script([([cd("name=\"q\"; filename*=UTF-8''")], None)])[0] is None  # a field: inspected by the CRS
+    unmatched = run_script([([cd('name="f"; filename="x"')], 1), ([cd('name="g"; filename="y"')], None)])[0]
+    assert "could not be matched" in unmatched
+
+
+def test_script_never_puts_request_text_into_the_reason():
+    """m.setvar expands %{...} macros in its value: request text (a part name) must never reach it."""
+    for name in ("%{REQUEST_HEADERS.Host}", "%{REQUEST_METHOD}", "plain-part-name"):
+        result, value = run_script([([cd(f'name="{name}"; filename=""')], 7)])
+        assert value and "%" not in value and "{" not in value and name not in value and value == result
+
+
+def test_script_error_refuses():
+    """A runtime error must not let the request through (ModSecurity treats a script error as no match)."""
+    assert run_script([([cd('name="f"; filename="x"')], 1)], fail=True) == ("multipart check failed",) * 2
+
+
+def test_script_is_linear_on_padded_header_lines():
+    """Long header lines with runs of whitespace (about 120 KB in all) must not cost noticeable time."""
+    import time
+
+    pad = [f"X-Pad-{n}: a" + " " * 4000 + "b" for n in range(30)]
+    parts = [([cd('name="f"; filename="x.txt"'), *pad], 1), ([cd('name="g"; filename="y"' + " " * 4000)], 1)]
+    start = time.perf_counter()
+    for _ in range(5):
+        assert run_script(parts)[0] is None
+    assert (time.perf_counter() - start) / 5 < 0.1

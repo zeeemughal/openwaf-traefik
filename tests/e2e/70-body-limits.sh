@@ -411,6 +411,37 @@ mp_row "same name: an empty real file, then filename=\"\" with data -> 400" 400 
 mp_row "browser form with an empty file input passes" 200 "" mp-browser-empty.mp
 mp_row "several inputs of one name, one left empty, passes" 200 "" mp-list-one-empty.mp
 mp_row "a form with a real file passes" 200 "" mp-file.mp
+# the rule's log text is fixed text and numbers: nothing from the request (a part's name) is expanded into it
+python3 - "$D" <<'EOF2'
+import sys
+d = sys.argv[1]
+for n, name in enumerate(("%{REQUEST_METHOD}", "%{REQUEST_HEADERS.Host}", "%{REQUEST_HEADERS.X-OpenWAF-Raw-Path}")):
+    body = f'--XB\r\nContent-Disposition: form-data; name="{name}"; filename=""\r\n\r\ndata\r\n--XB--\r\n'
+    open(f"{d}/mp-macro{n}.mp", "w", newline="").write(body)
+EOF2
+for n in 0 1 2; do
+  to_engine "$D/mp-macro$n.mp"
+  m="mpmac$n-$RANDOM"
+  expect_rule "part name with a macro $n -> 400" 400 4109023 "$m" gate $A "/mp?m=$m" "${MP[@]}" --data-binary "@/tmp/mp-macro$n.mp"
+  data=$(entry "$m" | jq -r '[.audit_data.messages[] | select(contains("[id \"4109023\"]"))][0]' |
+    sed -n 's/.*\[data "\([^"]*\)".*/\1/p')
+  check "part name with a macro $n: log text is the part's position only ($data)" \
+    test "$data" = "multipart file part 1 has an empty file name and 4 bytes of content"
+  check "part name with a macro $n: the engine key appears nowhere in the audit log entry" \
+    sh -c "! printf '%s' \"\$(grep -a '$m' run/logs/audit.log)\" | grep -qF '$KEY'"
+done
+# padded part header lines (about 112 KB) cost no more than an ordinary body: the script is linear
+python3 - "$D" <<'EOF2'
+import sys
+pad = "".join(f"X-Pad-{n}: a" + " " * 4000 + "b\r\n" for n in range(28))
+body = f'--XB\r\nContent-Disposition: form-data; name="f"; filename="x.txt"\r\n{pad}\r\ny\r\n--XB--\r\n'
+open(sys.argv[1] + "/mp-pad.mp", "w", newline="").write(body)
+EOF2
+to_engine "$D/mp-pad.mp"
+t=$(dc exec -T waf curl -s -o /dev/null -w '%{time_total}' -H "X-OpenWAF-Key: $KEY" -H "Host: $A" "${MP[@]}" \
+  --data-binary @/tmp/mp-pad.mp "http://127.0.0.1:8080/mp?m=mppad")
+check "padded part header lines (112 KB): answered in under 0.5 s ($t s)" \
+  python3 -c "import sys; sys.exit(float(sys.argv[1]) >= 0.5)" "$t"
 m="mpmon-$RANDOM"
 expect_status "monitor: filename=\"\" with data passes" 200 \
   gate $MON "/mp?m=$m" "${MP[@]}" --data-binary @/tmp/mp-empty-benign.mp
@@ -423,6 +454,7 @@ MPTR=$m
 expect "through Traefik: a browser form with an empty file input passes" 200 $A "${MP[@]}" \
   --data-binary @"$D/mp-browser-empty.mp" "$U/mp?m=mptr-ok"
 uid=$(stored_uid "$MPTR" 4109023)
+check "logs: the stored event (explain) does not hold the engine key"   sh -c "! docker compose exec -T backend openwaf --json explain '$uid' | grep -qF '$KEY'"
 check "logs: category Protocol violation" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
     jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"

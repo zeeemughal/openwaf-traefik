@@ -150,7 +150,9 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
   input left empty, and then without content; some app frameworks read such a part as an ordinary form field. A
   part whose `filename` or `filename*` is empty and that carries data is refused with `400` (rule `4109023`, log
   category **Protocol violation**); monitor mode logs it (`4109024`). The engine checks it with a small Lua script
-  next to the rule files (`openwaf-multipart.lua`, written by `openwaf apply`).
+  next to the rule files (`openwaf-multipart.lua`, written by `openwaf apply`). A script that sends a file with an
+  explicitly empty name (`FormData.append(name, blob, "")`) gets this `400` too; if an app of yours really does
+  that, exclude the rule for its path: `openwaf exclusion add --rule 4109023 --site <host> --path <path>`.
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
   rule (200002) before the size check.
 - The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart

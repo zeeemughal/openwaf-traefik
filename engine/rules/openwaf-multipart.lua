@@ -59,19 +59,24 @@ local function parameters(value)
   return out
 end
 
+-- The reason is fixed text and numbers only: m.setvar expands %{...} macros in its value, so no text from the
+-- request (a part's name, a header) may ever be part of it.
 local function flag(reason)
   m.setvar("tx.openwaf_multipart", reason)
   return reason
 end
 
-function main()
+local CD = "content-disposition:"
+
+local function check()
   local sizes = m.getvars("FILES_SIZES", "none")
   if #sizes == 0 then return nil end
   local files = {} -- one entry per part ModSecurity treats as a file: does it have an empty file name?
   for _, header in ipairs(m.getvars("MULTIPART_PART_HEADERS", "none")) do
-    local name, value = header.value:match("^([^:]*):[ \t]*(.-)[ \t]*$")
-    if name ~= nil and name:lower() == "content-disposition" then
-      local params = parameters(value)
+    -- only Content-Disposition lines are parsed (a plain prefix test: no pattern backtracking on long lines)
+    local line = header.value
+    if line:sub(1, #CD):lower() == CD then
+      local params = parameters(line:sub(line:find("[^ \t]", #CD + 1) or (#line + 1)))
       if params == nil then
         return flag("multipart part with a Content-Disposition header that could not be read")
       end
@@ -81,6 +86,8 @@ function main()
           is_file = true
           if param[2] == "" then empty = true end
         elseif param[1] == "filename*" and (param[2] == "" or param[2]:match("^[^']*'[^']*'$")) then
+          -- compared raw: a percent-encoded value that decodes to nothing (%00) counts as not empty here, as
+          -- ModSecurity uses `filename`, not `filename*`, to decide what is a file
           empty = true
         end
       end
@@ -91,11 +98,19 @@ function main()
     return flag("multipart file parts could not be matched with their headers")
   end
   for i, empty in ipairs(files) do
-    local size = tonumber(sizes[i].value) or 1
+    local size = math.tointeger(tonumber(sizes[i].value)) or 1
     if empty and size > 0 then
-      return flag("multipart part " .. sizes[i].name:gsub("^FILES_SIZES:", "") .. " has an empty file name and "
-        .. size .. " bytes of content")
+      return flag(string.format("multipart file part %d has an empty file name and %d bytes of content", i, size))
     end
   end
   return nil
+end
+
+-- An error in the check must not let the request through (ModSecurity would treat it as "no match"): refuse.
+function main()
+  local ok, result = pcall(check)
+  if not ok then
+    return flag("multipart check failed")
+  end
+  return result
 end

@@ -7,8 +7,9 @@ config leaves the running rules untouched, so on invalid / error / timeout / wri
 previous files (the engine then reloads them) and report the reason.
 
 The rules directory is a bind mount: files are swapped one by one (temp file next to the target + os.replace, never
-a rename across mounts). Lists first, then the three conf files, then stale lists are removed. The conf files are
-never deleted except by an exact rollback to a state without them.
+a rename across mounts). Lists and support files (openwaf-multipart.lua) first, then the conf files that use them,
+then stale lists are removed. The conf and support files are never deleted except by an exact rollback to a state
+without them.
 """
 
 from __future__ import annotations
