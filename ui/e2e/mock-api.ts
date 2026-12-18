@@ -436,6 +436,16 @@ const RICH_EVENTS = Array.from({ length: 1200 }, (_, n) => {
 });
 const RICH_STATUS = {
   ...STATUS,
+  update: {
+    enabled: true,
+    current: '0.1.4',
+    latest: '0.1.5',
+    update_available: true,
+    release_url: 'https://github.com/zeeemughal/openwaf-traefik/releases/tag/v0.1.5',
+    checked_at: NOW - 3600,
+    ok: true,
+    error: '',
+  },
   collector: { last_run: NOW - 4, events: 1_284_311, blocked_24h: 48_920 },
   warnings: [
     "Let's Encrypt renewals will fail: Datacenter = block can deny /.well-known/acme-challenge/ (Traefik's HTTP-01 " +

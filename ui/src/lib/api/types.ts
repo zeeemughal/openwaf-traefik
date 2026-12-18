@@ -106,6 +106,27 @@ export interface ListsAuto {
   applied?: boolean;
 }
 
+/** The update notice (`openwaf serve` asks GitHub once a day; nothing is ever installed). */
+export interface UpdateStatus {
+  /** openwaf.yml `update_check` (false: no request is made, nothing else is reported) */
+  enabled: boolean;
+  /** why it is not checking although not switched off: "config_invalid" (openwaf.yml could not be read) */
+  reason?: string;
+  /** the running version ("0+unknown" for a development build) */
+  current: string;
+  latest?: string;
+  update_available?: boolean;
+  release_url?: string;
+  published_at?: string;
+  checked_at?: number;
+  next_check?: number;
+  /** the last check got an answer */
+  ok?: boolean;
+  /** why the last check could not check (rate limit, offline, ...) */
+  error?: string;
+  note?: string;
+}
+
 export interface Status {
   engine: EngineStatus;
   config_file: string;
@@ -113,6 +134,7 @@ export interface Status {
   collector: { last_run?: number; events?: number; blocked_24h?: number };
   lists: Record<string, ListState>;
   lists_auto: ListsAuto;
+  update?: UpdateStatus;
   warnings: string[];
   mode?: GlobalMode;
   paranoia?: number;

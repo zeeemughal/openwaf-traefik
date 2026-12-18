@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60
+  minutes after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the
+  REST API / MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last
+  check under Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict
+  `vX.Y.Z` version is taken from the answer (64 KB cap, verified TLS, one 10 s deadline for the whole answer, no redirects); the release-notes
+  link is built from it. **Privacy:** one HTTPS request a day to `api.github.com` with the generic User-Agent
+  `openwaf-update-check` (no install id, host name, version, configuration or ETag); GitHub sees the server's IP address.
+  New option `update_check` (default `true`); `false` = no request at all. A blocked request, no internet or GitHub's
+  rate limit only shows "could not check".
 - **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
   apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
   (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
@@ -26,7 +35,8 @@ All notable changes to this project are documented here. The format is based on
   until the engine applies them (part 2), so no setting silently does nothing.
 
 ### Upgrade notes
-- Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
+- Rolling back to 0.1.3: remove `apps:` and `update_check:` first (0.1.3 refuses both keys). A file saved without
+  apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.
 - `ip_allow`, `ip_block` and access rules no longer accept an IPv6 zone (`fe80::1%eth0` - a zone means nothing to a
   WAF rule), a netmask instead of a prefix length (also `/0.0.0.0`, which meant "everyone") or a prefix with a
   leading zero. `ip_allow` and access rules with `action: only` no longer accept ranges wider than a /8 (IPv4) or a

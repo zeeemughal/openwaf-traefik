@@ -934,6 +934,8 @@ class Config(Strict):
     limits: Limits = Field(default_factory=Limits)
     logs: Logs = Field(default_factory=Logs)
     apps: dict[str, AppConfig] = Field(default_factory=dict)
+    # `openwaf serve` asks GitHub once a day whether a newer release exists (updatecheck.py; never installs anything)
+    update_check: bool = True
 
     @field_validator("apps", mode="before")
     @classmethod
@@ -1149,13 +1151,16 @@ def _compact_apps(apps: dict[str, Any]) -> dict[str, Any]:
 
 def dumps(cfg: Config) -> str:
     """YAML text of the config with all defaults filled in. `apps:` is left out when there are none (a file written
-    by this version then still loads in 0.1.3, which refuses the unknown key) and written compactly otherwise."""
+    by this version then still loads in 0.1.3, which refuses the unknown key) and written compactly otherwise. For the
+    same reason `update_check` is written only when it is off."""
     head = "# OpenWAF for Traefik configuration. Docs: https://github.com/zeeemughal/openwaf-traefik\n"
     data = to_dict(cfg)
     if data.get("apps"):
         data["apps"] = _compact_apps(data["apps"])
     else:
         data.pop("apps", None)
+    if data.get("update_check") is True:
+        data.pop("update_check")
     return head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 

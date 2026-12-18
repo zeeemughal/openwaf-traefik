@@ -74,7 +74,8 @@ def render_status(status: dict[str, Any]) -> str:
     lines = [f"engine:     {engine.get('result')} ({str(engine.get('message', ''))[:120]})"]
     if status.get("config_error"):
         warnings = [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
-        return "\n".join([*lines, "config:     INVALID", status["config_error"], *warnings])
+        update = ["update:     " + render_update(status["update"])] if status.get("update") else []
+        return "\n".join([*lines, "config:     INVALID", status["config_error"], *update, *warnings])
     lines.append(
         f"config:     {status['config_file']}  mode={status['mode']} paranoia={status['paranoia']} "
         f"threshold={status['inbound_threshold']}"
@@ -93,6 +94,8 @@ def render_status(status: dict[str, Any]) -> str:
     lines += render_limits(status.get("limits") or {}, header="limits:     ")
     lines.append(f"logs:       {collected['events']} events, {collected.get('blocked_24h', 0)} blocked in 24 h")
     lines.append("lists:      " + render_lists_auto(status.get("lists_auto") or {}))
+    if status.get("update"):
+        lines.append("update:     " + render_update(status["update"]))
     if not status.get("engine_key"):
         lines.append("engine key: MISSING - the engine refuses every request (`openwaf apply` creates it)")
     elif status.get("engine_key_rotation"):
@@ -170,6 +173,30 @@ def render_lists_auto(auto: dict[str, Any]) -> str:
             text += f" (changed: {', '.join(map(str, auto['changed']))})"
     if auto.get("next_run"):
         text += f", next {_when(auto['next_run'])}"
+    return text
+
+
+def render_update(update: dict[str, Any]) -> str:
+    """The update notice line: off, not checked yet, a newer release, up to date, or could not check."""
+    if update.get("reason") == "config_invalid":
+        return "check skipped: openwaf.yml invalid"
+    if not update.get("enabled"):
+        return "check off (update_check: false in openwaf.yml)"
+    current = update.get("current") or "unknown"
+    if update.get("update_available"):
+        text = f"OpenWAF {update['latest']} is available (you run {current}) - release notes {update['release_url']}"
+    elif not update.get("checked_at"):
+        return f"not checked yet (you run {current}; `openwaf serve` checks once a day)"
+    elif update.get("latest") and update.get("note"):
+        text = f"latest release {update['latest']} ({update['note']})"
+    elif update.get("latest"):
+        text = f"up to date (you run {current}, latest release {update['latest']})"
+    else:
+        text = f"latest release unknown (you run {current})"
+    if not update.get("ok"):
+        text += f"; could not check {_when(update.get('checked_at'))}: {str(update.get('error', ''))[:160]}"
+    else:
+        text += f", checked {_when(update.get('checked_at'))}"
     return text
 
 

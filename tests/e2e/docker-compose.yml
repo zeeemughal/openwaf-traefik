@@ -145,6 +145,8 @@ services:
   # No docker.sock. The REST API is enabled here for the tests (it is off by default); the port is not published.
   backend:
     build: ../../backend
+    # tests never reach GitHub: the update notice's request (api.github.com) goes nowhere ("could not check")
+    extra_hosts: ["api.github.com:127.0.0.1"]
     environment:
       - OPENWAF_API=on
       - OPENWAF_API_TOKEN=e2e-test-token-not-a-secret-0123456789

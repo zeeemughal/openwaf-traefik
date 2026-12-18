@@ -40,12 +40,30 @@ sites_middlewares() {
 explains() { ow explain "$1" | grep -q 'rule 9'; }
 mcp_smoke() { dc exec -T backend python - < mcp_smoke.py; }
 audit_has() { ow --json audit | jq -e --arg c "$1" 'select(.command == $c)' >/dev/null; }
+update_line() { ow status | grep -q "^update: *$1"; }
+rules_in_sync() { ow --json status | jq -e '.rules_in_sync' >/dev/null; }
+github_blackholed() {
+    dc exec -T backend python -c 'import socket; assert socket.gethostbyname("api.github.com") == "127.0.0.1"'
+}
+api_update() { # JQ-FILTER - on the REST status' update object (from another container: the port is not published)
+    dc exec -T backend python -c 'import json, urllib.request as u; r = u.Request("http://127.0.0.1:8080/api/status",
+headers={"Authorization": "Bearer e2e-test-token-not-a-secret-0123456789"}); print(json.dumps(json.load(u.urlopen(r))["update"]))' |
+        jq -e "$1" >/dev/null
+}
 
 echo "== backend: CLI, apply, per-site modes"
 backend_config openwaf.yml
 check "config valid" ow validate
 check "apply -> engine reloaded" ow apply
 check "watcher reports reloaded" test "$(watcher_status)" = reloaded
+check "update notice: api.github.com is blackholed in the e2e stack" github_blackholed
+check "update notice: status line, not checked yet (first check 5-60 min after start)" update_line "not checked yet"
+check "update notice: REST status has update (on, no newer release known)" api_update '.enabled and (.update_available | not)'
+dc exec -T backend sh -c 'cp /data/openwaf.yml /tmp/e2e-update.yml && printf "update_check: false\n" >> /data/openwaf.yml'
+check "update notice: update_check: false -> status says off" update_line "check off"
+check "update notice: update_check: false -> REST update off" api_update '.enabled == false'
+check "update notice: update_check does not change the rules (still in sync)" rules_in_sync
+dc exec -T backend sh -c 'cp /tmp/e2e-update.yml /data/openwaf.yml'
 check "sites discovered from the Traefik API" sites_discovered
 check "sites: one entry per host" sites_one_per_host
 check "sites: host with an uninspected router is partial" sites_partial
