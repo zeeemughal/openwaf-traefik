@@ -5,13 +5,9 @@ application - so that it can have **one** configuration instead of one per host.
 plus a path prefix, the way a Traefik router rule names it: `Host(shop.example.com)` or
 `Host(api.example.com) && PathPrefix(/v2)`.
 
-!!! warning "Membership only - nothing is enforced yet"
-    For now OpenWAF decides and shows **which routes belong to which app** (and why). The engine rules do not read
-    `apps:` yet: every request is still inspected with the per-host settings of [`sites:`](../reference/configuration.md#sites-keyed-by-host)
-    and the global settings. Because an app setting would silently do nothing, `openwaf.yml` **refuses** app
-    settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) until they are enforced, with a message that says
-    what to do instead. App settings arrive with the next part of this feature; apps you set up now keep working
-    then.
+An app has **settings** - `mode` (block / monitor / off), `paranoia`, `inbound_threshold` and the body / field
+`limits` - and the engine applies them to every route of the app, **path by path, exactly the way Traefik routes**.
+Settings that are not set are the global ones.
 
 ## What decides membership
 
@@ -79,32 +75,75 @@ OpenWAF middlewares) cannot be read, the last-known membership is shown unchange
 does not count towards the 10 minutes). A damaged entry in `apps.json` is dropped with a warning. Joins and leaves are written to the audit trail (`openwaf audit`, interface `discovery`). The
 backend service refreshes the membership every minute.
 
+## Where the settings apply
+
+OpenWAF keeps a copy of Traefik's routers (the last successful read, refreshed every 30 s by the backend service)
+and works out, per host, which app's settings a request gets. The rule behind every decision: **a request never
+gets settings looser than those of the route Traefik routes it to**. Anything OpenWAF cannot be sure about gets the
+host's **strictest** settings - per setting, the strictest of the host's routes, its own `sites:` settings and the
+global settings.
+
+- **Path by path, like Traefik:** Traefik tries routers by priority (the rule's length unless set), and a
+  `PathPrefix` is a plain, case-sensitive string prefix (`/api` also matches `/apiary`, not `/API`). OpenWAF orders
+  the routes the same way. Where a host's routers are on different entrypoints (`web` / `websecure`) and would
+  route a path to different apps, that path gets the strictest of them (the engine cannot see the entrypoint).
+- **Host:** any case, with or without a port, at most one trailing dot - the requests Traefik's `Host()` routes.
+- **Unclean paths** - encoded characters (`%..`), `//`, dot segments, `;`, backslashes - get the host's strictest:
+  a decoder could read them as another path.
+- **Ambiguous hosts** get the strictest for every request: a router with an explicit `priority`, two overlapping
+  routes of the host with the same priority, a router naming the host with a rule that gives no route (see below),
+  or a router without a fixed host (a catch-all, `PathPrefix` only, a `HostRegexp` that matches the host) that can
+  win on one of the host's entrypoints. The Apps page and `openwaf app list --json` (`plan`) show why.
+- **Stale members** (the grace period) and **conflicts** only tighten.
+- **No fresh copy of Traefik's routers** (never read, or older than 10 minutes - Traefik unreachable): every host
+  with an anchor gets its strictest. An apply never waits for Traefik and never fails because of it.
+- A `sites:` entry with only **path limits** may stay next to an app's whole-host route: its path limits apply on
+  top of the app's limits.
+- When the routing changes (a router joins, leaves, changes priority) the backend service applies the rules again,
+  at most once per 30 s. A new, stricter route is therefore enforced within about a minute; until then that path
+  keeps the settings it had.
+- The log collector takes the inbound threshold of the request's route (route -> app -> threshold).
+
+### Moving a host's `sites:` settings into an app
+
+`openwaf app set`, `app configure` and `app confirm` with a whole-host route whose host has its own `sites:`
+settings **move** them into the app in the same write: the app gets the strictest of each setting (the app's or
+the site's) and the `sites:` entry keeps only its path limits, or is removed. The result (and the preview) lists the
+move. A site with aliases, a wildcard site, or a host that is an alias of another site is refused - split the site
+first.
+
+### Loosening needs an anchor
+
+Nothing loosens a route silently. An automatic member keeps its own value for every setting where it is stricter
+than the app's (*pending*); `openwaf app confirm` writes the route as an anchor. Adding an anchor (`app set
+--route`, `app configure`, `app confirm`) or changing an app's settings is the admin's explicit choice - the result
+and the preview list every anchor route that gets looser settings than it had (`loosens`).
+
 ## Set up apps
 
 Before any app exists, routes that belong together are shown as **suggested apps**:
 
 ```console
 $ openwaf app list
-NOTE: Apps only group routes until app settings are enforced: ...
 discovery: ok (Dokploy detected)
 suggested app shop: shop.example.com, shop.example.com/api, www.shop.example.com (same Dokploy app shop-x1y2z3)
   openwaf app configure 4f0c2b9e7a13 --name shop
 ```
 
 `openwaf app configure <id>` creates the app with every route of the group as an anchor; its preview lists why
-each route is in the group. **Trust note:** anchors may take the app's settings even where they are looser (once
-app settings are enforced), so check the list before you confirm. Docker / Swarm router names, service names and
+each route is in the group. **Trust note:** anchors take the app's settings even where they are looser, so check the list before you confirm. Docker / Swarm router names, service names and
 `app:` labels are set by whoever deploys the app; routes that only a Docker / Swarm router *named like a Dokploy
 app* links to the group are listed separately (`label_only`) and warned about. Or write the app yourself:
 
 ```sh
 openwaf app set shop --route shop.example.com --route api.example.com/v2
+openwaf app set shop --mode block --paranoia 2 --threshold 5 --body-bytes 256k --args 2000
 openwaf app set shop --remove-route api.example.com/v2
 openwaf app set shop --auto-join off     # anchors only
 openwaf app remove shop
 ```
 
-The same in `openwaf.yml` ([reference](../reference/configuration.md#apps-groups-of-routes-membership-only)):
+The same in `openwaf.yml` ([reference](../reference/configuration.md#apps-groups-of-routes-with-one-configuration)):
 
 ```yaml
 apps:
@@ -113,17 +152,17 @@ apps:
       - shop.example.com
       - api.example.com/v2
     auto_join: true
+    mode: block
+    paranoia: 2
+    limits: {body_bytes: 262144}
 ```
 
-A whole-host route cannot also have its own `sites:` entry (one host, one configuration). Until app settings are
-enforced this means: a host with its own settings under `sites:` stays out of apps (or you add only a path of it,
-`shop.example.com/api`, which is fine next to a `sites:` entry). Removing the `sites:` entry instead changes what
-the engine applies **now**: the host falls back to the global settings. `openwaf app configure` refuses a
-suggested group that contains such a host and names it; create the app with the other routes
-(`openwaf app set`).
+A whole-host route and its host's own `sites:` settings are one configuration: adding the route moves them into
+the app (see [Moving a host's settings](#moving-a-hosts-sites-settings-into-an-app)).
 
 The web UI's **Apps** page shows the apps, each route with why it is a member, pending settings, conflicts,
-suggested apps and possible members, with the commands to change them (the page itself is read-only). The REST API
+suggested apps and possible members, with the commands to change them (the page itself is read-only), and where the
+settings apply. The REST API
 has `GET /api/apps` and the changes ([REST endpoints](../reference/rest-api.md)); MCP has the tools `apps`,
 `app_set`, `app_remove`, `app_configure` and `app_confirm`.
 

@@ -1,0 +1,38 @@
+# App scoping (90-apps-scoping.sh): routes on *.fuzz.localhost, every router answers with its route in X-Route (the
+# router Traefik picked). web and websecure both have the WAF; one router per entrypoint (TLS on websecure). Hosts used by no other section.
+http:
+  middlewares:
+    route-s1-root: {headers: {customResponseHeaders: {X-Route: "s1.fuzz.localhost"}}}
+    route-s1-api: {headers: {customResponseHeaders: {X-Route: "s1.fuzz.localhost/api"}}}
+    route-s1-admin: {headers: {customResponseHeaders: {X-Route: "s1.fuzz.localhost/api/admin"}}}
+    route-s2-root: {headers: {customResponseHeaders: {X-Route: "s2.fuzz.localhost"}}}
+    route-s2-pub: {headers: {customResponseHeaders: {X-Route: "s2.fuzz.localhost/pub"}}}
+    route-s3-x: {headers: {customResponseHeaders: {X-Route: "s3.fuzz.localhost/x"}}}
+    route-s3-deep: {headers: {customResponseHeaders: {X-Route: "s3.fuzz.localhost/x/yy"}}}
+    route-s4-root: {headers: {customResponseHeaders: {X-Route: "s4.fuzz.localhost"}}}
+    route-s4-api: {headers: {customResponseHeaders: {X-Route: "s4.fuzz.localhost/api"}}}
+  routers:
+    # s1: a site, an API under /api, an admin part under /api/admin (longest prefix = highest priority)
+    s1-root-web: {rule: "Host(`s1.fuzz.localhost`)", entryPoints: [web], service: fuzz, middlewares: [route-s1-root]}
+    s1-root-websecure: {rule: "Host(`s1.fuzz.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s1-root]}
+    s1-api-web: {rule: "Host(`s1.fuzz.localhost`) && PathPrefix(`/api`)", entryPoints: [web], service: fuzz, middlewares: [route-s1-api]}
+    s1-api-websecure: {rule: "Host(`s1.fuzz.localhost`) && PathPrefix(`/api`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s1-api]}
+    s1-admin-web: {rule: "Host(`s1.fuzz.localhost`) && PathPrefix(`/api/admin`)", entryPoints: [web], service: fuzz, middlewares: [route-s1-admin]}
+    s1-admin-websecure: {rule: "Host(`s1.fuzz.localhost`) && PathPrefix(`/api/admin`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s1-admin]}
+    # s2: the site only on websecure, /pub only on web - the engine cannot tell the entrypoints apart
+    s2-root-websecure: {rule: "Host(`s2.fuzz.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s2-root]}
+    s2-pub-web: {rule: "Host(`s2.fuzz.localhost`) && PathPrefix(`/pub`)", entryPoints: [web], service: fuzz, middlewares: [route-s2-pub]}
+    # s3: an OR rule outranks a longer path prefix (priority = rule length)
+    s3-x-web: {rule: "(Host(`s3.fuzz.localhost`) || Host(`a-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [web], service: fuzz, middlewares: [route-s3-x]}
+    s3-x-websecure: {rule: "(Host(`s3.fuzz.localhost`) || Host(`a-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s3-x]}
+    s3-deep-web: {rule: "Host(`s3.fuzz.localhost`) && PathPrefix(`/x/yy`)", entryPoints: [web], service: fuzz, middlewares: [route-s3-deep]}
+    s3-deep-websecure: {rule: "Host(`s3.fuzz.localhost`) && PathPrefix(`/x/yy`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s3-deep]}
+    # s4: an explicit priority - the host is ambiguous (strictest for everything)
+    s4-root-web: {rule: "Host(`s4.fuzz.localhost`)", entryPoints: [web], service: fuzz, middlewares: [route-s4-root]}
+    s4-root-websecure: {rule: "Host(`s4.fuzz.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s4-root]}
+    s4-api-web: {rule: "Host(`s4.fuzz.localhost`) && PathPrefix(`/api`)", priority: 5, entryPoints: [web], service: fuzz, middlewares: [route-s4-api]}
+    s4-api-websecure: {rule: "Host(`s4.fuzz.localhost`) && PathPrefix(`/api`)", priority: 5, entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s4-api]}
+  services:
+    fuzz:
+      loadBalancer:
+        servers: [{url: "http://echo:8080"}]

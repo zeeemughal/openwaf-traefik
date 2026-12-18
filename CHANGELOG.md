@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Apps, part 2: app settings are enforced.** `apps:` takes `mode`, `paranoia`, `inbound_threshold` and `limits`;
+  the engine applies them to every route of the app, path by path, the way Traefik routes (router priority,
+  case-sensitive plain `PathPrefix`, `Host()` with any case / port / one trailing dot). Anything uncertain gets the
+  host's strictest settings: unclean raw paths, ambiguous hosts (explicit priority, equal priorities, rules that give
+  no route, catch-all routers that can win), routers of one host on different entrypoints, stale members, and no
+  fresh copy of Traefik's routers (kept by the backend, read every 30 s; an apply never asks Traefik). The backend
+  re-applies when the routing changes, at most once per 30 s. `openwaf app set` / `configure` / `confirm` move a
+  host's `sites:` settings into the app (strictest of each) in one write and list anchor routes that get looser
+  settings (`loosens`). The log collector takes the threshold of the request's route. Checked by a seeded fuzz
+  through a real Traefik v3.8.1 and engine (tests/e2e/90-apps-scoping.sh): the engine's settings are never looser
+  than those of the router Traefik picked, and equal the model. Matcher names are case-insensitive everywhere
+  (`host(`, `PATHPREFIX(`); a `Host()` value with a trailing dot or a port gives no route (checked live).
 - **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
   apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
   (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
@@ -21,9 +33,6 @@ All notable changes to this project are documented here. The format is based on
   rule that cannot be classified with certainty gives no route. An `app:` option is authoritative only on a file
   router with a file middleware; elsewhere it is an automatic claim, never for apps with `auto_join: false`.
   Suggested apps list why each route is in the group and flag routes linked only by Docker router names.
-- **Not enforced yet:** the generated engine rules are unchanged - requests are still inspected with the per-host
-  `sites:` settings. App settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are refused by validation
-  until the engine applies them (part 2), so no setting silently does nothing.
 
 ### Upgrade notes
 - Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.

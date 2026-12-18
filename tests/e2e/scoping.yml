@@ -1,0 +1,17 @@
+# e2e (90-apps-scoping.sh): apps on *.fuzz.localhost with different settings. The custom rule logs the settings the
+# engine applied to every request (the last phase-1 rule) - the fuzzer compares them with the route Traefik picked.
+mode: monitor
+paranoia: 1
+inbound_threshold: 5
+apps:
+  site1: {routes: [s1.fuzz.localhost], mode: monitor, paranoia: 1, inbound_threshold: 20}
+  api1: {routes: [s1.fuzz.localhost/api], mode: block, paranoia: 3, inbound_threshold: 4, limits: {body_bytes: 65536, args: 300}}
+  admin1: {routes: [s1.fuzz.localhost/api/admin], mode: off}
+  strict2: {routes: [s2.fuzz.localhost], mode: block, paranoia: 4, inbound_threshold: 3}
+  loose2: {routes: [s2.fuzz.localhost/pub], mode: monitor, paranoia: 1}
+  wide3: {routes: [s3.fuzz.localhost/x], mode: block, paranoia: 2}
+  deep3: {routes: [s3.fuzz.localhost/x/yy], mode: monitor, paranoia: 1, limits: {args: 2000}}
+  site4: {routes: [s4.fuzz.localhost], mode: monitor, paranoia: 1}
+  api4: {routes: [s4.fuzz.localhost/api], mode: block, paranoia: 3, limits: {body_bytes: 32768}}
+custom_rules: |
+  SecAction "id:1000,phase:1,pass,log,auditlog,msg:'scoping probe',logdata:'m=%{tx.openwaf_monitor} p=%{tx.blocking_paranoia_level} t=%{tx.inbound_anomaly_score_threshold} b=%{tx.openwaf_body_limit} a=%{tx.openwaf_args_limit}'"

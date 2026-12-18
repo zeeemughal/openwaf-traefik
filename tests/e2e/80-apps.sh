@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Apps (membership only): suggested apps from Traefik's API, configure, automatic joining by backend URL name and
-# Traefik service, an `app:` option on a file middleware, the rules unchanged, app settings refused.
+# Traefik service, an `app:` option on a file middleware, the rules scope the apps, app settings accepted.
 # shellcheck source-path=SCRIPTDIR
 . ./lib.sh
 
@@ -15,9 +15,9 @@ member() { # ROUTE APP VIA
   apps_json | jq -e --arg r "$1" --arg a "$2" --arg v "$3" \
     '.routes[] | select(.route == $r and .status == "member" and .app == $a and .via == $v)' >/dev/null
 }
-refused_settings() {
-  printf 'apps: {shop: {routes: [shop.apps.localhost], mode: monitor}}\n' |
-    dc exec -T backend openwaf validate - 2>&1 | grep -q "app settings are not enforced yet"
+accepted_settings() {
+  printf 'apps: {shop: {routes: [shop.apps.localhost], mode: monitor, paranoia: 2}}\n' |
+    dc exec -T backend openwaf validate - >/dev/null 2>&1
 }
 
 echo "== apps: membership from Traefik's API (nothing enforced yet)"
@@ -41,7 +41,7 @@ joins() { ow audit -n 100 | jq -s '[.[] | select(.interface == "discovery" and .
   | length'; }
 check "joins recorded in the audit trail" test "$(joins)" -ge 3
 check "REST API: GET /api/apps" test "$(api_status /api/apps "$TOKEN")" = 200
-check "the rules are unchanged by apps" test "$(rules_checksum)" = "$before"
-check "app settings refused until enforced" refused_settings
+check "the rules now scope the apps" test "$(rules_checksum)" != "$before"
+check "app settings accepted" accepted_settings
 check "remove the apps" sh -c 'docker compose exec -T backend openwaf app remove shop >/dev/null &&
   docker compose exec -T backend openwaf app remove blog >/dev/null'
