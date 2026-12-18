@@ -600,7 +600,7 @@ export async function mockApi(page: Page, variant: Variant = 'docs') {
       });
       return json({
         enforced: false,
-        note: 'Apps group routes only in this version: the engine still applies the per-host settings of sites: (and the global settings). App settings are refused until the engine enforces them per app.',
+        note: 'Apps only group routes until app settings are enforced: the engine still applies the per-host settings of sites: (and the global settings). App settings are refused until then.',
         discovery: 'ok',
         dokploy: true,
         grace_seconds: 600,

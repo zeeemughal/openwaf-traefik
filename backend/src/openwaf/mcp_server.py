@@ -223,7 +223,7 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         auto_join: bool | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         """Create an app or change it: add / remove anchor routes ("host" or "host/path"), switch auto_join (routes on
-        the same backend join automatically). App settings are not accepted in this version (use site_set per host).
+        the same backend join automatically). App settings are not accepted until they are enforced.
         """
         return dict(_run(make().app_set, name, add_routes, remove_routes, auto_join))
 

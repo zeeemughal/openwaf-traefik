@@ -775,8 +775,8 @@ class Labels(Strict):
         return out
 
 
-# ------------------------------------------------------------------ apps (0.1.4 A1: membership only)
-# An app is a group of routes (host [+ path prefix]) with one configuration. In this version an app only GROUPS
+# ------------------------------------------------------------------ apps (membership only until A2)
+# An app is a group of routes (host [+ path prefix]) with one configuration. For now an app only GROUPS
 # routes: the generated engine rules do not read `apps:` yet (that is part A2), so its settings (mode, paranoia,
 # inbound_threshold, limits) would silently do nothing. They are refused until the engine enforces them; A2 sets
 # APP_SETTINGS_ENFORCED = True. Per-host settings stay under `sites:`.
@@ -1012,9 +1012,10 @@ def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
     for name, app in cfg.apps.items():
         if not APP_SETTINGS_ENFORCED and app.settings_set():
             raise ValueError(
-                f"apps.{name}: {', '.join(app.settings_set())} - app settings are not enforced in this version (an "
-                "app only groups routes; the engine applies per-host settings from sites:). Remove them from the "
-                "app and set them per host under sites: (openwaf site set <host> ...)"
+                f"apps.{name}: {', '.join(app.settings_set())} - app settings are not enforced yet: an app only "
+                "groups routes, and the engine applies the per-host settings of sites: and the global settings. "
+                "Remove them from the app; a host that is not a whole-host route of an app can have its own settings "
+                "under sites: (openwaf site set <host> ...)"
             )
         for route in app.routes:
             total += 1
@@ -1024,7 +1025,9 @@ def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
             if not route.path and route.host in site_hosts:
                 raise ValueError(
                     f"apps.{name}: route {route.host} also has its own settings under sites: - one host, one "
-                    f"configuration: remove the sites: entry (openwaf site remove {route.host}) or the route"
+                    f"configuration. Leave the host out of the app (or add only a path of it), or remove its sites: "
+                    f"entry (openwaf site remove {route.host}) - the host then follows the global settings, because "
+                    "app settings are not enforced yet"
                 )
     if total > APP_LIMITS["routes"]:
         raise ValueError(f"apps: at most {APP_LIMITS['routes']} routes in all apps, got {total}")

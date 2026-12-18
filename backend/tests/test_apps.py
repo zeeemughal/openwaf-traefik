@@ -113,7 +113,7 @@ def test_app_settings_are_refused_until_enforced(setting):
     do instead."""
     with pytest.raises(ConfigError) as error:
         cfg_of(f"apps: {{shop: {{routes: [a.example.com], {setting}}}}}")
-    assert "not enforced in this version" in str(error.value) and "sites:" in str(error.value)
+    assert "not enforced yet" in str(error.value) and "sites:" in str(error.value)
 
 
 def test_app_settings_load_once_enforced(enforced):
@@ -623,6 +623,24 @@ def test_service_configure_then_confirm(traefik, watcher):
     assert ("cli", "app configure", True) in trail
 
 
+def test_configure_refuses_a_group_with_a_host_that_has_its_own_settings(traefik, watcher):
+    """One host, one configuration: a suggested group with a sites: host is refused with the command for the rest
+    (removing the sites: entry would change what the engine applies now)."""
+    Service(traefik).site_set("afc2.example.com", mode="monitor")
+    svc = Service(traefik)
+    suggestion = next(s for s in svc.apps()["suggestions"] if s["name"] == COMPOSE)
+    with pytest.raises(OpError) as error:
+        svc.app_configure(suggestion["id"], "comp")
+    message = str(error.value)
+    assert "afc2.example.com, which has its own settings under sites:" in message
+    assert (
+        "openwaf app set comp --route afc.example.com --route afc.example.com/api --route afshared.example.com"
+        in message
+    )
+    assert "follows the global settings" in message
+    assert not svc.load().apps
+
+
 def test_service_confirm_writes_an_anchor(traefik, watcher):
     with open(traefik.config_file, "a") as f:
         f.write("apps: {comp: {routes: [afc2.example.com]}}\n")
@@ -666,7 +684,7 @@ def test_discovery_off_lists_anchors(basic_config):
     with open(basic_config.config_file, "a") as f:
         f.write("apps: {shop: {routes: [shop.example.com]}}\n")
     result = Service(basic_config).apps()
-    assert result["discovery"] == "off" and result["enforced"] is False and "group routes only" in result["note"]
+    assert result["discovery"] == "off" and result["enforced"] is False and "only group routes" in result["note"]
     assert membership(result) == {"shop.example.com": ("shop", "anchor")}
 
 
@@ -691,7 +709,7 @@ def test_app_set_and_remove(basic_config, watcher):
 def test_cli_app(traefik, watcher, capsys):
     assert cli.main(["app", "list"]) == 0
     out = capsys.readouterr().out
-    assert "NOTE: Apps group routes only" in out and "Dokploy detected" in out
+    assert "NOTE: Apps only group routes" in out and "Dokploy detected" in out
     assert f"suggested app {COMPOSE}" in out and "openwaf app configure" in out
     assert cli.main(["app", "set", "shop", "--route", "afapp.example.com"]) == 0
     assert cli.main(["app", "list"]) == 0

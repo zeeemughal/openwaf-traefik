@@ -240,7 +240,7 @@ A body over the engine ceiling is then not read at all (logged as "Not fully ins
 
 ## `apps` (groups of routes, membership only)
 
-An app groups routes - a host, or a host and a path prefix - that should share one configuration. **In 0.1.4 apps
+An app groups routes - a host, or a host and a path prefix - that should share one configuration. **For now apps
 decide membership only; the engine still applies the per-host `sites:` settings**, so app settings are refused.
 Guide: [Apps](../guides/apps.md). At most 200 apps, 100 routes per app, 1000 routes in all.
 
@@ -257,12 +257,12 @@ apps:
 |---|---|---|
 | `routes` | – | The app's anchors, at least one. `host` or `host/path`, or a mapping with `host` and `path`. A host is one exact host (no `*.`); the path is a Traefik `PathPrefix` (plain string prefix, case-sensitive; `/` = the whole host). A route may be the anchor of one app only, and a whole-host route cannot also be a `sites:` entry (name or alias). |
 | `auto_join` | `true` | Routes on the same backend join automatically: the same backend URL name, the same Dokploy app (when Dokploy is detected), the same Traefik service - never the same IP. `false`: anchors (and file-middleware `app:` options) only. |
-| `mode` | `inherit` | Refused in 0.1.4 (not enforced yet). |
-| `paranoia` | `0` | Refused in 0.1.4 (not enforced yet). |
-| `inbound_threshold` | `0` | Refused in 0.1.4 (not enforced yet). |
-| `limits` | `{}` | `body_bytes` / `args`: refused in 0.1.4 (not enforced yet). |
+| `mode` | `inherit` | Refused until app settings are enforced. |
+| `paranoia` | `0` | Refused until app settings are enforced. |
+| `inbound_threshold` | `0` | Refused until app settings are enforced. |
+| `limits` | `{}` | `body_bytes` / `args`: refused until app settings are enforced. |
 
-`apps:` is not written to `openwaf.yml` while there are none, so a file saved by 0.1.4 without apps still loads in
+`apps:` is not written to `openwaf.yml` while there are none, so a file saved without apps still loads in
 0.1.3.
 
 ## `logs`

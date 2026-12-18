@@ -26,7 +26,8 @@ NO app and gets, per setting, the strictest of the claimants and its own setting
 Settings per setting (mode block > monitor > off, paranoia higher, inbound threshold lower, body bytes / args lower):
 anchors and file options take the app's settings (they may loosen); an automatic member keeps its own value for
 every setting where it is stricter than the app's ("pending": the admin confirms the loosening by adding the route
-as an anchor). NOTE: in this version (0.1.4 A1) nothing here is enforced: the generated engine rules still apply
+as an anchor). NOTE: until app settings are enforced (config.APP_SETTINGS_ENFORCED) nothing here is enforced: the
+generated engine rules still apply
 the per-host settings of `sites:` (see config.APP_SETTINGS_ENFORCED). The settings are computed so the planned
 result and the pending loosenings can be shown and confirmed before enforcement arrives.
 
@@ -74,8 +75,8 @@ VIA = {ANCHOR: "anchor", FILE_OPTION: "file option", AUTO: "automatic"}
 SETTINGS = ("mode", "paranoia", "inbound_threshold", "body_bytes", "args")
 MODE_RANK = {"off": 0, "monitor": 1, "block": 2}
 NOT_ENFORCED_NOTE = (
-    "Apps group routes only in this version: the engine still applies the per-host settings of sites: (and the "
-    "global settings). App settings are refused until the engine enforces them per app."
+    "Apps only group routes until app settings are enforced: the engine still applies the per-host settings of "
+    "sites: (and the global settings). App settings are refused until then."
 )
 
 
@@ -99,7 +100,7 @@ class RouteInfo(TypedDict, total=False):
     since: float  # member since
     last_seen: float
     own: dict[str, Any]  # its own settings (sites: / global) - what the engine applies today
-    settings: dict[str, Any]  # the settings it gets as an app member (planned; not enforced in this version)
+    settings: dict[str, Any]  # the settings it gets as an app member (planned; not enforced yet)
     pending: list[str]  # settings the app would loosen - confirm by adding the route as an anchor
 
 

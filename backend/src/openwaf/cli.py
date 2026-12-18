@@ -817,7 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
         site, "remove", "remove a host's settings (it follows the global settings)", cmd_site_remove, True
     ).add_argument("host")
 
-    app = build.group("app", "apps: groups of routes with one configuration (membership only in this version)")
+    app = build.group("app", "apps: groups of routes with one configuration (membership only: not enforced yet)")
     _sub(app, "list", "apps, their routes and why each is a member; conflicts and suggested apps", cmd_app_list)
     app_set = _sub(app, "set", "create an app or change its routes / auto_join", cmd_app_set, no_apply=True)
     app_set.add_argument("name")

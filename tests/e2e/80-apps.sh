@@ -6,9 +6,10 @@
 . ./lib.sh
 
 apps_json() { ow --json app list; }
-suggested_shop() { # the id of the suggested group shop / shop/api / www.shop / shop2
-  apps_json | jq -r '.suggestions[] | select(.routes == ["shop.apps.localhost", "shop.apps.localhost/api",
-    "shop2.apps.localhost", "www.shop.apps.localhost"]) | .id'
+suggested_shop() { # the id of the suggested group: every route on shop's service / backend URL name (opt too: with
+  # no app named blog yet, its app: option names an unknown app and is ignored)
+  apps_json | jq -r '.suggestions[] | select(.routes == ["opt.apps.localhost", "shop.apps.localhost",
+    "shop.apps.localhost/api", "shop2.apps.localhost", "www.shop.apps.localhost"]) | .id'
 }
 member() { # ROUTE APP VIA
   apps_json | jq -e --arg r "$1" --arg a "$2" --arg v "$3" \
@@ -16,7 +17,7 @@ member() { # ROUTE APP VIA
 }
 refused_settings() {
   printf 'apps: {shop: {routes: [shop.apps.localhost], mode: monitor}}\n' |
-    dc exec -T backend openwaf validate - 2>&1 | grep -q "not enforced in this version"
+    dc exec -T backend openwaf validate - 2>&1 | grep -q "app settings are not enforced yet"
 }
 
 echo "== apps: membership from Traefik's API (nothing enforced yet)"
@@ -27,10 +28,10 @@ check "suggested app: shop's routes grouped (same URL name / same service)" test
 before=$(rules_checksum)
 check "configure the suggested app" ow app configure "$(suggested_shop)" --name shop
 check "anchor" member shop.apps.localhost shop anchor
-check "configure wrote anchors only for the group" \
-  sh -c 'docker compose exec -T backend openwaf --json config | jq -e ".apps.shop.routes | length == 4" >/dev/null'
-check "remove an anchor: it joins again automatically (same Traefik service)" \
-  ow app set shop --remove-route www.shop.apps.localhost
+check "configure wrote the group's routes as anchors" \
+  sh -c 'docker compose exec -T backend openwaf --json config | jq -e ".apps.shop.routes | length == 5" >/dev/null'
+check "remove two anchors: they join again automatically (same Traefik service)" \
+  ow app set shop --remove-route www.shop.apps.localhost --remove-route opt.apps.localhost
 check "same Traefik service: automatic" member www.shop.apps.localhost shop automatic
 check "remove the path anchor: same backend URL name: automatic" ow app set shop --remove-route shop.apps.localhost/api
 check "same backend URL name: automatic" member shop.apps.localhost/api shop automatic

@@ -5,12 +5,13 @@ application - so that it can have **one** configuration instead of one per host.
 plus a path prefix, the way a Traefik router rule names it: `Host(shop.example.com)` or
 `Host(api.example.com) && PathPrefix(/v2)`.
 
-!!! warning "0.1.4: membership only - nothing is enforced yet"
-    This version decides and shows **which routes belong to which app** (and why). The engine rules do not read
+!!! warning "Membership only - nothing is enforced yet"
+    For now OpenWAF decides and shows **which routes belong to which app** (and why). The engine rules do not read
     `apps:` yet: every request is still inspected with the per-host settings of [`sites:`](../reference/configuration.md#sites-keyed-by-host)
     and the global settings. Because an app setting would silently do nothing, `openwaf.yml` **refuses** app
-    settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) in this version, with a message that says what to
-    do instead. App settings arrive with the next part of this feature; apps you set up now keep working then.
+    settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) until they are enforced, with a message that says
+    what to do instead. App settings arrive with the next part of this feature; apps you set up now keep working
+    then.
 
 ## What decides membership
 
@@ -76,7 +77,7 @@ Before any app exists, routes that belong together are shown as **suggested apps
 
 ```console
 $ openwaf app list
-NOTE: Apps group routes only in this version: ...
+NOTE: Apps only group routes until app settings are enforced: ...
 discovery: ok (Dokploy detected)
 suggested app shop: shop.example.com, shop.example.com/api, www.shop.example.com (same Dokploy app shop-x1y2z3)
   openwaf app configure 4f0c2b9e7a13 --name shop
@@ -102,8 +103,12 @@ apps:
     auto_join: true
 ```
 
-A whole-host route cannot also have its own `sites:` entry (one host, one configuration): remove one of them. A
-path route (`shop.example.com/api`) next to a `sites:` entry for the host is fine.
+A whole-host route cannot also have its own `sites:` entry (one host, one configuration). Until app settings are
+enforced this means: a host with its own settings under `sites:` stays out of apps (or you add only a path of it,
+`shop.example.com/api`, which is fine next to a `sites:` entry). Removing the `sites:` entry instead changes what
+the engine applies **now**: the host falls back to the global settings. `openwaf app configure` refuses a
+suggested group that contains such a host and names it; create the app with the other routes
+(`openwaf app set`).
 
 The web UI's **Apps** page shows the apps, each route with why it is a member, pending settings, conflicts,
 suggested apps and possible members, with the commands to change them (the page itself is read-only). The REST API
@@ -113,4 +118,4 @@ has `GET /api/apps` and the changes ([REST endpoints](../reference/rest-api.md))
 ## Rolling back to 0.1.3
 
 0.1.3 does not know `apps:` and refuses a file that has it. Remove the `apps:` section first (`openwaf app remove
-<name>` for each app). A file written by 0.1.4 without apps has no `apps:` key.
+<name>` for each app). A file saved without apps has no `apps:` key.

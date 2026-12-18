@@ -24,7 +24,7 @@ function route(key: string, extra: Partial<AppRoute> = {}): AppRoute {
 function data(extra: Partial<AppsData> = {}): AppsData {
   return {
     enforced: false,
-    note: 'Apps group routes only in this version.',
+    note: 'Apps only group routes until app settings are enforced.',
     discovery: 'ok',
     dokploy: true,
     grace_seconds: 600,

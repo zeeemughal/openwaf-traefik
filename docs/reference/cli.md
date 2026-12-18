@@ -42,7 +42,7 @@ openwaf app configure <suggestion-id> [--name N]   # create a suggested app, eve
 openwaf app confirm <name> <host[/path]>           # an automatic member takes the app's settings: written as an anchor
 ```
 
-Apps are not enforced in 0.1.4 (the engine applies the per-host settings); see [Apps](../guides/apps.md).
+Apps are not enforced yet (the engine applies the per-host settings); see [Apps](../guides/apps.md).
 
 ## IP lists, exclusions, custom rules
 

@@ -1171,11 +1171,11 @@ class Service:
 
         return self._change("custom-rules set", {"rules": text}, mutate, apply_now)
 
-    # ------------------------------------------------------------------ apps (membership only, 0.1.4 A1)
+    # ------------------------------------------------------------------ apps (membership only until A2)
     def apps(self) -> appsmod.Membership:
         """Apps and their routes: anchors, members that joined automatically (and why), conflicts, suggested apps
         and possible members. Reads Traefik's API; keeps the last-known membership (data/state/apps.json) and writes
-        joins / leaves to the audit trail (interface "discovery"). Not enforced in this version (`enforced`)."""
+        joins / leaves to the audit trail (interface "discovery"). Not enforced yet (`enforced`)."""
         cfg = self.load()
         state_dir = self.settings.state_dir
         if not self.settings.traefik_api:
@@ -1227,7 +1227,7 @@ class Service:
         command: str = "app set",
     ) -> ChangeResult:
         """Create an app or change it: add / remove anchor routes (`host` or `host/path`), switch auto_join. App
-        settings (mode, paranoia, ...) are not accepted in this version (see config.APP_SETTINGS_ENFORCED)."""
+        settings (mode, paranoia, ...) are not accepted until enforced (see config.APP_SETTINGS_ENFORCED)."""
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             app_name = config.check_app_name(name)
@@ -1278,8 +1278,19 @@ class Service:
             raise OpError(f"no suggested app {suggestion!r} (the suggestions change with Traefik's routers: list them "
                           "again with `openwaf app list`)", status=404)  # fmt: skip
         app_name = name or found["name"]
-        if app_name in self.load().apps:
+        cfg = self.load()
+        if app_name in cfg.apps:
             raise OpError(f"app {app_name} exists already - choose another name (--name)")
+        site_hosts = {host for site, entry in cfg.sites.items() for host in (site, *entry.aliases)}
+        own = [route for route in found["routes"] if "/" not in route and route in site_hosts]
+        if own:
+            rest = " ".join(f"--route {route}" for route in found["routes"] if route not in own)
+            raise OpError(
+                f"the suggested app contains {', '.join(own)}, which has its own settings under sites: - one host, "
+                f"one configuration. Create the app without it: openwaf app set {app_name} {rest} (or remove the "
+                "sites: entry first: the host then follows the global settings, because app settings are not "
+                "enforced yet)"
+            )
         return self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure")
 
     def app_confirm(self, name: str, route: str, apply_now: bool = True) -> ChangeResult:
