@@ -400,8 +400,9 @@ mp_row "control: the attack in a field -> 403 (CRS)" 403 949110 mp-field.mp
 mp_row "the attack in a part with filename=\"\" -> 400" 400 4109023 mp-empty.mp
 mp_row "any data in a part with filename=\"\" -> 400" 400 4109023 mp-empty-benign.mp
 mp_row "filename=\"\", Content-Type before Content-Disposition -> 400" 400 4109023 mp-empty-ct-first.mp
-mp_row "unquoted empty filename= -> 400" 400 4109023 mp-unquoted.mp
-mp_row "filename='' -> 400" 400 4109023 mp-single-quotes.mp
+# these two the engine refuses itself (body parse error / strict multipart validation), before the check
+mp_row "unquoted empty filename= -> 400" 400 200002 mp-unquoted.mp
+mp_row "filename='' -> 400" 400 200003 mp-single-quotes.mp
 mp_row "filename=\"\" with a filename* -> 400" 400 4109023 mp-star-after.mp
 mp_row "filename* first, then filename=\"\" -> 400" 400 4109023 mp-star-before.mp
 mp_row "a file name with an empty filename* -> 400" 400 4109023 mp-star-empty.mp
