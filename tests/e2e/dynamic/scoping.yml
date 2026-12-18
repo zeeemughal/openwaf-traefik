@@ -23,8 +23,8 @@ http:
     s2-root-websecure: {rule: "Host(`s2.fuzz.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s2-root]}
     s2-pub-web: {rule: "Host(`s2.fuzz.localhost`) && PathPrefix(`/pub`)", entryPoints: [web], service: fuzz, middlewares: [route-s2-pub]}
     # s3: an OR rule outranks a longer path prefix (priority = rule length)
-    s3-x-web: {rule: "(Host(`s3.fuzz.localhost`) || Host(`a-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [web], service: fuzz, middlewares: [route-s3-x]}
-    s3-x-websecure: {rule: "(Host(`s3.fuzz.localhost`) || Host(`a-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s3-x]}
+    s3-x-web: {rule: "(Host(`s3.fuzz.localhost`) || Host(`s3-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [web], service: fuzz, middlewares: [route-s3-x]}
+    s3-x-websecure: {rule: "(Host(`s3.fuzz.localhost`) || Host(`s3-long-second-name-for-priority.fuzz.localhost`)) && PathPrefix(`/x`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s3-x]}
     s3-deep-web: {rule: "Host(`s3.fuzz.localhost`) && PathPrefix(`/x/yy`)", entryPoints: [web], service: fuzz, middlewares: [route-s3-deep]}
     s3-deep-websecure: {rule: "Host(`s3.fuzz.localhost`) && PathPrefix(`/x/yy`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s3-deep]}
     # s4: an explicit priority - the host is ambiguous (strictest for everything)

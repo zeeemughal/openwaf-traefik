@@ -9,15 +9,15 @@
 fuzz() { # SEED COUNT [--fixed]
   dc exec -T backend python - "$@" < fuzz_scoping.py > "run/fuzz-$1.json"
 }
-plan_hosts() { ow --json app list | jq -r '.plan.hosts[] | "\(.host) \(.ambiguous != "")"' | sort | tr '\n' ' '; }
+plan_hosts() { ow --json app list | jq -r '[.plan.hosts[] | "\(.host) \(.ambiguous != "")"] | sort | join(" ")'; }
 
 echo "== apps: scoping through Traefik (fuzz)"
 backend_config scoping.yml
 check "app list reads the routers (snapshot)" ow app list
 check "apply with the app plan" ow apply
 # the second host of s3's OR rule shares the `fuzz` service with every app: a conflict (strictest), in the plan too
-want="a-long-second-name-for-priority.fuzz.localhost false s1.fuzz.localhost false s2.fuzz.localhost false \
-s3.fuzz.localhost false s4.fuzz.localhost true "
+want="s1.fuzz.localhost false s2.fuzz.localhost false s3-long-second-name-for-priority.fuzz.localhost false \
+s3.fuzz.localhost false s4.fuzz.localhost true"
 got=$(plan_hosts)
 result "plan: 5 hosts, only s4 ambiguous (explicit priority)" "$([ "$got" = "$want" ] && echo 0 || echo 1)" "$got"
 [ "$got" = "$want" ] || ow --json app list | jq -c '.plan.hosts[] | {host, ambiguous}'
