@@ -12,7 +12,7 @@ TOKEN=e2e-test-token-not-a-secret-0123456789  # REST API token of the e2e backen
 ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
 WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
 # small helper container (an image the stack pins anyway): runs deploy/engine-key.sh as root, like `sudo` on a server
-HELPER_IMAGE=nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+HELPER_IMAGE=nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 : "${pass:=0}" "${fail:=0}"
 
 result() { # NAME RC [DETAIL] - count and print one check

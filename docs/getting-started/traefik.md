@@ -119,7 +119,7 @@ Then add the marked lines to your Traefik service and keep everything else:
 ```yaml title="/opt/traefik/docker-compose.yml" hl_lines="7 9 10 15 16"
 services:
   traefik:
-    image: traefik:v3.8.0
+    image: traefik:v3.8.1
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false

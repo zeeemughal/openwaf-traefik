@@ -17,14 +17,33 @@ updates:
   - package-ecosystem: docker
     directories: [/backend, /ui]
     schedule: {interval: weekly}
+    # nginx: odd minors (1.31, 1.33, ...) are the mainline line; we stay on stable (even minors, digest-pinned).
+    # Digest refreshes of the pinned stable tag still come through; the yearly move to the next stable (1.32 in
+    # spring 2027) is done by hand. The UI base lives at nginx/nginx-unprivileged (nginxinc/ is frozen since 2026-10).
+    ignore:
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "nginx/nginx-unprivileged"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: npm
     directory: /ui
     schedule: {interval: weekly}
     groups:
       ui: {patterns: ["*"]}
-  - package-ecosystem: docker-compose
-    directories: [/tests/e2e, /deploy]
+    ignore:   # TypeScript majors need svelte-check / typescript-eslint support first (7.0 broke npm ci, PR #51)
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: docker-compose   # all compose files there, incl. docker-compose.ui.yml; keep HELPER_IMAGE in
+    directories: [/tests/e2e, /deploy]   # tests/e2e/lib.sh in step with the e2e nginx pin by hand (not a compose file)
     schedule: {interval: weekly}
+    # nginx: odd minors (1.31, 1.33, ...) are the mainline line; we stay on stable (even minors, digest-pinned).
+    # Digest refreshes of the pinned stable tag still come through; the yearly move to the next stable (1.32 in
+    # spring 2027) is done by hand. The UI base lives at nginx/nginx-unprivileged (nginxinc/ is frozen since 2026-10).
+    ignore:
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "nginx/nginx-unprivileged"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}
