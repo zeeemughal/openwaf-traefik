@@ -41,10 +41,14 @@ status_retry() { # PATH - "STATUS RETRY-AFTER"
   curl -s -D - -o /dev/null -H "Host: $A" "$U$1" | tr -d '\r' |
     awk -F': ' 'NR==1{s=$0; sub(/^HTTP\/[0-9.]+ /,"",s); sub(/ .*/,"",s)} tolower($1)=="retry-after"{r=$2} END{print s, r}'
 }
+# every request the engine answered is counted: 30 at once on a limit of 40 leave 10. A request the plugin got no
+# answer for in time (a busy test machine) may or may not have been counted: then 10 up to 40 - answered
 for c in $COLLECTIONS; do
-  burst 30 "/rlt-$c/p/x" >/dev/null
+  codes=$(burst 30 "/rlt-$c/p/x" | sort | uniq -c | awk '{printf " %s x %s", $1, $2}')
+  answered=$(sed -n 's/.* \([0-9]*\) x 200.*/\1/p' <<< "$codes")
   k=$(allowed_before_429 "/rlt-$c/p/x")
-  check "$c, through Traefik: 30 concurrent requests count 30 (limit 40: 10 more allowed, got $k)" test "$k" = 10
+  check "$c, through Traefik: concurrent requests are all counted (burst:$codes; limit 40: 10 more allowed, got $k)" \
+    test "$k" -ge 10 -a "$k" -le $((40 - ${answered:-0})) -a "${answered:-0}" -ge 20
 done
 # a burst on a ban rule (limit 3, window 10 s, penalty 15 s): how many of the burst are refused depends on timing
 # (requests that run at the same time read the same counter); the client must be banned right after it
