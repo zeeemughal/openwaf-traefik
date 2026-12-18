@@ -1,11 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 import gzip
+import hashlib
 import json
 import os
+import shutil
+import time
 
 import pytest
 
 from openwaf import lists
+
+
+def accept(lst, name, **kwargs):
+    """An admin's accept of the held list as it is now (its SHA-256: what they reviewed)."""
+    held = ((lst.state().get(name) or {}).get("refused") or {}).get("sha256", "")
+    return lst.update([name], accept_large_change=True, expected_sha256={name: held}, **kwargs)
 
 
 @pytest.fixture
@@ -169,9 +178,9 @@ def test_update_anon_refuses_a_list_that_changes_too_much(settings, net):
     before = lst.text("tor")
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))  # a different list
     result = lst.update(["tor"])["tor"]
-    assert "changes too much" in result["error"] and "--accept-large-change tor" in result["error"]
+    assert "update held" in result["error"] and "update tor --accept-large-change --sha256" in result["error"]
     assert lst.text("tor") == before  # the list in use is kept
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # an admin can accept it
+    assert accept(lst, "tor")["tor"]["updated"]  # an admin can accept it
     assert (lst.text("tor") or "").startswith("203.0.113.")
 
 
@@ -226,10 +235,10 @@ def test_change_problem_counts_entries_addresses_and_new_versions():
     swapped = [f"192.0.2.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
     assert "new entries" in lists.change_problem(old, swapped)
     # bypass by version (before): an IPv4-only list gains a huge IPv6 range
-    assert "IPv6 addresses" in lists.change_problem(old, [*old, "2a00::/16"])
+    assert "IPv6: added /16" in lists.change_problem(old, [*old, "2a00::/16"])
     # added address space is capped absolutely (here: a /7 worth of new /16s)
     wide = [*old, *(f"{n}.0.0.0/8" for n in (11, 12))]
-    assert "more IPv4 addresses" in lists.change_problem(old, wide)
+    assert "IPv4: added 2 x /8" in lists.change_problem(old, wide)
     # the false refusal (before): 1000 IPv6 /64s plus one new /44 is a normal update
     v6 = [f"2001:db8:{i:x}::/64" for i in range(1000)]
     assert lists.change_problem(v6, [*v6, "2001:db8:f000::/44"]) == ""
@@ -253,16 +262,19 @@ def test_accepting_a_large_change_is_separate_from_downloading_again(settings, n
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
-    assert "--accept-large-change tor" in lst.update(["tor"], force=True)["tor"]["error"]  # force: no bypass
-    assert lst.state()["tor"]["refused"]["reason"].startswith("tor: the new list changes too much")
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]
+    # force: no bypass
+    assert "update tor --accept-large-change --sha256" in lst.update(["tor"], force=True)["tor"]["error"]
+    assert lst.state()["tor"]["refused"]["reason"].startswith("tor: update held - ")
+    assert accept(lst, "tor")["tor"]["updated"]
     assert "refused" not in lst.state()["tor"]  # applied: the refusal is gone
 
 
 # review of #13 (2), N3: the added space is relative to the list - an exemption list cannot grow by a /8 at once
 def test_added_space_is_relative_to_the_list():
     crawlers = [f"66.249.{i}.0/27" for i in range(80)]  # ~2.5k addresses, like the real crawler list
-    assert "more IPv4 addresses" in lists.change_problem(crawlers, [*crawlers, *(f"{n}.0.0.0/12" for n in (11, 12))])
+    assert "IPv4: added 2 x /12, more than the limit of /16" in lists.change_problem(
+        crawlers, [*crawlers, *(f"{n}.0.0.0/12" for n in (11, 12))]
+    )
     assert lists.change_problem(crawlers, [*crawlers, "203.0.113.0/24"]) == ""  # a little growth: fine (floor /16)
     big = [f"{n}.0.0.0/8" for n in range(11, 41)]  # 30 /8s: half would be 15 /8s, the cap is one /8
     assert lists.added_space_allowed(4, lists._size(lists._intervals(big, 4))) == lists.ADDED_SPACE_CAP[4]
@@ -274,17 +286,17 @@ def test_accept_applies_only_the_refused_content(settings, net):
     responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"] is False  # nothing refused: ordinary
+    assert "nothing is held to accept" in accept(lst, "tor")["tor"]["error"]  # nothing held: nothing to accept
     responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
     lst.update(["tor"])  # refused, kept for review
     refused = lst.state()["tor"]["refused"]
     with open(lst.refused_path("tor")) as f:
         assert f.read().startswith("203.0.113.") and len(refused["sha256"]) == 64
     responses["torbulkexitlist"] = "\n".join(f"192.0.2.{i}" for i in range(1, 200))  # the source changed again
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
-    assert "changed since it was refused" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.")
+    result = accept(lst, "tor")["tor"]
+    assert "changed since it was held" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.")
     assert lst.state()["tor"]["refused"]["sha256"] != refused["sha256"]  # the new content is up for review now
-    assert lst.update(["tor"], accept_large_change=True)["tor"]["updated"]  # the reviewed content: applied
+    assert accept(lst, "tor")["tor"]["updated"]  # the reviewed content: applied
     assert (lst.text("tor") or "").startswith("192.0.2.") and not os.path.exists(lst.refused_path("tor"))
 
 
@@ -296,7 +308,7 @@ def test_accept_keeps_a_hard_space_cap(settings, net):
     small = [f"198.51.100.{i}" for i in range(1, 200)]
     responses["torbulkexitlist"] = "\n".join([*small, *(f"{n}.0.0.0/8" for n in (20, 22, 24, 26, 28))])
     lst.update(["tor"])  # refused
-    result = lst.update(["tor"], accept_large_change=True)["tor"]
+    result = accept(lst, "tor")["tor"]
     assert "also when accepted" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.1\n")
     assert "20.0.0.0" not in (lst.text("tor") or "")  # the list in use is kept
 
@@ -313,3 +325,479 @@ def test_geo_refuses_countries_swapped(settings, net, monkeypatch):
         lst.build_geo(swapped, min_ranges=10, previous=49, version="2026-12-10")
     assert refused.value.digest == "2026-12-10" and lst.geo_nets("RU") == ["198.51.100.0/24"]
     assert lst.build_geo(swapped, min_ranges=10, previous=49, accept_large_change=True) == (48, 2)
+
+
+# ---------------------------------------------------------------- 0.1.4: automatic for normal churn, hold only abnormal
+REAL_HELD_SHA256 = "247857ab818845bc65477a6546a57bbc1aee586ad449f3bb2d4d55fb2fd71775"
+
+
+def fixture_list(name: str) -> list[str]:
+    """A real X4BNet datacenter list (public data): the one in use on a test server and the routine update that 0.1.3
+    held on 2026-12-17 for "718955438479737657972811104256 more IPv6 addresses" (a provider's /29 allocation)."""
+    with gzip.open(os.path.join(os.path.dirname(__file__), "fixtures", f"x4bnet-datacenter-{name}.txt.gz"), "rt") as f:
+        return f.read().split()
+
+
+def serve_list(responses, name: str, entries: list[str]) -> None:
+    """Serve `entries` as the X4BNet ipv4 / ipv6 files of `name`."""
+    responses[f"output/{name}/ipv4.txt"] = "\n".join(e for e in entries if ":" not in e)
+    responses[f"output/{name}/ipv6.txt"] = "\n".join(e for e in entries if ":" in e)
+
+
+def set_baseline_age(lst: lists.Lists, name: str, days: float) -> None:
+    """Make the list in use `days` old (last confirmed current then)."""
+    state = lst.state()
+    state[name]["updated"] = int(time.time() - days * lists.DAY)
+    lst._save_state(state)
+
+
+def test_a_real_routine_update_is_not_held():
+    old, new = fixture_list("in-use"), fixture_list("refused")
+    assert hashlib.sha256("".join(e + "\n" for e in new).encode()).hexdigest() == REAL_HELD_SHA256
+    assert lists.change_problem(old, new, lists.DAY) == ""  # 0.1.3 held it (IPv6 cap a /32)
+    summary = lists.Change(old, new).summary()
+    assert summary == (
+        "IPv4: removed ~3.5 x /20 (0.0035% of the list); IPv6: added ~1.1 x /29 (0.065% of the list), removed ~14 x "
+        "/29 (0.8% of the list); entries: 22 added, 42 removed of 54581"
+    )
+
+
+def test_a_real_routine_update_applies_automatically(settings, net):
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    serve_list(responses, "datacenter", fixture_list("in-use"))
+    assert lst.update(["datacenter"])["datacenter"]["updated"]
+    serve_list(responses, "datacenter", fixture_list("refused"))
+    result = lst.update(["datacenter"])["datacenter"]
+    assert result == {"entries": 54563, "updated": True}
+    assert hashlib.sha256((lst.text("datacenter") or "").encode()).hexdigest() == REAL_HELD_SHA256
+
+
+def test_abnormal_updates_are_held():
+    old = fixture_list("in-use")
+    # 0.0.0.0/1 itself is dropped (sane: wider than /8, special space); the same space as separate /8s is held
+    assert lists.sane(["0.0.0.0/1"]) == ([], ["0.0.0.0/1"])
+    slash1 = [f"{n}.0.0.0/8" for n in range(1, 127, 2)]
+    assert "IPv4: added" in lists.change_problem(old, lists.merge([*old, *slash1]), lists.DAY)
+    # a list that doubles (as many new entries as in use)
+    doubled = [*old, *(f"2001:db8:{i:x}::/48" for i in range(len(old)))]
+    assert "new entries, more than half" in lists.change_problem(old, doubled, lists.DAY)
+    # a swap: a hosting /8 removed and a broadband /8 added - the net change is zero, the gross added space a /8
+    hosting = [*old, "21.0.0.0/8"]  # 21/8 and 25/8: no entries of the real list in them
+    swapped = [*old, "25.0.0.0/8"]
+    assert "IPv4: added /8" in lists.change_problem(hosting, swapped, lists.DAY)
+    # IPv6: two /24s at once (a /23 - four times the largest day seen) is more than one day of churn
+    two = ["3fff:100::/24", "3fff:300::/24"]  # documentation space
+    assert "IPv6: added 2 x /24, the limit is less than /23" in lists.change_problem(old, [*old, *two], lists.DAY)
+    assert lists.change_problem(old, [*old, two[0]], lists.DAY) == ""
+    # a list that empties out
+    assert "removed" in lists.change_problem(old, old[: len(old) // 3], lists.DAY)
+
+
+def test_readable_space():
+    assert lists.describe_space(2**24, 4) == "/8"
+    assert lists.describe_space(3 * 2**8, 4) == "3 x /24"
+    assert lists.describe_space(2**99 + 2**97, 6, 29) == "~1.2 x /29"
+    assert lists.describe_space(300 * 2**80, 6, 48) == "300 x /48"
+    assert lists.describe_space(301 * 2**80 + 1, 6, 48) == "~301 x /48"
+    change = lists.Change(["198.51.100.0/24", "2001:db8::/32"], ["198.51.100.0/25", "2001:db8::/32", "2001:db9::/32"])
+    assert change.summary() == (
+        "IPv4: removed /25 (50% of the list); IPv6: added /32 (100% of the list); entries: 1 added, 1 removed of 2"
+    )
+
+
+def test_held_then_normal_next_day_applies(settings, net):
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*old, "21.0.0.0/8"])  # abnormal: held, the list in use is kept
+    held = lst.update(["datacenter"])["datacenter"]
+    assert held["held"] and held["held_changed"] and "update held - IPv4: added /8" in held["error"]
+    refused = lst.state()["datacenter"]["refused"]
+    assert refused["problem"].startswith("IPv4: added /8") and refused["summary"].startswith("IPv4: added /8")
+    assert "21.0.0.0" not in (lst.text("datacenter") or "") and os.path.exists(lst.refused_path("datacenter"))
+    again = lst.update(["datacenter"])["datacenter"]  # the same abnormal list the next day: still held, not new
+    assert (
+        again["held"]
+        and not again["held_changed"]
+        and lst.state()["datacenter"]["refused"]["since"] == refused["since"]
+    )
+    serve_list(responses, "datacenter", fixture_list("refused"))  # normal again: applied without an admin
+    assert lst.update(["datacenter"])["datacenter"] == {"entries": 54563, "updated": True, "held_changed": True}
+    assert "refused" not in lst.state()["datacenter"] and not os.path.exists(lst.refused_path("datacenter"))
+
+
+def test_held_text_only_for_monitor_categories_and_the_recorded_content(settings, net):
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    assert lst.held_text("datacenter") is None
+    serve_list(responses, "datacenter", [*old, "21.0.0.0/8"])
+    lst.update(["datacenter"])
+    assert "21.0.0.0/8" in (lst.held_text("datacenter") or "")
+    with open(lst.refused_path("datacenter"), "a") as f:
+        f.write("11.0.0.0/8\n")  # not the content that was checked: never used
+    assert lst.held_text("datacenter") is None
+    assert lst.held_text("crawlers") is None and lst.held_text("relay") is None
+
+
+def test_a_hold_ends_when_the_source_goes_back_to_the_list_in_use(settings, net):
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*old, "21.0.0.0/8"])
+    assert lst.update(["datacenter"])["datacenter"]["held"]
+    serve_list(responses, "datacenter", old)  # the source reverted its change: identical to the list in use
+    assert lst.update(["datacenter"])["datacenter"] == {"entries": len(old), "updated": False, "held_changed": True}
+    assert "refused" not in lst.state()["datacenter"] and not os.path.exists(lst.refused_path("datacenter"))
+    assert lst.held_text("datacenter") is None
+
+
+def test_a_slash_1_never_reaches_a_list(settings, net):
+    """0.0.0.0/1 in a download is dropped entry by entry (wider than /8, special space); the rest applies."""
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*old, "0.0.0.0/1", "128.0.0.0/1", "::/1"])
+    assert lst.update(["datacenter"])["datacenter"]["updated"] is False  # nothing left to change
+    assert lst.text("datacenter") == "".join(e + "\n" for e in old)
+
+
+def test_age_caps_are_calibrated():
+    """The allowance by age of the list in use (failed or no downloads; frozen during a hold), calibrated on the
+    X4BNet datacenter list: gross added IPv4 at most 0.95 / 1.11 / 2.15 x /8 in 7 / 30 / 90 days, IPv6 0.74 / 1.56 x
+    /24 in 7 / 30 days."""
+    for days, v4, v6 in ((1, 1, 2), (7, 1, 2), (7.1, 2, 4), (30, 2, 4), (30.1, 3, 8), (90, 3, 8), (10000, 3, 8)):
+        assert lists.space_cap(4, days * lists.DAY) == v4 * 2**24, days
+        assert lists.space_cap(6, days * lists.DAY) == v6 * 2**104, days
+    for days, seen4, seen6 in ((7, 0.95, 0.74), (30, 1.11, 1.56), (90, 2.15, 0)):
+        assert (
+            lists.space_cap(4, days * lists.DAY) > seen4 * 2**24
+            and lists.space_cap(6, days * lists.DAY) > seen6 * 2**104
+        )
+    assert all(lists.space_cap(v, 10**9) <= lists.HARD_ADDED_SPACE_CAP[v] for v in (4, 6))
+
+
+# ---------------------------------------------------------------- review of #52: holds that cannot be worn down
+# A small list (the tor source: few entries needed) with the space of two /8s and a /21, so the caps - not the
+# share of the list - decide. Free /8s for additions: 25, 26, 28, 29, 30, 33, 53, 55.
+BASE = [
+    *(f"{n}.0.0.0/9" for n in (40, 42, 44, 46)),
+    *(f"198.51.100.{i}" for i in range(0, 256, 2)),  # not adjacent: 256 entries after merging
+    *(f"192.0.2.{i}" for i in range(0, 256, 2)),
+    "2a0c:8000::/21",
+]
+D = lists.DAY
+
+
+def under_8(x: int) -> list[str]:
+    """A /8 minus a /16 (just under the daily cap)."""
+    return [f"{x}.0.0.0/9", f"{x}.128.0.0/10", f"{x}.192.0.0/11", f"{x}.224.0.0/12", f"{x}.240.0.0/13",
+            f"{x}.248.0.0/14", f"{x}.252.0.0/15", f"{x}.254.0.0/16"]  # fmt: skip
+
+
+class Clock:
+    def __init__(self, monkeypatch):
+        self.now = time.time()
+        monkeypatch.setattr(lists.time, "time", lambda: self.now)
+
+    def days(self, n: float) -> None:
+        self.now += n * D
+
+
+@pytest.fixture
+def tor(settings, net, monkeypatch):
+    """(Lists, serve(entries), clock) with BASE applied."""
+    responses, _ = net
+    clock = Clock(monkeypatch)
+
+    def serve(entries):
+        responses["torbulkexitlist"] = "\n".join(entries)
+
+    lst = lists.Lists(settings.data_dir)
+    serve(BASE)
+    assert lst.update(["tor"])["tor"]["updated"]
+    return lst, serve, clock
+
+
+def v4_added(lst: lists.Lists) -> float:
+    """IPv4 space of the list in use beyond BASE, in /8s."""
+    now = lists._intervals((lst.text("tor") or "").split(), 4)
+    return lists.added_space(lists._intervals(BASE, 4), now) / 2**24
+
+
+def test_a_held_change_coming_back_in_parts_stays_held(tor):
+    lst, serve, clock = tor
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/9"])  # a part (half of a day's allowance): applies, the hold ends
+    assert lst.update(["tor"])["tor"]["updated"]
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8"])  # the rest: the list would hold all of the held space - held
+    again = lst.update(["tor"])["tor"]
+    assert again["held"] and "holds /8 of the space held on" in again["error"], again
+    clock.days(lists.COOLING_DAYS + 1)  # ... for COOLING_DAYS after the last hold
+    serve([*BASE, "25.0.0.0/9", "203.0.113.0/24"])
+    assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_a_real_hold_with_routine_churn_resolves(settings, net):
+    """A held update carries the day's routine churn too: when the source drops the abnormal part, the routine part
+    must still apply (the held-space rule counts only large parts)."""
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    serve_list(responses, "datacenter", fixture_list("in-use"))
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*fixture_list("refused"), "21.0.0.0/8"])  # routine churn + a /8
+    assert lst.update(["datacenter"])["datacenter"]["held"]
+    serve_list(responses, "datacenter", fixture_list("refused"))  # the source fixed itself
+    assert lst.update(["datacenter"])["datacenter"]["updated"]
+    assert hashlib.sha256((lst.text("datacenter") or "").encode()).hexdigest() == REAL_HELD_SHA256
+
+
+def test_creep_is_bounded_by_the_rolling_budget(tor):
+    """Each day just under a /8 (normal for one day): at most two /8s in WINDOW_DAYS, then held."""
+    lst, serve, clock = tor
+    entries = list(BASE)
+    results = []
+    for x in (25, 26, 28, 29, 30, 33, 53, 55):
+        clock.days(1)
+        entries += under_8(x)
+        serve(entries)
+        results.append(lst.update(["tor"])["tor"])
+    assert [bool(r.get("updated")) for r in results] == [True, True] + [False] * 6
+    assert "the 30-day budget" in results[2]["error"] and v4_added(lst) < 2
+    clock.days(400)  # the budget hold does not wear down either
+    assert lst.update(["tor"])["tor"]["held"] and v4_added(lst) < 2
+
+
+def test_ipv6_creep_is_bounded_by_the_rolling_budget(tor):
+    lst, serve, clock = tor
+    entries = list(BASE)
+    done = []
+    for n in range(1, 9):  # 1.5 x /24 a day (the daily cap is a /23)
+        clock.days(1)
+        entries += [f"3fff:{2 * n:x}00::/24", f"3fff:{2 * n + 1:x}00::/25"]
+        serve(entries)
+        done.append(bool(lst.update(["tor"])["tor"].get("updated")))
+    assert done == [True, True] + [False] * 6  # 3 x /24 applied; 4.5 would reach the /22 budget
+
+
+def test_a_stale_list_gets_at_most_the_long_gap_allowance(tor):
+    lst, serve, clock = tor
+    for _ in range(84):  # the source serves junk for 12 weeks: every download fails (no hold)
+        clock.days(1)
+        serve(BASE[:10])
+        assert "only 10 entries" in lst.update(["tor"])["tor"]["error"]
+    clock.days(1)
+    serve([*BASE, *under_8(25), *under_8(26), *under_8(28), *under_8(29)])  # ~4 x /8
+    assert "for a list in use 85 days old" in lst.update(["tor"])["tor"]["error"]
+    serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9"])  # 2.5 x /8 (not the held space): under the 90-day bound
+    assert lst.update(["tor"])["tor"]["updated"]
+    clock.days(1)  # the next day a normal update: not held by the 30-day budget (the gap is part of the window)
+    serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.113.0/24"])
+    assert lst.update(["tor"])["tor"]["updated"]
+    for _ in range(5):  # nor in the days after
+        clock.days(1)
+        serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.113.0/24", f"203.0.{100 + _}.0/24"])
+        assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_a_forward_clock_gets_at_most_the_long_gap_allowance(tor):
+    lst, serve, clock = tor
+    clock.days(90)  # RTC / NTP glitch
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8", "30.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+
+
+def test_a_hold_from_0_1_3_does_not_wear_down(tor):
+    """0.1.3 recorded no `since` / `age`: the age is 0 - also in the rounds after the first (since is set then)."""
+    lst, serve, clock = tor
+    state = lst.state()
+    state["tor"]["updated"] = int(clock.now - 90 * D)
+    state["tor"]["refused"] = {"time": int(clock.now - D), "reason": "x", "sha256": "0" * 64}
+    lst._save_state(state)
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])
+    for _ in range(3):
+        result = lst.update(["tor"])["tor"]
+        assert result["held"] and "1 day old" in result["error"], result
+        clock.days(30)
+    assert lst.state()["tor"]["refused"]["age"] == 0 and v4_added(lst) == 0
+
+
+@pytest.mark.parametrize("since, age", [("x", "y"), (-5, -1), (None, None), (10**12, 10**12)])
+def test_a_hold_with_a_damaged_age_does_not_wear_down(tor, since, age):
+    lst, serve, clock = tor
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    state = lst.state()
+    state["tor"]["refused"].update(since=since, age=age)
+    state["tor"]["updated"] = int(clock.now - 200 * D)
+    lst._save_state(state)
+    clock.days(60)
+    assert lst.update(["tor"])["tor"]["held"] and v4_added(lst) == 0
+
+
+def test_a_lost_state_never_widens_the_limit(tor):
+    lst, serve, clock = tor
+    old = clock.now - 70 * D
+    os.utime(lst.path("tor"), (old, old))  # the list in use was written 70 days ago
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    for _ in range(2):
+        os.remove(lst.state_file)  # lost / restored without it: age 0, never the file's age
+        clock.days(30)
+        assert lst.update(["tor"])["tor"]["held"] and v4_added(lst) == 0
+
+
+@pytest.mark.parametrize("shape", [[], "x", {"tor": []}, {"tor": {"updated": 1, "refused": []}}])
+def test_a_state_of_the_wrong_shape_is_ignored(tor, shape):
+    lst, serve, _clock = tor
+    with open(lst.state_file, "w") as f:
+        json.dump(shape, f)
+    assert lst.held_text("tor") is None and isinstance(lst.state(), dict)
+    serve([*BASE, "203.0.113.0/24"])
+    assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_accept_starts_the_budget_afresh(tor):
+    lst, serve, clock = tor
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/9"])  # 1.5 x /8: held
+    assert lst.update(["tor"])["tor"]["held"]
+    assert accept(lst, "tor")["tor"]["updated"]
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/9", *under_8(30)])  # the next day just under a /8 more: normal
+    assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_accept_applies_a_normal_download_when_the_held_list_is_gone(tor):
+    lst, serve, _clock = tor
+    serve([*BASE, "25.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    serve([*BASE, "203.0.113.0/24"])  # the source moved on: a normal update
+    result = accept(lst, "tor")["tor"]
+    assert result["updated"] and "the held list is gone" in result["note"]
+    assert "refused" not in lst.state()["tor"] and "203.0.113.0/24" in (lst.text("tor") or "")
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])  # an abnormal one stays held, also on accept
+    lst.update(["tor"])
+    serve([*BASE, "25.0.0.0/8", "30.0.0.0/8"])
+    result = accept(lst, "tor")["tor"]
+    assert result["held"] and "changed since it was held" in result["error"]
+
+
+def test_a_held_list_that_doubles_is_not_used_by_monitor_mode(tor):
+    lst, serve, _clock = tor
+    serve([*BASE, *(f"203.0.113.{i}" for i in range(0, 256, 2)), *(f"198.18.0.{i}" for i in range(0, 256, 2))])
+    result = lst.update(["tor"])["tor"]
+    assert result["held"] and "new entries" in result["error"]
+    assert lst.state()["tor"]["refused"]["monitor"] is False and lst.held_text("tor") is None
+    serve([*BASE, "25.0.0.0/8"])  # held for its space only: monitor mode may use it
+    lst.update(["tor"])
+    assert lst.state()["tor"]["refused"]["monitor"] is True and "25.0.0.0/8" in (lst.held_text("tor") or "")
+
+
+def test_history_is_seeded_on_upgrade_and_pruned(tor):
+    lst, serve, clock = tor
+    shutil.rmtree(lst._history_dir("tor"))  # as installed by 0.1.3
+    entries = list(BASE)
+    for day in range(1, 41):
+        clock.days(1)
+        entries = [*entries, f"203.0.{day}.0/24"]
+        serve(entries)
+        assert lst.update(["tor"])["tor"]["updated"]
+    times = [t for t, _p in lst._snapshots("tor")]
+    assert len(times) <= lists.WINDOW_DAYS + 3 and min(times) <= clock.now - lists.WINDOW_DAYS * D
+
+
+def test_one_update_at_a_time(tor):
+    import fcntl
+
+    lst, _serve, _clock = tor
+    with open(lst.lock_file, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = lst.update(["tor", "vpn"])
+    assert all("another list update is running" in r["error"] for r in result.values())
+    assert lst.update(["tor"])["tor"]["updated"] is False  # free again
+
+
+def test_a_damaged_history_holds_until_accepted(tor):
+    lst, serve, clock = tor
+    for _when_applied, path in lst._snapshots("tor"):
+        with open(path, "wb") as f:
+            f.write(b"not gzip")
+    clock.days(1)
+    serve([*BASE, "203.0.113.0/24"])
+    result = lst.update(["tor"])["tor"]
+    assert result["held"] and "not readable" in result["error"]
+    assert accept(lst, "tor")["tor"]["updated"]  # accepting starts the history afresh
+    clock.days(1)
+    serve([*BASE, "203.0.113.0/24", "203.0.114.0/24"])
+    assert lst.update(["tor"])["tor"]["updated"]
+
+
+# owner decision (review of #52): an admin's explicit accept may go beyond the hard cap
+REBUILD = [*BASE, "2a0d::/20", "2a0d:2000::/20"]  # two /20s of IPv6 more: beyond the /20 hard limit
+
+
+def test_beyond_the_hard_cap_only_with_the_extra_flag_and_the_held_sha(tor):
+    lst, serve, clock = tor
+    serve(REBUILD)
+    held = lst.update(["tor"])["tor"]
+    assert held["held"] and lst.state()["tor"]["refused"]["beyond_hard_cap"] is True
+    refused = accept(lst, "tor")["tor"]  # without the flag: refused, with the summary
+    assert "also when accepted" in refused["error"] and "--beyond-hard-cap" in refused["error"]
+    assert "IPv6: added 2 x /20" in refused["error"] and "2a0d" not in (lst.text("tor") or "")
+    assert lst.state()["tor"]["refused"]["sha256"]  # still held
+    serve([*REBUILD, "203.0.113.0/24"])  # the source changed: not the held bytes - held again, not applied
+    changed = accept(lst, "tor", beyond_hard_cap=True)["tor"]
+    assert changed["held"] and "changed since it was held" in changed["error"] and "2a0d" not in (lst.text("tor") or "")
+    sha = lst.state()["tor"]["refused"]["sha256"]
+    accepted = accept(lst, "tor", beyond_hard_cap=True)["tor"]  # the held bytes: applied
+    assert accepted["updated"] and f"accepted sha256 {sha} beyond the hard limit" in accepted["note"]
+    assert "IPv6: added 2 x /20" in accepted["note"] and "2a0d::/20" in (lst.text("tor") or "")
+    for day in range(1, 6):  # afterwards routine updates apply by themselves (the budget starts afresh)
+        clock.days(1)
+        serve([*REBUILD, "203.0.113.0/24", f"203.0.{100 + day}.0/24"])
+        assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_beyond_the_hard_cap_keeps_the_entry_checks(tor):
+    lst, serve, _clock = tor
+    serve([*REBUILD, "0.0.0.0/1", "10.0.0.0/8"])  # dropped entry by entry, also for an accept beyond the cap
+    lst.update(["tor"])
+    assert accept(lst, "tor", beyond_hard_cap=True)["tor"]["updated"]
+    entries = (lst.text("tor") or "").split()
+    assert "2a0d::/20" in entries and "0.0.0.0/1" not in entries and "10.0.0.0/8" not in entries
+
+
+# fixes #17: an accept applies only the held list the admin reviewed (its SHA-256)
+def test_an_accept_is_bound_to_the_reviewed_sha256(tor):
+    lst, serve, _clock = tor
+    serve([*BASE, "25.0.0.0/8"])
+    held = lst.update(["tor"])["tor"]
+    reviewed = lst.state()["tor"]["refused"]["sha256"]
+    assert f"--sha256 {reviewed}" in held["error"]  # the hold says how to accept exactly this list
+    missing = lst.update(["tor"], accept_large_change=True)["tor"]  # no SHA-256: refused, says how to get it
+    assert "needs the SHA-256 of the held list you reviewed" in missing["error"]
+    assert "openwaf lists status" in missing["error"] and v4_added(lst) == 0
+    wrong = lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": "0" * 64})["tor"]
+    assert "changed since you reviewed it" in wrong["error"] and v4_added(lst) == 0
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])  # a race: a new held list between the review and the accept
+    lst.update(["tor"])
+    stale = lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": reviewed})["tor"]
+    assert "changed since you reviewed it" in stale["error"] and "IPv4: added 2 x /8" in stale["error"]
+    assert v4_added(lst) == 0
+    now = lst.state()["tor"]["refused"]["sha256"]
+    assert lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": now.upper()})["tor"]["updated"]
+    assert v4_added(lst) == 2

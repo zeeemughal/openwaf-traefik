@@ -131,6 +131,8 @@ class ListsBody(StrictBody):
     names: list[ListName] | None = None
     force: bool = False  # download again even when unchanged
     accept_large_change: bool = False  # apply the named lists the change check refused (names required)
+    beyond_hard_cap: bool = False  # ... also when they add more than the hard limit (an explicit admin decision)
+    expected_sha256: str = ""  # with accept_large_change: the SHA-256 of the held list the admin reviewed
 
 
 class RateBody(StrictBody):
@@ -382,6 +384,12 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         if svc.expect is not None:  # nor be bound to a preview: refuse rather than ignore it
             raise OpError("lists update takes no expect (it has no preview)", status=400)
         body = body or ListsBody()
-        return svc.lists_update(list(body.names) if body.names else None, body.force, body.accept_large_change)
+        return svc.lists_update(
+            list(body.names) if body.names else None,
+            body.force,
+            body.accept_large_change,
+            body.beyond_hard_cap,
+            body.expected_sha256,
+        )
 
     return app

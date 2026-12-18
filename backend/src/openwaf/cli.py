@@ -607,7 +607,11 @@ def cmd_explain(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_lists_update(service: Service, args: argparse.Namespace) -> int:
-    emit(service.lists_update(args.names or None, args.force, args.accept_large_change))
+    emit(
+        service.lists_update(
+            args.names or None, args.force, args.accept_large_change, args.beyond_hard_cap, args.sha256 or ""
+        )
+    )
     return 0
 
 
@@ -626,6 +630,15 @@ def cmd_lists_status(service: Service, args: argparse.Namespace) -> int:
             f"{name:<11} {state}{when}{error} - {info.get('title', '')}; {info.get('credit', '')}, "
             f"{info.get('license', '')}"
         )
+        held = item.get("refused") if isinstance(item.get("refused"), dict) else None
+        if held and held.get("sha256"):  # what an accept is bound to: copy the SHA-256 shown here
+            sha = str(held["sha256"])
+            print(f"{'':<11} HELD sha256 {sha[:12]} ({sha}): {held.get('problem') or held.get('reason', '')}")
+            if held.get("summary"):
+                print(f"{'':<11}   changes: {held['summary']}")
+            beyond = " --beyond-hard-cap" if held.get("beyond_hard_cap") else ""
+            print(f"{'':<11}   accept after review: openwaf lists update {name} --accept-large-change --sha256 {sha}"
+                  f"{beyond}")  # fmt: skip
     print("auto:       " + render_lists_auto(auto))
     return 0
 
@@ -859,7 +872,19 @@ def build_parser() -> argparse.ArgumentParser:
     lists_group.choices["update"].add_argument(
         "--accept-large-change",
         action="store_true",
-        help="apply the named lists although they change a lot (the safety check refused them; check them first)",
+        help="apply the named lists although they change a lot (the safety check held them; check them first)",
+    )
+    lists_group.choices["update"].add_argument(
+        "--beyond-hard-cap",
+        action="store_true",
+        help="with --accept-large-change: also when the held list adds more than the hard limit (four /8s / a /20), "
+        "e.g. after a reorganisation of the source - exactly the held list (its SHA-256), entry checks still apply",
+    )
+    lists_group.choices["update"].add_argument(
+        "--sha256",
+        metavar="HEX",
+        help="with --accept-large-change (required): the SHA-256 of the held list you reviewed (`openwaf lists "
+        "status` shows it); nothing is applied if the held list changed since",
     )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 

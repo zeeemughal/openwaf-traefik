@@ -215,7 +215,7 @@ Other changes in 0.1.0:
   `openwaf.yml`; the first apply adds it, so the file is rewritten once (comments are lost). The counters move, so
   every rate-limit counter starts from zero once and running bans end at the upgrade.
 - **List updates** that change a list a lot are refused until you accept them with
-  `openwaf lists update --accept-large-change NAME` ([how](../guides/countries-networks.md#a-refused-update)).
+  `openwaf lists update --accept-large-change NAME` ([how](../guides/countries-networks.md#a-held-update)).
 - **Statuses:** `511` is reserved for engine authentication; a `status: 511` in `openwaf.yml` or in custom rules is
   refused. Custom rules may no longer use continuation lines (a line ending in `\`): put each directive on one line
   ([Custom rules](../guides/custom-rules.md)).

@@ -92,35 +92,87 @@ Before a new list is used, OpenWAF checks it:
 - Entries in private or special-purpose address space are dropped.
 - Very wide ranges are dropped, also after merging: wider than `/8` (IPv4) or `/16` (IPv6) for Tor, VPN,
   datacenter, crawler and relay lists, wider than `/6` or `/12` for the country database.
-- An update that changes a list in use too much is refused, and the old list stays: more than half of its entries
-  added or removed, more than half of its addresses removed, or more new address space than half of the list's
-  (at least a `/16` / `/44`, at most a `/8` / `/32`). For the country database: more than 10% of the IPv4 addresses
-  moved to other countries. `openwaf status` and the web UI show the refusal.
+- An update that changes a list in use far more than normal churn is **held**: the list in use stays, and the next
+  download is checked again (see below). Held when it:
+    - adds or removes more than half of the entries (a list that doubles or empties out),
+    - removes more than half of an IP version's addresses,
+    - adds more address space than half of the list's - at least a `/16` / `/44` - and in any case a `/8` (IPv4) or
+      a `/23` (IPv6) or more. The added space is counted **gross**: a swap (a hosting `/8` removed, a broadband `/8`
+      added) is a change of a `/8`, not of nothing,
+    - adds, compared with the list that was in use 30 days ago, two `/8`s / a `/22` or more (the **30-day budget**:
+      a change split into pieces over several days adds at most that much a month),
+    - holds, within 30 days of a hold, a day's allowance (a `/8` / a `/23`) or more of the space the held update added
+      (a held change does not come back whole or in large pieces; the day's normal churn still applies).
 
-### A refused update
+    For the country database: more than 10% of the IPv4 addresses moved to other countries.
 
-1. The refused download is **kept for review**: `deploy/data/backend/lists/<name>.refused.txt` (for example
+The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
+datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27
+x `/8` in 37 days and 2.15 x `/8` in 90 days. IPv6 changes daily only since late October 2026, so its figures rest on
+46 days: 0.51 x `/24` in a day, 0.74 in a week, 1.56 in 30 days (17 windows), 1.71 in 37. A new provider's IPv6 allocation (typically a `/29`)
+is normal churn.
+
+### A held update
+
+- **A temporary problem resolves itself.** Every automatic round (daily) compares the new download with the list in
+  use again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
+  use, the hold ends too. **An abnormal list that keeps coming back - whole or in pieces - is never applied by
+  itself**: it stays held until you accept it (below), also a lasting reorganisation of the source, for example a
+  list that gains IPv6 for the first time.
+- **A list in use that is old** because downloads failed or were not made is compared with more churn: for a list in
+  use more than a week old the limit is two `/8`s / a `/22`, for more than 30 days three `/8`s / a `/21` - never more,
+  however old (the largest 90-day change seen was 2.15 x `/8`). After such a catch-up the 30-day budget counts the
+  outage as part of its window, so the next normal update is not held. While an update is held, the age stays as it was when
+  the hold started, so waiting never wears a hold down; without a valid record of the age (a lost `state.json`, a
+  hold from 0.1.3) the strictest limit applies.
+- **Tor, VPN and datacenter in `monitor` mode use the held list** (it only logs, it cannot block anyone), in its own
+  file (`<name>-held.txt` in the engine's rules); the UI marks it **held list used in monitor mode**. A held list with
+  too many new entries (a list that doubles) is not used. **`block` never uses a held list**: switching such a category
+  to `block` uses the list in use (the last accepted one) - by itself, with the next apply. The crawler and relay
+  exemptions never use a held list.
+- `openwaf status`, the UI and the audit trail show why it is held and what it changes, for example
+  `IPv4: added /8, the limit is less than /8 for a list in use 1 day old (IPv4: added /8 (4.1% of the list);
+  entries: 1 added, 0 removed of 54581)`. A routine update reads like `IPv6: added ~1.1 x /29 (0.065% of the list),
+  removed ~14 x /29 (0.8% of the list)`.
+- The accepted copies for the 30-day budget are kept compressed in `lists/history/<name>/` (about a month of them).
+  One list update runs at a time: a second one started meanwhile (the UI, the CLI) fails at once with "another list
+  update is running".
+
+To look at it or apply it now:
+
+1. The held download is **kept for review**: `deploy/data/backend/lists/<name>.refused.txt` (for example
    `vpn.refused.txt`), with its SHA-256 in the backend's state. Look at it, or compare it with the list in use.
-2. If the change is expected, **accept** it:
+2. If the change is expected, **accept exactly the list you reviewed** - by its SHA-256, which `openwaf lists
+   status`, `openwaf status` and the UI show next to the summary:
 
     ```sh
-    docker exec openwaf-backend openwaf lists update --accept-large-change vpn
+    docker exec openwaf-backend openwaf lists status          # HELD sha256 1a2b3c4d5e6f (1a2b...): ...
+    docker exec openwaf-backend openwaf lists update vpn --accept-large-change --sha256 <the full SHA-256>
     ```
 
-    (One or more list names; in the UI: **Accept new list…**; REST / MCP: `accept_large_change`.) This downloads the
-    list again and applies it only if it matches the refused list **currently** in `<name>.refused.txt` (same
-    SHA-256); a different download is refused and stored there instead.
+    (One list at a time; in the UI: **Accept new list…**, which sends the SHA-256 of the list it showed; REST:
+    `accept_large_change` + `expected_sha256`; MCP: the same, never beyond the hard limit.) Nothing is applied when
+    the held list changed since you looked at it - an automatic round may hold a newer download meanwhile: the error
+    names the new SHA-256 and summary, review that one. The list is downloaded again and applied only if it is that
+    held list; a download that has moved on to a normal list is applied as an ordinary update ("the held list is
+    gone"), an abnormal one is held instead. Accepting starts the 30-day budget afresh from the accepted list.
 
-    !!! warning "Re-check the file right before you accept"
-        The automatic update keeps running. If it refuses a newer download while you review, it **replaces**
-        `<name>.refused.txt` (and its SHA-256), and accepting then applies that newer content, not the one you looked
-        at. Look at `<name>.refused.txt` again right before you accept. Binding the acceptance to the reviewed
-        content is [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17).
+    An accepted update may add at most four `/8`s (IPv4) or a `/20` (IPv6) at once (the hard limit). A held list that
+    adds more - after a reorganisation of the source - needs one more explicit flag: `--accept-large-change NAME
+    --beyond-hard-cap --sha256 HEX` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
+    show what it changes first ("IPv6: added 2 x /20 ..."); it applies only the held list's exact bytes (same
+    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary. A held
+    country database is accepted only for the same version.
 
-    Even when accepting, a list may not grow by more than four `/8`s
-    (IPv4) or a `/20` (IPv6) at once. A refused country database is accepted only for the same version.
+    !!! note "Stuck since the 2026 X4BNet reorganisations"
+        The X4BNet datacenter list added more IPv6 than the hard limit twice in 2026 (IPv6 added in August: about 1.6
+        x `/20`; the IPv6 list rebuilt on 2026-10-29: about 2.1 x `/20`). An installation whose datacenter list in use
+        is from before such a rebuild stays held. Look at the held list once, then accept it:
+        `docker exec openwaf-backend openwaf lists update datacenter --accept-large-change --beyond-hard-cap --sha256
+        <the SHA-256 shown by openwaf lists status>`.
+        Routine updates apply by themselves again afterwards.
 3. `--force` is something else: it only downloads again even when the source says nothing changed. It never
-   accepts a refused update.
+   accepts a held update.
 
 ## Sources and licenses
 

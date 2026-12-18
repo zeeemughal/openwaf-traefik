@@ -101,6 +101,8 @@ class Context:
     lists_path: str = DEFAULT_LISTS_PATH  # engine-side directory of the list files
     geo_nets: Callable[[str], list[str]] = field(default=lambda cc: [])  # country code -> CIDRs
     list_text: Callable[[str], str | None] = field(default=lambda name: None)  # downloaded list (tor, vpn, ...)
+    # a held update of a tor / vpn / datacenter list (lists.Lists.held_text): used only by a category in monitor mode
+    held_list_text: Callable[[str], str | None] = field(default=lambda name: None)
     engine_key_sha1: str = ""  # enginekey.digest() of the engine key; "" = no key: the engine refuses every request
     engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
     ui_domain: str = ""  # the web UI's public domain (OPENWAF_UI_DOMAIN): its signed-in API requests (ui_api_rule)
@@ -399,13 +401,17 @@ def anon_rules(build: _Build) -> list[str]:
     if not cats:
         return []
     paths = {}
-    for cat, _ in cats:
-        text = build.ctx.list_text(cat)
+    for cat, action in cats:
+        # monitor mode may use a held update (it only logs); block mode always uses the list in use, the last one
+        # accepted - switching a category to block reverts to it (lists.MONITOR_HELD)
+        held = build.ctx.held_list_text(cat) if action == "monitor" else None
+        text = held or build.ctx.list_text(cat)
         if not text:
             raise GenerateError(
                 f"anon.{cat} is on but the {cat} list has not been downloaded yet - run `openwaf lists update`"
             )
-        paths[cat] = build.list_file(f"{cat}.txt", text)
+        # a held list has its own file: a block rule on disk (e.g. mid-switch) never points at held content
+        paths[cat] = build.list_file(f"{cat}-held.txt" if held else f"{cat}.txt", text)
     skips = BLOCKS["anon_skips"]
     n = 1
     out = ["SecMarker OPENWAF_ANON_BEGIN", *exempt_skip(build, skips.id(n), "OPENWAF_ANON_END")]

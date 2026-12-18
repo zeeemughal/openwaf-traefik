@@ -18,7 +18,7 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
 | A form or JSON request gets 413 or 400 | The body size or field limit | [413 / 400](#requests-with-a-body-get-413-or-400) |
 | Large uploads get 413 | Body over `maxBodyBytes` | [413](#large-uploads-get-413) |
-| `openwaf status` reports a refused list update | A downloaded list changed a lot | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
+| `openwaf status` reports a held list update (`update held - ...`) | A downloaded list changed more than normal churn; the list in use is kept and the next download is checked again | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
 | `openwaf test` fails | Monitor mode, or the wrong target | [Canary](#openwaf-test-fails) |
 
 ## Every site answers 404

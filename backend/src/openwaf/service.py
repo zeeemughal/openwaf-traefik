@@ -272,6 +272,7 @@ class Service:
             lists_path=self.settings.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
             geo_nets=self.lists.geo_nets,
             list_text=self.lists.text,
+            held_list_text=self.lists.held_text,
             engine_key_sha1=self.engine_key_sha1(),
             engine_key_previous_sha1=self.engine_key_previous_sha1(),
             ui_domain=self.settings.ui_domain if config.HOST_RE.match(self.settings.ui_domain) else "",
@@ -568,7 +569,7 @@ class Service:
             out["engine_auth_reason"] = why
             out["warnings"].append(f"engine authentication {state}: {why}")
         out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
-            str(item["refused"].get("reason", f"{name}: update refused"))
+            str(item["refused"].get("reason", f"{name}: update held"))
             for name, item in out["lists"].items()
             if isinstance(item.get("refused"), dict)
         ]
@@ -594,6 +595,10 @@ class Service:
             }
         )
         out["limits"] = limits_summary(cfg)
+        for name in lists.MONITOR_HELD:  # a held update a category in monitor mode uses (never for blocking)
+            refused = out["lists"].get(name, {}).get("refused")
+            if isinstance(refused, dict):
+                refused["used_by_monitor"] = getattr(cfg.anon, name) == "monitor" and bool(self.lists.held_text(name))
         out["warnings"] += self._label_warnings(cfg)
         acme = exempt.acme_warning(cfg)
         if acme:
@@ -1433,7 +1438,12 @@ class Service:
         return out
 
     def lists_update(
-        self, names: list[str] | None = None, force: bool = False, accept_large_change: bool = False
+        self,
+        names: list[str] | None = None,
+        force: bool = False,
+        accept_large_change: bool = False,
+        beyond_hard_cap: bool = False,
+        expected_sha256: str = "",
     ) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
         OpError if any list failed or the re-apply failed (lists in use are kept). `force` downloads even unchanged
@@ -1441,11 +1451,29 @@ class Service:
         named explicitly, after an admin looked at them."""
         if accept_large_change and not names:
             raise OpError("accept_large_change needs the names of the lists to accept", status=400)
+        if beyond_hard_cap and not accept_large_change:
+            raise OpError("beyond_hard_cap only goes with accept_large_change", status=400)
+        if accept_large_change and (not names or len(names) != 1):
+            raise OpError("accept_large_change takes exactly one list (with the SHA-256 you reviewed)", status=400)
+        if accept_large_change and not expected_sha256:
+            raise OpError(
+                "accept_large_change needs the SHA-256 of the held list you reviewed (expected_sha256; CLI --sha256): "
+                "`openwaf lists status` / `openwaf status` show it next to the summary",
+                status=400,
+            )
+        if expected_sha256 and not accept_large_change:
+            raise OpError("expected_sha256 only goes with accept_large_change", status=400)
         cfg = self.load()
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
-        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change)
+        expected = {selected[0]: expected_sha256} if accept_large_change else None
+        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change, beyond_hard_cap,
+                                       expected)  # fmt: skip
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
-        if any(r.get("updated") for r in downloaded.values()):
+        # a new held update of a category in monitor mode changes its rules too (lists.MONITOR_HELD)
+        held_used = [
+            n for n, r in downloaded.items() if r.get("held_changed") and getattr(cfg.anon, n, "") == "monitor"
+        ]
+        if any(r.get("updated") for r in downloaded.values()) or held_used:
             try:
                 with self._locked():
                     # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
@@ -1459,10 +1487,14 @@ class Service:
             except (ConfigError, generator.GenerateError, OSError) as error:
                 result["apply"] = {"ok": False, "error": str(error)}
                 result["ok"] = False
-        arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change}
+        arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change,
+                     "beyond_hard_cap": beyond_hard_cap, "expected_sha256": expected_sha256}  # fmt: skip
         self._audit("lists update", arguments, result)
         if not result["ok"]:
-            failed = [name for name, r in downloaded.items() if "error" in r]
-            reason = f"lists failed: {', '.join(failed)}" if failed else "re-applying the rules failed"
-            raise OpError(reason, result, status=502 if failed else 409)
+            held = [name for name, r in downloaded.items() if r.get("held")]
+            failed = [name for name, r in downloaded.items() if "error" in r and not r.get("held")]
+            reasons = [f"lists failed: {', '.join(failed)}"] if failed else []
+            reasons += [f"updates held for review: {', '.join(held)}"] if held else []
+            reason = "; ".join(reasons) or "re-applying the rules failed"
+            raise OpError(reason, result, status=502 if failed or held else 409)
         return result
