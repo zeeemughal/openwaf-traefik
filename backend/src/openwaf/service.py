@@ -263,10 +263,18 @@ def _set_app_settings(entry: dict[str, Any], settings: dict[str, Any]) -> None:
         entry["limits"] = limits
 
 
-def _move_sites(before: Config, data: dict[str, Any], entry: dict[str, Any], hosts: list[str]) -> dict[str, Any]:
+def _move_sites(
+    before: Config,
+    data: dict[str, Any],
+    entry: dict[str, Any],
+    hosts: list[str],
+    only_members: Callable[[str], bool],
+) -> dict[str, Any]:
     """Whole-host routes added to an app whose host has its own `sites:` settings: the app takes the strictest of each
-    setting (app or site), the site keeps only its path limits (or is removed). Returns {host: {setting: [site,
-    app, result]}}. Refused for a site with aliases, a wildcard site or a host that is an alias (split it first)."""
+    setting (app or site). The site's settings are removed (it keeps its path limits, or goes) only when every route
+    Traefik has for the host is a member of the app (`only_members`); otherwise they stay as the host's own settings
+    for its other routes - a move never loosens a route outside the app. Returns {host: {setting: [site, app,
+    result], "site_kept": bool}}. Refused for a site with aliases, a wildcard site or an alias (split it first)."""
     moved: dict[str, Any] = {}
     glob = appsmod.global_settings(before)
     for host in hosts:
@@ -282,10 +290,13 @@ def _move_sites(before: Config, data: dict[str, Any], entry: dict[str, Any], hos
         site_values = appsmod.host_settings(before, host)
         app_values = _entry_settings(entry, glob)
         merged = {key: appsmod.strictest(key, [site_values[key], app_values[key]]) for key in APP_SETTING_KEYS}
-        changes = {key: [site_values[key], app_values[key], merged[key]] for key in APP_SETTING_KEYS
-                   if site_values[key] != app_values[key]}  # fmt: skip
+        changes: dict[str, Any] = {key: [site_values[key], app_values[key], merged[key]] for key in APP_SETTING_KEYS
+                                   if site_values[key] != app_values[key]}  # fmt: skip
         _set_app_settings(entry, {k: merged[k] for k in APP_SETTING_KEYS if merged[k] != app_values[k]})
         moved[host] = changes
+        if not only_members(host):
+            changes["site_kept"] = True  # other routes of the host keep the site's settings
+            continue
         target = data["sites"][site_name]
         target.update({"mode": "inherit", "paranoia": 0, "inbound_threshold": 0})
         target["limits"] = {**target.get("limits", {}), "body_bytes": 0, "args": 0}
@@ -1332,6 +1343,7 @@ class Service:
             services = discovery.http_services(api, auth)
             # a partial read is no read: without the middlewares every `app:` option claim would be lost at once
             middlewares = discovery.openwaf_middlewares(api, auth)
+            raw_middlewares = discovery.http_middlewares(api, auth)
         except (OSError, ValueError) as error:  # keep the last-known membership; the state is not touched
             log.warning("apps: Traefik's API could not be read (routers, services or middlewares): %s", error)
             return appsmod.last_known(cfg, appsmod.load_state(state_dir), f"unverified: {error}")
@@ -1342,7 +1354,9 @@ class Service:
                 previous = appsmod.load_state(state_dir)
                 result, state = appsmod.compute(cfg, routers, services, middlewares, previous)
                 try:
-                    scoping.save_snapshot(state_dir, routers, services, middlewares)
+                    complete = not any(discovery.truncated(x) for x in (routers, services, raw_middlewares))
+                    types = scoping.middleware_types(raw_middlewares)
+                    scoping.save_snapshot(state_dir, routers, services, middlewares, types=types, complete=complete)
                     appsmod.save_state(state_dir, state)
                 except OSError as error:  # the events are recorded once the state they lead to is saved
                     log.error("apps: could not save the membership state (joins / leaves not recorded): %s", error)
@@ -1370,14 +1384,18 @@ class Service:
         apply_now: bool = True,
         command: str = "app set",
         settings: dict[str, Any] | None = None,
+        confirm_looser: bool = False,
+        accepted: frozenset[str] = frozenset(),
     ) -> ChangeResult:
         """Create an app or change it: add / remove anchor routes (`host` or `host/path`), switch auto_join, set its
         settings (`settings`: mode, paranoia, inbound_threshold, body_bytes, args; None values are left alone).
 
         A whole-host route whose host has its own `sites:` settings MOVES them into the app in the same write: the
         app gets the strictest of each setting (app or site), the site keeps only its path limits (or is removed). The
-        result lists the moves and every anchor route whose settings become looser than its own were before
-        (`loosens`) - an anchor is the admin's explicit choice."""
+        result lists the moves and every route whose settings become looser (`loosens`: the routing plan before and
+        after, and every anchor's settings before and after). A change that loosens a route is refused unless
+        `confirm_looser` (routes in `accepted` - app_confirm's route - need no extra confirmation); a dry run shows
+        the list."""
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             before = config.parse(copy.deepcopy(data))
@@ -1407,9 +1425,12 @@ class Service:
                 entry["auto_join"] = bool(auto_join)
             _set_app_settings(entry, settings or {})
             apps_[app_name] = entry
-            moved = _move_sites(before, data, entry, [k for k in added if "/" not in k])
+            after_routes = config.parse(copy.deepcopy(data))
+            moved = _move_sites(before, data, entry, [k for k in added if "/" not in k],
+                                lambda host: self._only_members(after_routes, host, app_name))  # fmt: skip
             after = config.parse(copy.deepcopy(data))
-            loosens = _loosening(before, after, app_name)
+            loosens = self._loosens(before, after, app_name)
+            self._require_confirmation(loosens, confirm_looser, accepted)
             summary: dict[str, Any] = {
                 "app": app_name,
                 "created": created,
@@ -1435,18 +1456,77 @@ class Service:
             )
         return result
 
-    def app_remove(self, name: str, apply_now: bool = True) -> ChangeResult:
-        """Remove an app: its routes follow their own (per-host) settings again."""
+    def app_remove(self, name: str, apply_now: bool = True, confirm_looser: bool = False) -> ChangeResult:
+        """Remove an app: its routes follow their own (per-host) settings again. Refused when that loosens a route,
+        unless `confirm_looser` (a dry run lists them)."""
 
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             if name not in (data.get("apps") or {}):
                 raise ValueError(f"no app {name!r}")
+            before = config.parse(copy.deepcopy(data))
             del data["apps"][name]
-            return {"removed": name}
+            loosens = self._plan_loosening(before, config.parse(copy.deepcopy(data)))
+            self._require_confirmation(loosens, confirm_looser, frozenset())
+            return {"removed": name, **({"loosens": loosens} if loosens else {})}
 
         return self._change("app remove", {"name": name}, mutate, apply_now)
 
-    def app_configure(self, suggestion: str, name: str = "", apply_now: bool = True) -> ChangeResult:
+    def _only_members(self, cfg: Config, host: str, app: str) -> bool:
+        """Does every route Traefik has for the host (last snapshot) belong to the app? False when unknown."""
+        snapshot = scoping.load_snapshot(self.settings.state_dir)
+        if (
+            not snapshot
+            or snapshot.get("complete") is False
+            or time.time() - float(snapshot["time"]) > appsmod.GRACE_SECONDS
+        ):
+            return False
+        previous = appsmod.load_state(self.settings.state_dir)
+        routers, services = list(snapshot.get("routers") or []), list(snapshot.get("services") or [])
+        result, _state = appsmod.compute(cfg, routers, services, dict(snapshot.get("middlewares") or {}), previous)
+        mine = [r for r in result["routes"] if r["host"] == host and r["routers"]]
+        return bool(mine) and all(r["status"] == "member" and r.get("app") == app for r in mine)
+
+    def _plan_loosening(self, before: Config, after: Config) -> dict[str, list[str]]:
+        """Routes (host + path prefix, and `host (unclean paths)`) whose settings in the routing plan get looser."""
+        out: dict[str, list[str]] = {}
+        old, new = self.app_plan(before), self.app_plan(after)
+        hosts = {h["host"] for h in (*old["hosts"], *new["hosts"])}
+        for cfg in (before, after):
+            for site, entry in cfg.sites.items():
+                hosts |= {h for h in (site, *entry.aliases) if not h.startswith("*.")}
+        for host in sorted(hosts):
+            paths = {""} | {p["path"] for plan in (old, new) for h in plan["hosts"] if h["host"] == host
+                            for p in h["prefixes"]}  # fmt: skip
+            for path in sorted(paths):
+                for clean in (True, False):
+                    uri = path or "/"
+                    was = scoping.effective(old, host, uri, clean) or appsmod.host_settings(before, host)
+                    now = scoping.effective(new, host, uri, clean) or appsmod.host_settings(after, host)
+                    looser = [k for k in APP_SETTING_KEYS if appsmod.stricter(k, was[k], now[k])]
+                    key = config.route_key(host, path) + ("" if clean else " (unclean paths)")
+                    if looser:
+                        out[key] = sorted(set(out.get(key, [])) | set(looser))
+        return out
+
+    def _loosens(self, before: Config, after: Config, app_name: str) -> dict[str, list[str]]:
+        """The plan diff plus every anchor of the app (its settings once Traefik routes it)."""
+        out = self._plan_loosening(before, after)
+        for route, names in _loosening(before, after, app_name).items():
+            out[route] = sorted(set(out.get(route, [])) | set(names))
+        return out
+
+    def _require_confirmation(self, loosens: dict[str, list[str]], confirm: bool, accepted: frozenset[str]) -> None:
+        unconfirmed = {k: v for k, v in loosens.items() if k.split(" ")[0] not in accepted}
+        if unconfirmed and not confirm and not self.dry_run:
+            raise ValueError(
+                "this change makes routes less strict: "
+                + "; ".join(f"{route}: {', '.join(names)}" for route, names in unconfirmed.items())
+                + " - preview it (--dry-run) and repeat with --confirm-looser (REST / MCP: confirm_looser) to go ahead"
+            )
+
+    def app_configure(
+        self, suggestion: str, name: str = "", apply_now: bool = True, confirm_looser: bool = False
+    ) -> ChangeResult:
         """Create the app a suggestion describes (`apps` -> suggestions: groups of routes rules a/b/c put together),
         with every route of the group as an anchor."""
         found = next((s for s in self.apps()["suggestions"] if s["id"] == suggestion), None)
@@ -1457,7 +1537,8 @@ class Service:
         cfg = self.load()
         if app_name in cfg.apps:
             raise OpError(f"app {app_name} exists already - choose another name (--name)")
-        result = self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure")
+        result = self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure",
+                              confirm_looser=confirm_looser)  # fmt: skip
         # the preview (and the result) say why each route is in the group: configure is the admin's explicit
         # decision to make every one of them an anchor (anchors may take looser app settings once enforced)
         result["change"]["route_reasons"] = found["route_reasons"]
@@ -1470,7 +1551,7 @@ class Service:
             )
         return result
 
-    def app_confirm(self, name: str, route: str, apply_now: bool = True) -> ChangeResult:
+    def app_confirm(self, name: str, route: str, apply_now: bool = True, confirm_looser: bool = False) -> ChangeResult:
         """Confirm that a route that joined an app automatically (or that the app claims in a conflict) takes the
         app's settings, also where they are looser: the route is written to openwaf.yml as an anchor of the app."""
         key = config.route_key(**config.parse_route(route))
@@ -1482,7 +1563,9 @@ class Service:
         if not ok:
             raise OpError(f"route {key} is not an automatic member of app {name}, nor claimed by it in a conflict - "
                           f"add it explicitly with `openwaf app set {name} --route {key}`")  # fmt: skip
-        return self.app_set(name, add_routes=[key], apply_now=apply_now, command="app confirm")
+        # confirming IS the admin's explicit choice for this route; other routes it would loosen need confirm_looser
+        return self.app_set(name, add_routes=[key], apply_now=apply_now, command="app confirm",
+                            confirm_looser=confirm_looser, accepted=frozenset({key}))  # fmt: skip
 
     # ------------------------------------------------------------------ rate limits
     def rate_list(self) -> list[dict[str, Any]]:

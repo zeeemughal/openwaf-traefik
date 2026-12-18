@@ -393,6 +393,8 @@ class _Router(TypedDict):
     ip_urls: set[str]
     dokploy: str
     options: list[tuple[str, bool]]  # (app named by an OpenWAF middleware option, from the file provider)
+    tls: bool  # a TLS router: Traefik serves TLS and plain routers of one entrypoint separately
+    middlewares: list[str]  # the router's chain (entrypoint middlewares first)
     priority: int  # Traefik's: the API's priority (the explicit one, else the rule's length)
     explicit: bool  # an explicit priority (not the rule's length)
     entrypoints: list[str]
@@ -441,6 +443,8 @@ def _routers(
                 "ip_urls": ip_urls(urls),
                 "dokploy": dokploy_app(item) if dokploy else "",
                 "options": _option_apps(item, middlewares),
+                "tls": item.get("tls") is not None,  # `tls: {}` is a TLS router too
+                "middlewares": [str(m) for m in item.get("middlewares") or []],
                 "priority": router_priority(item),
                 "explicit": router_priority(item) != len(rule),
                 "entrypoints": sorted(str(e) for e in item.get("entryPoints") or item.get("entrypoints") or []),

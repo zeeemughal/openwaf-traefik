@@ -197,14 +197,17 @@ class AppBody(StrictBody):
     inbound_threshold: int | None = None
     body_bytes: int | None = None
     args: int | None = None
+    confirm_looser: bool = False
 
 
 class AppConfigureBody(StrictBody):
     name: str = ""
+    confirm_looser: bool = False
 
 
 class AppConfirmBody(StrictBody):
     route: str
+    confirm_looser: bool = False
 
 
 class TestBody(StrictBody):
@@ -288,19 +291,22 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     @app.put("/api/apps/{name}")
     def app_set(name: str, body: AppBody, svc: Service = Depends(change)) -> Any:
         settings = {k: getattr(body, k) for k in ("mode", "paranoia", "inbound_threshold", "body_bytes", "args")}
-        return svc.app_set(name, body.add_routes, body.remove_routes, body.auto_join, settings=settings)
+        return svc.app_set(name, body.add_routes, body.remove_routes, body.auto_join, settings=settings,
+                           confirm_looser=body.confirm_looser)  # fmt: skip
 
     @app.delete("/api/apps/{name}")
-    def app_remove(name: str, svc: Service = Depends(change)) -> Any:
-        return svc.app_remove(name)
+    def app_remove(name: str, confirm_looser: bool = Query(False), svc: Service = Depends(change)) -> Any:
+        return svc.app_remove(name, confirm_looser=confirm_looser)
 
     @app.post("/api/apps/suggestions/{suggestion}/configure")
     def app_configure(suggestion: str, body: AppConfigureBody | None = None, svc: Service = Depends(change)) -> Any:
-        return svc.app_configure(suggestion, body.name if body else "")
+        return svc.app_configure(
+            suggestion, body.name if body else "", confirm_looser=bool(body and body.confirm_looser)
+        )
 
     @app.post("/api/apps/{name}/confirm")
     def app_confirm(name: str, body: AppConfirmBody, svc: Service = Depends(change)) -> Any:
-        return svc.app_confirm(name, body.route)
+        return svc.app_confirm(name, body.route, confirm_looser=body.confirm_looser)
 
     @app.get("/api/logs")
     def logs(

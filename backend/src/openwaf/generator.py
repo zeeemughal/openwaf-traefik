@@ -366,6 +366,8 @@ def app_scope_rules(build: _Build) -> list[str]:
     def add(conds: list[Condition], settings: dict[str, Any]) -> None:
         nonlocal n
         n += 1
+        if n > block.size:  # never truncated: a missing rule could leave a route looser than its app
+            raise GenerateError(f"app plan: more than {block.size} scoping rules - too many app routes")
         out.extend(chain(block.id(n), conds, "pass,nolog", _app_actions(settings)))
 
     for hp in hosts:

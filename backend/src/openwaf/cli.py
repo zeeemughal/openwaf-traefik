@@ -427,7 +427,7 @@ def cmd_app_set(service: Service, args: argparse.Namespace) -> int:
         print("nothing to change: give --route, --remove-route, --auto-join or a setting", file=sys.stderr)
         return 2
     result = service.app_set(args.name, args.route, args.remove_route, auto_join, apply_now=not args.no_apply,
-                             settings=settings)  # fmt: skip
+                             settings=settings, confirm_looser=args.confirm_looser)  # fmt: skip
     change = result["change"]
     for host, moved in (change.get("moved_from_sites") or {}).items():
         print(f"moved the sites: settings of {host} into the app: "
@@ -436,7 +436,7 @@ def cmd_app_set(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_app_remove(service: Service, args: argparse.Namespace) -> int:
-    service.app_remove(args.name, apply_now=not args.no_apply)
+    service.app_remove(args.name, apply_now=not args.no_apply, confirm_looser=args.confirm_looser)
     if args.json:
         emit({"ok": True, "removed": args.name})
     else:
@@ -445,13 +445,15 @@ def cmd_app_remove(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_app_configure(service: Service, args: argparse.Namespace) -> int:
-    result = service.app_configure(args.suggestion, args.name or "", apply_now=not args.no_apply)
+    result = service.app_configure(args.suggestion, args.name or "", apply_now=not args.no_apply,
+                                   confirm_looser=args.confirm_looser)  # fmt: skip
     change = result["change"]
     return _changed(dict(result), args, f"app {change['app']} created: routes {', '.join(change['routes'])}")
 
 
 def cmd_app_confirm(service: Service, args: argparse.Namespace) -> int:
-    result = service.app_confirm(args.name, args.route, apply_now=not args.no_apply)
+    result = service.app_confirm(args.name, args.route, apply_now=not args.no_apply,
+                                 confirm_looser=args.confirm_looser)  # fmt: skip
     return _changed(dict(result), args, f"app {args.name}: {args.route} is now an anchor (takes the app's settings)")
 
 
@@ -856,17 +858,21 @@ def build_parser() -> argparse.ArgumentParser:
     app_set.add_argument("--threshold", type=int, help="inbound anomaly threshold, 0 = inherit")
     app_set.add_argument("--body-bytes", type=parse_size, help="non-file body limit: bytes or 64k / 1m (0 = global)")
     app_set.add_argument("--args", type=int, help="field limit (0 = global)")
-    _sub(app, "remove", "remove an app (its routes follow their own settings)", cmd_app_remove, True).add_argument(
-        "name"
-    )
+    app_set.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
+    app_remove = _sub(app, "remove", "remove an app (its routes follow their own settings)", cmd_app_remove, True)
+    app_remove.add_argument("name")
+    app_remove.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
     app_configure = _sub(app, "configure", "create a suggested app (all its routes as anchors)", cmd_app_configure,
                          no_apply=True)  # fmt: skip
     app_configure.add_argument("suggestion", help="the suggestion id from `openwaf app list`")
     app_configure.add_argument("--name", help="app name (default: the suggested one)")
+    app_configure.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
     app_confirm = _sub(app, "confirm", "confirm the app's settings for a route that joined automatically (written "
                        "as an anchor)", cmd_app_confirm, no_apply=True)  # fmt: skip
     app_confirm.add_argument("name")
     app_confirm.add_argument("route", help="host or host/path")
+    app_confirm.add_argument("--confirm-looser", action="store_true",
+                             help="also when other routes get less strict")  # fmt: skip
 
     mode = build.group("mode", "global mode")
     _sub(mode, "set", "set the global mode", cmd_mode_set, no_apply=True).add_argument("mode", choices=GLOBAL_MODES)

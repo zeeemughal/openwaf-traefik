@@ -11,6 +11,23 @@ http:
     route-s3-deep: {headers: {customResponseHeaders: {X-Route: "s3.fuzz.localhost/x/yy"}}}
     route-s4-root: {headers: {customResponseHeaders: {X-Route: "s4.fuzz.localhost"}}}
     route-s4-api: {headers: {customResponseHeaders: {X-Route: "s4.fuzz.localhost/api"}}}
+    # review of #68: one shape per finding (rv*.rv.localhost)
+    rt-rv1-root: {headers: {customResponseHeaders: {X-Route: "rv1.rv.localhost"}}}
+    rt-rv1-pub: {headers: {customResponseHeaders: {X-Route: "rv1.rv.localhost/pub"}}}
+    rt-rv2-root: {headers: {customResponseHeaders: {X-Route: "rv2.rv.localhost"}}}
+    rt-rv2-pub: {headers: {customResponseHeaders: {X-Route: "rv2.rv.localhost/pub"}}}
+    rt-rv2-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv2.rv.localhost"}}}
+    rt-rv5-root: {headers: {customResponseHeaders: {X-Route: "rv5.rv.localhost"}}}
+    rt-rv5-api: {headers: {customResponseHeaders: {X-Route: "rv5.rv.localhost/api"}}}
+    rt-rv6-root: {headers: {customResponseHeaders: {X-Route: "rv6.rv.localhost"}}}
+    rt-rv6-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv6.rv.localhost"}}}
+    rt-rv7-root: {headers: {customResponseHeaders: {X-Route: "rv7.rv.localhost"}}}
+    rt-rv7-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv7.rv.localhost"}}}
+    rt-rv8-root: {headers: {customResponseHeaders: {X-Route: "rv8.rv.localhost"}}}
+    rt-rv8-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv8.rv.localhost"}}}
+    rt-rv9a: {headers: {customResponseHeaders: {X-Route: "rv9a.rv.localhost"}}}
+    rt-rv9b: {headers: {customResponseHeaders: {X-Route: "rv9b.rv.localhost"}}}
+    strip-api: {stripPrefix: {prefixes: ["/api"]}}
   routers:
     # s1: a site, an API under /api, an admin part under /api/admin (longest prefix = highest priority)
     s1-root-web: {rule: "Host(`s1.fuzz.localhost`)", entryPoints: [web], service: fuzz, middlewares: [route-s1-root]}
@@ -32,7 +49,31 @@ http:
     s4-root-websecure: {rule: "Host(`s4.fuzz.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s4-root]}
     s4-api-web: {rule: "Host(`s4.fuzz.localhost`) && PathPrefix(`/api`)", priority: 5, entryPoints: [web], service: fuzz, middlewares: [route-s4-api]}
     s4-api-websecure: {rule: "Host(`s4.fuzz.localhost`) && PathPrefix(`/api`)", priority: 5, entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [route-s4-api]}
+    # F1: a TLS root (block p4) and a plain /pub (off) on websecure: HTTPS /pub goes to the root
+    rv1-root: {rule: "Host(`rv1.rv.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [rt-rv1-root]}
+    rv1-pub: {rule: "Host(`rv1.rv.localhost`) && PathPrefix(`/pub`)", entryPoints: [websecure], service: fuzz, middlewares: [rt-rv1-pub]}
+    # F2: root (off) only on websecure, /pub (block) only on web, a priority-1 HostRegexp catch-all on web
+    rv2-root: {rule: "Host(`rv2.rv.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [rt-rv2-root]}
+    rv2-pub: {rule: "Host(`rv2.rv.localhost`) && PathPrefix(`/pub`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv2-pub]}
+    rv2-catch: {rule: "HostRegexp(`^rv2\\.rv\\.localhost$`)", priority: 1, entryPoints: [web], service: fuzz, middlewares: [rt-rv2-catch]}
+    # F3: on bare (no entrypoint WAF) a router-level WAF after stripPrefix
+    rv5-root: {rule: "Host(`rv5.rv.localhost`)", entryPoints: [bare], service: fuzz, middlewares: [rt-rv5-root, waf@file]}
+    rv5-api: {rule: "Host(`rv5.rv.localhost`) && PathPrefix(`/api`)", entryPoints: [bare], service: fuzz, middlewares: [rt-rv5-api, strip-api, waf@file]}
+    # F12: HostRegexps that outrank Host(): alternation in parentheses, a POSIX class
+    rv6-root: {rule: "Host(`rv6.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv6-root]}
+    rv6-catch: {rule: "HostRegexp(`^(rv6|zz6)\\.rv\\.localhost$`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv6-catch]}
+    rv7-root: {rule: "Host(`rv7.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv7-root]}
+    rv7-catch: {rule: "HostRegexp(`^[[:alpha:]]+7\\.rv\\.localhost$`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv7-catch]}
+    # F11: a catch-all with the same priority as the host's router (undefined order)
+    rv8-root: {rule: "Host(`rv8.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv8-root]}
+    rv8-catch: {rule: "HostRegexp(`^rv8\\.rv\\.localhost$`)", priority: 23, entryPoints: [web], service: fuzz, middlewares: [rt-rv8-catch]}
+    # F13: rv9b joins strict9 automatically (the same Traefik service as its anchor rv9a)
+    rv9a: {rule: "Host(`rv9a.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9a]}
+    rv9b: {rule: "Host(`rv9b.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9b]}
   services:
+    rv9:
+      loadBalancer:
+        servers: [{url: "http://allow:80"}]
     fuzz:
       loadBalancer:
         servers: [{url: "http://echo:8080"}]

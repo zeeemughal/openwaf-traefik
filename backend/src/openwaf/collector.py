@@ -378,11 +378,12 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     # the request target as the engine saw it (an app route's threshold depends on the path)
     line = str((entry.get("request") or {}).get("request_line") or "")
     raw_uri = line.split(" ")[1] if line.count(" ") >= 1 else ""
+    raw_clean = (header((entry.get("request") or {}).get("headers"), "x-openwaf-raw-path") or "") == "clean"
     if intercepted:
         label = "blocked"
     elif rate_hit:
         label = "counted"
-    elif score >= sites.host_threshold(modes, host, raw_host, raw_uri) or own_hit:
+    elif score >= sites.host_threshold(modes, host, raw_host, raw_uri, raw_clean) or own_hit:
         label = "monitored"
     else:
         label = "logged"
@@ -411,7 +412,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         attacks = [m for m in pool if not _context_rule(m)]
         attack_level = (
             any(not _inbound_crs_rule(m) for m in attacks)
-            or score >= sites.host_threshold(modes, host, raw_host, raw_uri)
+            or score >= sites.host_threshold(modes, host, raw_host, raw_uri, raw_clean)
             or (intercepted and blocker in ("949110", "959100"))
         )
         if attacks and len(attacks) < len(pool) and attack_level:

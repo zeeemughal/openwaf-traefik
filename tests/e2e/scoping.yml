@@ -13,5 +13,16 @@ apps:
   deep3: {routes: [s3.fuzz.localhost/x/yy], mode: monitor, paranoia: 1, limits: {args: 2000}}
   site4: {routes: [s4.fuzz.localhost], mode: monitor, paranoia: 1}
   api4: {routes: [s4.fuzz.localhost/api], mode: block, paranoia: 3, limits: {body_bytes: 32768}}
+  # review of #68 (rv*.rv.localhost): only strict9 joins routes automatically
+  rv1root: {routes: [rv1.rv.localhost], mode: block, paranoia: 4, auto_join: false}
+  rv1pub: {routes: [rv1.rv.localhost/pub], mode: off, auto_join: false}
+  rv2root: {routes: [rv2.rv.localhost], mode: off, auto_join: false}
+  rv2pub: {routes: [rv2.rv.localhost/pub], mode: block, auto_join: false}
+  rv5root: {routes: [rv5.rv.localhost], mode: off, auto_join: false}
+  rv5api: {routes: [rv5.rv.localhost/api], mode: block, paranoia: 3, auto_join: false}
+  rv6: {routes: [rv6.rv.localhost], mode: off, auto_join: false}
+  rv7: {routes: [rv7.rv.localhost], mode: off, auto_join: false}
+  rv8: {routes: [rv8.rv.localhost], mode: off, auto_join: false}
+  strict9: {routes: [rv9a.rv.localhost], mode: block, paranoia: 4}
 custom_rules: |
   SecAction "id:1000,phase:1,pass,log,auditlog,msg:'scoping probe',logdata:'m=%{tx.openwaf_monitor} p=%{tx.blocking_paranoia_level} t=%{tx.inbound_anomaly_score_threshold} b=%{tx.openwaf_body_limit} a=%{tx.openwaf_args_limit}'"

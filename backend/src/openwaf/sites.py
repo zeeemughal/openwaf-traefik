@@ -75,7 +75,7 @@ def host_mode(modes: SiteModes, host: str) -> str:
     return _lookup(modes["hosts"], host) or modes["global_mode"]
 
 
-def host_threshold(modes: SiteModes, host: str, raw_host: str = "", raw_uri: str = "") -> int:
+def host_threshold(modes: SiteModes, host: str, raw_host: str = "", raw_uri: str = "", raw_clean: bool = True) -> int:
     """Inbound anomaly threshold that applied to a request: through its app route (the applied plan: route ->
     app -> threshold, the same order as the engine rules) when the host has one, else its site's or the global."""
     own = _lookup(modes["thresholds"], host) or modes["inbound_threshold"] or DEFAULT_THRESHOLD
@@ -83,5 +83,5 @@ def host_threshold(modes: SiteModes, host: str, raw_host: str = "", raw_uri: str
     if plan and raw_uri:
         from . import scoping  # here: scoping imports apps, which imports this module
 
-        return scoping.threshold(plan, raw_host or host, raw_uri, own)  # type: ignore[arg-type]
+        return scoping.threshold(plan, raw_host or host, raw_uri, own, raw_clean)  # type: ignore[arg-type]
     return own

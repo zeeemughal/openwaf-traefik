@@ -86,11 +86,6 @@ apps:
         ("apps: {shop: {routes: [a.example.com], extra: 1}}", "extra"),
         ("apps: [shop]", "expected a mapping"),
         ("apps: {a: {routes: [x.example.com]}, b: {routes: [x.example.com]}}", "anchor of two apps"),
-        ("apps: {shop: {routes: [a.example.com]}}\nsites: {a.example.com: {mode: block}}", "also has its own settings"),
-        (
-            "apps: {shop: {routes: [b.example.com]}}\nsites: {a.example.com: {mode: block, aliases: [b.example.com]}}",
-            "also has its own settings",
-        ),
     ],
 )
 def test_invalid_apps(text, message):
@@ -655,7 +650,14 @@ def test_moving_a_site_with_aliases_is_refused(basic_config, watcher):
 def test_loosening_anchors_are_listed(basic_config, watcher):
     """basic config: global block, monitor.example.com a monitor site. An app in monitor mode loosens an anchor
     host that had block - listed in the result and warned about."""
-    result = Service(basic_config).app_set("loose", ["new.example.com/api"], settings={"mode": "monitor"})
+    with pytest.raises(OpError, match=r"less strict: new\.example\.com/api: mode"):
+        Service(basic_config).app_set("loose", ["new.example.com/api"], settings={"mode": "monitor"})
+    preview = Service(basic_config, dry_run=True).app_set(
+        "loose", ["new.example.com/api"], settings={"mode": "monitor"}
+    )
+    assert preview["change"]["loosens"] == {"new.example.com/api": ["mode"]}
+    result = Service(basic_config).app_set("loose", ["new.example.com/api"], settings={"mode": "monitor"},
+                                           confirm_looser=True)  # fmt: skip
     assert result["change"]["loosens"] == {"new.example.com/api": ["mode"]}
     assert "looser" in result["warnings"][0]
 
@@ -718,9 +720,11 @@ def test_app_set_and_remove(basic_config, watcher):
         svc.app_set("shop", remove_routes=["nope.example.com"])
     with pytest.raises(OpError, match="needs at least one route"):
         svc.app_set("shop", remove_routes=["shop.example.com", "www.shop.example.com"])
-    moved = svc.app_set("other", ["app.example.com"])  # basic config: app.example.com is a block site
-    assert "app.example.com" in moved["change"]["moved_from_sites"] or moved["change"].get("moved_from_sites") is None
-    assert "app.example.com" not in svc.load().sites
+    # basic config: app.example.com is a block site. Without Traefik's routes OpenWAF cannot tell whether the host
+    # has routes outside the app: the site's settings stay its own (a move never loosens other routes)
+    moved = svc.app_set("other", ["app.example.com"])
+    assert moved["change"]["moved_from_sites"]["app.example.com"]["site_kept"] is True
+    assert svc.load().sites["app.example.com"].mode == "block"
     svc.app_remove("other")
     svc.app_remove("shop")
     assert not svc.load().apps and "apps" not in Path(basic_config.config_file).read_text()
@@ -754,12 +758,15 @@ def test_rest_app(traefik, watcher):
     assert r.status_code == 200 and r.json()["change"]["app"] == "a1"
     assert client.put("/api/apps/b1", headers=H, json={"add_routes": ["afc.example.com"]}).status_code == 200
     r = client.put("/api/apps/b1", headers=H, json={"mode": "monitor", "paranoia": 2})
+    assert r.status_code == 409 and "less strict" in r.json()["error"]
+    r = client.put("/api/apps/b1", headers=H, json={"mode": "monitor", "paranoia": 2, "confirm_looser": True})
     assert r.status_code == 200 and r.json()["change"]["settings"]["mode"] == "monitor"
     assert client.put("/api/apps/b1", headers=H, json={"mode": "nope"}).status_code == 422
     assert client.put("/api/apps/Bad", headers=H, json={"add_routes": ["x.example.com"]}).status_code == 409
     r = client.post("/api/apps/b1/confirm", headers=H, json={"route": "afc2.example.com"})
     assert r.status_code == 200
-    assert client.delete("/api/apps/b1", headers=H).status_code == 200
+    assert client.delete("/api/apps/b1", headers=H).status_code == 409  # paranoia 2 -> 1: needs confirmation
+    assert client.delete("/api/apps/b1?confirm_looser=true", headers=H).status_code == 200
     assert client.delete("/api/apps/b1", headers=H).status_code == 409
     assert client.get("/api/apps").status_code == 401
 
@@ -1003,3 +1010,29 @@ def test_events_are_recorded_once_when_the_state_cannot_be_saved(traefik, watche
     Service(traefik).apps()
     Service(traefik).apps()
     assert len(joined()) == 5
+
+
+def test_a_move_never_loosens_the_hosts_other_routes(settings, watcher):
+    """F4 (review of #68): the site's block / paranoia 4 must stay on /api, a route outside the app."""
+    from openwaf import scoping
+
+    with open(settings.config_file, "w") as f:
+        f.write("mode: monitor\nsites: {h.example.com: {mode: block, paranoia: 4}}\n")
+    routers = [
+        {"name": "root@file", "rule": "Host(`h.example.com`)", "service": "a", "provider": "file", "status": "enabled",
+         "entryPoints": ["web"], "priority": 21},
+        {"name": "api@file", "rule": "Host(`h.example.com`) && PathPrefix(`/api`)", "service": "b",
+         "provider": "file", "status": "enabled", "entryPoints": ["web"], "priority": 43},
+    ]  # fmt: skip
+    scoping.save_snapshot(settings.state_dir, routers, [], {})
+    svc = Service(settings)
+    result = svc.app_set("shop", ["h.example.com"])
+    assert result["change"]["moved_from_sites"]["h.example.com"]["site_kept"] is True
+    cfg = svc.load()
+    assert cfg.sites["h.example.com"].mode == "block" and cfg.apps["shop"].paranoia == 4
+    plan = svc.app_plan(cfg)
+    got = scoping.effective(plan, "h.example.com", "/api/x")
+    assert (got["mode"], got["paranoia"]) == ("block", 4)
+    # with every route of the host in the app, the site's settings move (and nothing gets looser)
+    moved = svc.app_set("shop", ["h.example.com/api"])
+    assert "loosens" not in moved["change"]

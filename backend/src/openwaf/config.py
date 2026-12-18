@@ -1014,10 +1014,9 @@ def site_has_settings(site: SiteConfig) -> bool:
 
 
 def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
-    """Cross-checks of `apps:`: every route is an anchor of one app only; a whole-host anchor and a `sites:` entry
-    (name or alias) with settings for the same host would both configure that host (a `sites:` entry with only path
-    limits may stay: they apply on top of the app's settings); app settings are refused while the engine does not
-    enforce them (APP_SETTINGS_ENFORCED)."""
+    """Cross-checks of `apps:`: every route is an anchor of one app only; app settings are refused while the engine
+    does not enforce them (APP_SETTINGS_ENFORCED). A host's `sites:` settings stay its own settings: they apply to
+    its routes that are not in an app (and its path limits on top of the app's)."""
     owner: dict[str, str] = {}
     total = 0
     for name, app in cfg.apps.items():
@@ -1033,12 +1032,8 @@ def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
             if route.key in owner and owner[route.key] != name:
                 raise ValueError(f"route {route.key} is an anchor of two apps: {owner[route.key]} and {name}")
             owner[route.key] = name
-            if not route.path and route.host in site_hosts:
-                raise ValueError(
-                    f"apps.{name}: route {route.host} also has its own settings under sites: - one host, one "
-                    f"configuration. `openwaf app set {name} --route {route.host}` moves them into the app (the "
-                    "strictest of each setting), or remove the sites: entry"
-                )
+            # a whole-host route next to a `sites:` entry with settings: the site's settings are the host's own
+            # (its routes that are not in the app); `openwaf app set` moves them when every route is in the app
     if total > APP_LIMITS["routes"]:
         raise ValueError(f"apps: at most {APP_LIMITS['routes']} routes in all apps, got {total}")
 

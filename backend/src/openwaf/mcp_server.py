@@ -223,31 +223,35 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         name: str, add_routes: list[str] | None = None, remove_routes: list[str] | None = None,
         auto_join: bool | None = None, mode: SiteMode | None = None, paranoia: int | None = None,
         inbound_threshold: int | None = None, body_bytes: int | None = None, args: int | None = None,
+        confirm_looser: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
         """Create an app or change it: add / remove anchor routes ("host" or "host/path"), switch auto_join (routes on
         the same backend join automatically), set the app's settings (mode block / monitor / off / inherit, paranoia
         1-4, inbound_threshold, body_bytes, args; 0 / inherit = the global value). A whole-host route whose host has
         its own sites: settings moves them into the app (the strictest of each). The result lists anchor routes that
-        get looser settings (`loosens`). Applies immediately."""
+        get looser settings (`loosens`); such a change is refused unless confirm_looser (ask the user first). Applies
+        immediately."""
         settings = {"mode": mode, "paranoia": paranoia, "inbound_threshold": inbound_threshold,
                     "body_bytes": body_bytes, "args": args}  # fmt: skip
-        return dict(_run(make().app_set, name, add_routes, remove_routes, auto_join, settings=settings))
+        return dict(_run(make().app_set, name, add_routes, remove_routes, auto_join, settings=settings,
+                         confirm_looser=confirm_looser))  # fmt: skip
 
     @mcp.tool(annotations=CHANGE)
-    def app_remove(name: str) -> dict[str, Any]:
-        """Remove an app; its routes follow their own (per-host) settings."""
-        return dict(_run(make().app_remove, name))
+    def app_remove(name: str, confirm_looser: bool = False) -> dict[str, Any]:
+        """Remove an app; its routes follow their own (per-host) settings. Refused when that makes routes less strict
+        unless confirm_looser (ask the user first)."""
+        return dict(_run(make().app_remove, name, confirm_looser=confirm_looser))
 
     @mcp.tool(annotations=CHANGE_NET)
-    def app_configure(suggestion: str, name: str = "") -> dict[str, Any]:
+    def app_configure(suggestion: str, name: str = "", confirm_looser: bool = False) -> dict[str, Any]:
         """Create the suggested app with this id (from `apps` -> suggestions), every route of the group as an anchor."""
-        return dict(_run(make().app_configure, suggestion, name))
+        return dict(_run(make().app_configure, suggestion, name, confirm_looser=confirm_looser))
 
     @mcp.tool(annotations=CHANGE_NET)
-    def app_confirm(name: str, route: str) -> dict[str, Any]:
+    def app_confirm(name: str, route: str, confirm_looser: bool = False) -> dict[str, Any]:
         """Confirm that a route which joined the app automatically takes the app's settings, also where they are
         looser than its own: the route is written to openwaf.yml as an anchor of the app."""
-        return dict(_run(make().app_confirm, name, route))
+        return dict(_run(make().app_confirm, name, route, confirm_looser=confirm_looser))
 
     @mcp.tool(annotations=CHANGE)
     def site_remove(host: str) -> dict[str, Any]:

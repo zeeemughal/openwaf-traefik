@@ -99,6 +99,16 @@ def http_routers(api_url: str, auth: str = "", fetch: Fetch | None = None) -> li
     return _pages(f"{api_url.rstrip('/')}/api/http/routers", auth, fetch or http_get_json)
 
 
+def truncated(items: list[Any]) -> bool:
+    """A read that may have stopped at the page cap (MAX_PAGES x PAGE_SIZE): it may be incomplete."""
+    return len(items) >= MAX_PAGES * PAGE_SIZE
+
+
+def http_middlewares(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
+    """Every HTTP middleware as Traefik's API reports it (type, options). Raises OSError / ValueError."""
+    return _pages(f"{api_url.rstrip('/')}/api/http/middlewares", auth, fetch or http_get_json)
+
+
 def http_services(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
     """Every HTTP service (server URLs, usedBy) as Traefik's API reports it. Raises OSError / ValueError."""
     return _pages(f"{api_url.rstrip('/')}/api/http/services", auth, fetch or http_get_json)

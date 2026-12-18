@@ -85,18 +85,25 @@ global settings.
 
 - **Path by path, like Traefik:** Traefik tries routers by priority (the rule's length unless set), and a
   `PathPrefix` is a plain, case-sensitive string prefix (`/api` also matches `/apiary`, not `/API`). OpenWAF orders
-  the routes the same way. Where a host's routers are on different entrypoints (`web` / `websecure`) and would
-  route a path to different apps, that path gets the strictest of them (the engine cannot see the entrypoint).
+  the routes the same way - per entrypoint and per TLS / plain router (Traefik keeps those apart). Where they would
+  route a path to different apps, that path gets the strictest of them (the engine cannot see the entrypoint); an
+  entrypoint where none of the host's routes takes the path (a catch-all, or nothing) adds the host's own settings.
 - **Host:** any case, with or without a port, at most one trailing dot - the requests Traefik's `Host()` routes.
 - **Unclean paths** - encoded characters (`%..`), `//`, dot segments, `;`, backslashes - get the host's strictest:
   a decoder could read them as another path.
 - **Ambiguous hosts** get the strictest for every request: a router with an explicit `priority`, two overlapping
   routes of the host with the same priority, a router naming the host with a rule that gives no route (see below),
-  or a router without a fixed host (a catch-all, `PathPrefix` only, a `HostRegexp` that matches the host) that can
-  win on one of the host's entrypoints. The Apps page and `openwaf app list --json` (`plan`) show why.
+  a router without a fixed host (a catch-all, `PathPrefix` only, a `HostRegexp` that matches the host - or that
+  OpenWAF cannot evaluate exactly, e.g. POSIX classes) that can win on one of the host's entrypoints, or a router
+  whose OpenWAF middleware comes after a middleware that may change the path or Host (`stripPrefix`,
+  `replacePath`, `addPrefix`, their regex variants, chains, other plugins). OpenWAF on the entrypoint (both quick
+  starts, Dokploy) runs before every router middleware and stays exact. The Apps page and `openwaf app list --json`
+  (`plan`) show why.
 - **Stale members** (the grace period) and **conflicts** only tighten.
-- **No fresh copy of Traefik's routers** (never read, or older than 10 minutes - Traefik unreachable): every host
-  with an anchor gets its strictest. An apply never waits for Traefik and never fails because of it.
+- **No fresh copy of Traefik's routers** (never read, older than 10 minutes - Traefik unreachable -, dated in the
+  future, or not read completely): every host with an anchor or a last-known member gets its strictest. An apply
+  never waits for Traefik and never fails because of it. An app route whose router is briefly gone (a redeploy)
+  keeps its prefix in the plan, tightening only.
 - A `sites:` entry with only **path limits** may stay next to an app's whole-host route: its path limits apply on
   top of the app's limits.
 - When the routing changes (a router joins, leaves, changes priority) the backend service applies the rules again,
@@ -107,17 +114,21 @@ global settings.
 ### Moving a host's `sites:` settings into an app
 
 `openwaf app set`, `app configure` and `app confirm` with a whole-host route whose host has its own `sites:`
-settings **move** them into the app in the same write: the app gets the strictest of each setting (the app's or
-the site's) and the `sites:` entry keeps only its path limits, or is removed. The result (and the preview) lists the
-move. A site with aliases, a wildcard site, or a host that is an alias of another site is refused - split the site
-first.
+settings give the app the strictest of each setting (the app's or the site's). The site's settings are removed (it
+keeps its path limits, or goes) only when every route Traefik has for the host belongs to the app; otherwise they
+stay - they are the host's own settings for its other routes (`site_kept`), so a move never loosens a route outside
+the app. A site with aliases, a wildcard site, or a host that is an alias of another site is refused - split the
+site first.
 
 ### Loosening needs an anchor
 
 Nothing loosens a route silently. An automatic member keeps its own value for every setting where it is stricter
-than the app's (*pending*); `openwaf app confirm` writes the route as an anchor. Adding an anchor (`app set
---route`, `app configure`, `app confirm`) or changing an app's settings is the admin's explicit choice - the result
-and the preview list every anchor route that gets looser settings than it had (`loosens`).
+than the app's (*pending*); `openwaf app confirm` writes the route as an anchor. Every app change (`app set`,
+`configure`, `confirm`, `remove`) compares the routing plan before and after and lists every route that gets
+looser (`loosens`) - and is refused unless you add `--confirm-looser` (REST / MCP: `confirm_looser`); preview it
+first with a dry run. `app confirm` needs no flag for the route it confirms.
+
+Per-app settings from labels can still relax an app route when `labels: stricter_only` is off (as for sites).
 
 ## Set up apps
 
