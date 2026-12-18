@@ -58,6 +58,13 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
 - At most **30** rules, any names. The engine stores the counters of one client IP in three small records; each rule
   gets one of them when it is created, saved as `collection` in `openwaf.yml` (you never set it). So editing,
   disabling or removing other rules never resets a rule's counter or lifts a ban.
+- **When rules change:** a rule you keep keeps its counters and bans, also when you edit its limit or window
+  (the counter belongs to the rule's name). A rule you remove or rename loses them: for two hours after the change
+  (longer than any window or ban lasts), `openwaf apply` also deletes its old counters from each client's record the
+  next time that client is counted (since 0.1.4). Each record holds only about 13 counters, so without this, replacing
+  many rules at once could make a client's record too large to store - and that client would no longer be counted
+  until the old counters expired. The removed rules are remembered in `rate-removed.json` in the backend's state
+  directory.
 - A rule written into `openwaf.yml` by hand gets its `collection` on the next `openwaf apply`, which then **saves
   `openwaf.yml` again - comments in the file are lost**.
 - Counters live in the engine's memory and start from zero when the engine restarts.

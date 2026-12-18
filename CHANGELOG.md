@@ -13,6 +13,14 @@ All notable changes to this project are documented here. The format is based on
   This needs the new `engine/waf-vhosts.conf` (the engine container must be re-created to see it) and the answer
   files `openwaf-body-pass.asis`, `openwaf-body-refused.asis`, `openwaf-engine-error.asis` in the rules dir
   (`openwaf apply` writes them; an engine without the backend copies them from `engine/rules/`).
+- **Rate limits keep counting after rules are replaced** (#20). A removed rule's counters stayed in each client's
+  record until they expired (up to the ban, 1 h). One record holds about 13 counters (measured again: an IPv6
+  client, every counter at its ban value), so replacing more than 3 rules of a collection could make a client's
+  record too large to store, and ModSecurity then silently stopped counting that client. Now the backend remembers
+  removed rules for 2 hours (`rate-removed.json` in its state directory, at most 300) and the generated rules delete
+  their counters (and expiry) when a client's collection is opened. Kept rules and rules re-added with the same name
+  keep their counters and bans. The e2e suite replaces all 30 rules for a client that still holds the old counters
+  and checks that each new rule bans, with all 30 bans stored at once.
 - **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
   response: for requests it let through (monitored, counted, logged) `openwaf logs` now shows `pass` instead of
   `200`, and the web UI's event page "passed to the app". The stored and API `status` is unchanged (the engine's

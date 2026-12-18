@@ -20,6 +20,7 @@ CLI, MCP) - the user confirms exactly the change that was shown.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import difflib
 import hashlib
 import http.client
@@ -50,6 +51,7 @@ from . import (
     hostgroups,
     labels,
     lists,
+    ratestate,
     remoteip,
     ruleids,
     sites,
@@ -258,6 +260,7 @@ class Service:
         self._previous_override: str | None = None  # digest of the previous key to accept ("" = none; None = state)
         self._dropping_previous = False  # _prepare_key(): this apply drops the previous key (rotation finished)
         self.lists = lists.Lists(self.settings.data_dir)
+        self._pending_removed: list[ratestate.Entry] | None = None  # generate(): removed rate counters (ratestate)
 
     # ------------------------------------------------------------------ helpers
     def load(self) -> Config:
@@ -291,9 +294,23 @@ class Service:
             return ""
         return hashlib.sha1(f"Bearer {token}".encode(), usedforsecurity=False).hexdigest()
 
+    def _removed_rate_keys(self, cfg: Config) -> list[ratestate.Entry]:
+        """Counters of rate rules removed in the last REMOVED_RATE_KEEP seconds (ratestate): the stored ones plus the
+        rules the engine runs now (the rule files on disk) that this config no longer has."""
+        try:
+            with open(os.path.join(self.settings.rules_dir, generator.BEFORE), encoding="utf-8") as f:
+                live = generator.rate_keys_in_rules(f.read())
+        except OSError:
+            live = set()
+        current = {(rule.collection or "resource", generator.rate_key(rule)) for rule in cfg.rate_limits}
+        return ratestate.update(ratestate.load(self.settings.state_dir), live, current, time.time())
+
     def generate(self, cfg: Config) -> dict[str, str]:
         """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError."""
-        files = generator.generate(cfg, self.context())
+        removed = self._removed_rate_keys(cfg)
+        ctx = dataclasses.replace(self.context(), removed_rate_keys=tuple((e["collection"], e["key"]) for e in removed))
+        files = generator.generate(cfg, ctx)
+        self._pending_removed = removed  # saved by _apply_files once the engine loaded these rules
         # custom rules are the user's own text: `httpd -t` checks them; the linter checks what OpenWAF generates
         problems = lint(generator.without_custom_rules(files))
         if problems:
@@ -358,6 +375,11 @@ class Service:
         )
         with _stats_lock:
             _auth_cache.clear()  # the next status checks the rules now loaded
+        if outcome.ok and self._pending_removed is not None:
+            try:
+                ratestate.save(self.settings.state_dir, self._pending_removed)
+            except OSError as error:
+                log.warning("rate limits: could not save %s: %s", ratestate.STATE_FILE, error)
         if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
             enginekey.rotation_end(self.settings.state_dir)
             self._dropping_previous = False
