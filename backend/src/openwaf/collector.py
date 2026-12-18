@@ -27,7 +27,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any, TypedDict
 
-from . import sites
+from . import ruleids, sites
 from .choices import ATTACK_ACTIONS, ENGINE_AUTH_STATUS, LOG_NETWORKS, MAX_LOG_LIMIT, STORED_ACTIONS
 from .config import Config
 from .util import norm_host
@@ -360,7 +360,9 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     status = (entry.get("response") or {}).get("status")
     # the engine's own 413 above its ceilings: no rule, no action - only its message and the status
     native = status == 413 and any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages)
-    intercepted = bool(action.get("intercepted")) or native
+    # a body the engine could not finish parsing: refused by engine/waf-vhosts.conf (400), logged by a phase-5 rule
+    unparsed = any(m["id"] == str(ruleids.BODY_UNPARSED) for m in messages)
+    intercepted = bool(action.get("intercepted")) or native or unparsed
     real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
     own_hit = any(m["id"].startswith("41") for m in real)
     rate_hit = any("openwaf/ratelimit" in m["tags"] for m in real)

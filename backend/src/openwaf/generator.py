@@ -681,9 +681,10 @@ def limit_rules(build: _Build) -> list[str]:
         f"{NOT_INSPECTED_TAGS},severity:2",
         "ctl:requestBodyAccess=Off",
     )
+    # OPENWAF_MONITOR (Apache env): engine/waf-vhosts.conf lets a body the engine could not finish parsing pass
     out.append(
         f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.LIMIT_MONITOR_NO_200002},phase:1,t:none,pass,nolog,'
-        'ctl:ruleRemoveById=200002"'
+        'ctl:ruleRemoveById=200002,setenv:OPENWAF_MONITOR=1"'
     )
     # phase 2, before the CRS rules: the authoritative checks
     out.append(
@@ -781,6 +782,37 @@ def multipart_rules(build: _Build) -> list[str]:
             phase=2,
         ),
     ]
+
+
+BODY_UNPARSED_MSG = "Not fully inspected: request body could not be parsed (incomplete)"
+# first phase-2 rule (openwaf-before.conf) / last phase-1 rule (openwaf-after.conf); engine/rules/ has the same
+BODY_READ_RULE = f'SecAction "id:{ruleids.BODY_READ_ENV},phase:2,t:none,pass,nolog,setenv:OPENWAF_BODY_READ=1"'
+PHASE1_DONE_RULE = f'SecAction "id:{ruleids.PHASE1_DONE_ENV},phase:1,t:none,pass,nolog,setenv:OPENWAF_PHASE1_DONE=1"'
+
+
+def body_unparsed_rules() -> list[str]:
+    """A JSON / XML body cut off early or a multipart body without its final boundary fails when the engine finishes
+    reading it - after phase 1, before phase 2: ModSecurity answers 500 itself and no phase-2 rule (200002 or the
+    monitor-mode 4109019) runs. engine/waf-vhosts.conf's error document turns that 500 into 400 (block mode) or 200
+    (monitor mode), recognised by BODY_READ_RULE / PHASE1_DONE_RULE and OPENWAF_MONITOR; these phase-5 rules log the
+    request (the audit log would skip the 200)."""
+    unparsed = [
+        ("REQBODY_ERROR", "!@eq 0", "t:none"),
+        ("&ENV:OPENWAF_BODY_READ", "@eq 0", "t:none"),
+        ("&ENV:OPENWAF_PHASE1_DONE", "@eq 1", "t:none"),
+    ]
+    logdata = "logdata:'%{REQBODY_ERROR_MSG}'"
+    return chain(
+        ruleids.BODY_UNPARSED,
+        [MONITOR_OFF, *unparsed],
+        f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
+        phase=5,
+    ) + chain(
+        ruleids.BODY_UNPARSED_MONITOR,
+        [MONITOR_ON, *unparsed],
+        f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}{WOULD_BLOCK}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
+        phase=5,
+    )
 
 
 def site_limit(cfg: Config, name: str, field_name: str) -> int:
@@ -1097,6 +1129,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         HEADER,
         *engine_auth_rules(engine_key_digests(build.ctx)),  # first: nothing runs on a request without the key
         HOST_NORMALISER,
+        BODY_READ_RULE,
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),
@@ -1111,6 +1144,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         *site_rules(build),
         *limit_rules(build),
         *multipart_rules(build),
+        *body_unparsed_rules(),
         *scoped_exclusions,
     ]
     if cfg.custom_rules.strip():  # validated: plain Sec* rule directives only
@@ -1119,6 +1153,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     if build.deny != 403:
         after.append(f'SecRuleUpdateActionById 949110 "status:{build.deny}"')
     after += not_inspected_rules(build)
+    after.append(PHASE1_DONE_RULE)  # last phase-1 rule: no phase-1 rule denied (engine/waf-vhosts.conf)
     build.files[CONFIG_FILE] = config_conf(cfg)
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"

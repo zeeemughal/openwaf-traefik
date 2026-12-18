@@ -459,3 +459,43 @@ check "logs: the stored event (explain) does not hold the engine key"   sh -c "!
 check "logs: category Protocol violation" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
     jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"
+
+echo "== a body the engine cannot finish parsing: 400 in block mode, logged and passed in monitor mode"
+printf '%s\r\n%s\r\n\r\n%s\r\n' '--XB' 'Content-Disposition: form-data; name="a"' 'x' > "$D/trunc.mp"   # no final boundary
+to_engine "$D/trunc.mp"
+X=(-H "Content-Type: text/xml")
+unparsed_row() { # NAME CURL_ARGS... - block site -> 400 + 4109025, monitor site -> 200 + 4109026
+  local name=$1 m
+  shift
+  m="up$RANDOM"
+  expect_status "block: $name -> 400" 400 gate $A "/up?m=$m" "$@"
+  check "block: $name: logged (4109025)" matched "$m" 4109025
+  m="up$RANDOM"
+  expect_status "monitor: $name passes" 200 gate $MON "/up?m=$m" "$@"
+  check "monitor: $name: logged as would be blocked (4109026)" matched "$m" 4109026
+}
+unparsed_row 'JSON cut off ({"a":)' "${J[@]}" --data-binary '{"a":'
+unparsed_row 'JSON cut off ({"a":1)' "${J[@]}" --data-binary '{"a":1'
+unparsed_row 'XML cut off' "${X[@]}" --data-binary '<a><b>'
+unparsed_row 'multipart without the final boundary' "${MP[@]}" --data-binary @/tmp/trunc.mp
+m="upok-$RANDOM"
+expect_status "control: complete JSON passes" 200 gate $A "/up?m=$m" "${J[@]}" --data-binary '{"a":1}'
+check "control: nothing logged by 4109025" not_matched "$m" 4109025
+for site in $A $MON; do
+  expect_status "$site: a rule's own status:500 in phase 1 stays 500 (also with a cut-off body)" 500 \
+    gate "$site" "/custom500p1?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":'
+  expect_status "$site: a rule's own status:500 in phase 2 stays 500" 500 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":1}'
+done
+expect_status "a site that is off: JSON cut off" 200 gate $OFF "/up?m=upoff" "${J[@]}" --data-binary '{"a":'
+m="uptr-$RANDOM"
+code=$(http_code -H "Host: $A" "${J[@]}" --data-binary '{"a":' "$U/up?m=$m")
+check "through Traefik: block mode, JSON cut off -> 400 ($code)" test "$code" = 400
+UPTR=$m
+expect "through Traefik: monitor mode, JSON cut off reaches the app" 200 $MON "${J[@]}" --data-binary '{"a":' \
+  "$U/up?m=uptr-mon"
+uid=$(stored_uid "$UPTR" 4109025)
+check "logs: blocked, category Not fully inspected" \
+  sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
+    jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .action == \"blocked\" and .status == 400
+      and .category == \"Not fully inspected\")] | length == 1'"

@@ -124,5 +124,21 @@ function main()
 end
 """
 
+# engine/waf-vhosts.conf's answers (mod_asis: the file's status line is the answer's) to a body the engine could not
+# finish parsing: 200 = allowed (monitor mode), 400 = refused; every other 500 of the inner layer stays 500
+BODY_PASS = "openwaf-body-pass.asis"
+BODY_REFUSED = "openwaf-body-refused.asis"
+ENGINE_ERROR = "openwaf-engine-error.asis"
+BODY_PASS_ASIS = "Status: 200 OK\nContent-Type: text/plain\n\n"
+BODY_REFUSED_ASIS = (
+    "Status: 400 Bad Request\nContent-Type: text/plain\n\nBad Request: the request body could not be parsed.\n"
+)
+ENGINE_ERROR_ASIS = "Status: 500 Internal Server Error\nContent-Type: text/plain\n\nInternal Server Error\n"
+
 # {file name: content}: written before the .conf files that use them
-SUPPORT_FILES = {MULTIPART_SCRIPT: MULTIPART_LUA}
+SUPPORT_FILES = {
+    MULTIPART_SCRIPT: MULTIPART_LUA,
+    BODY_PASS: BODY_PASS_ASIS,
+    BODY_REFUSED: BODY_REFUSED_ASIS,
+    ENGINE_ERROR: ENGINE_ERROR_ASIS,
+}

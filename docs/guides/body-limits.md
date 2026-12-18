@@ -155,5 +155,10 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
   that, exclude the rule for its path: `openwaf exclusion add --rule 4109023 --site <host> --path <path>`.
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
   rule (200002) before the size check.
+- A body that is **cut off** (JSON or XML that ends early, a multipart body without its final boundary) is refused
+  with `400` in block mode and passes in monitor mode, logged as **Not fully inspected** (`4109025` / `4109026`).
+  The engine itself would answer `500` (it notices only after reading the whole body, before any rule runs):
+  `engine/waf-vhosts.conf` turns exactly that case into `400` / `200` with small answer files next to the rule files
+  (`openwaf-body-*.asis`, written by `openwaf apply`). Up to 0.1.3 such requests got `500`, also in monitor mode.
 - The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart
   (e.g. `multipart/related`) counts as a whole.
