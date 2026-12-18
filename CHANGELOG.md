@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format is based on
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
   and 3.15.
 
+### Security
+- UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
+  `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
+  the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.
+
 ## [0.1.3] - 2026-12-16
 
 ### Release

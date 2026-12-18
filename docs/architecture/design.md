@@ -351,7 +351,7 @@ Made while building the backend (simplest secure option where the spec left a ch
 - **Separate optional container** (`ui/`, compose profile `ui`); the backend image stays UI-less. Svelte 5 +
   TypeScript + Vite, ECharts (tree-shaken, loaded on demand) for the chart; no router or component library. Few
   dependencies, exact versions + lock file, `npm ci` without install scripts (`ui/.npmrc`); dependabot (npm, docker).
-- **Same origin**: nginx (`nginxinc/nginx-unprivileged`, pinned by digest) serves the built files and proxies `/api/`
+- **Same origin**: nginx (`nginx/nginx-unprivileged`, pinned by digest) serves the built files and proxies `/api/`
   (URI passed unchanged, the socket connected per request so the UI starts without the backend, 180 s read timeout
   for list updates). The backend API needs no CORS and no published port. It listens on a Unix socket in a volume
   only the UI container shares (`OPENWAF_LISTEN_SOCKET`), so no container on any network can connect or pose as the
