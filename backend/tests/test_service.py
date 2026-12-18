@@ -223,3 +223,47 @@ def test_lists_update_failure_raises(basic_config, monkeypatch):
     with pytest.raises(OpError, match="lists failed: tor") as error:
         svc(basic_config).lists_update(["tor"])
     assert error.value.status == 502
+
+
+# 0.1.4 L, point 4: a held update may be used by a category in monitor mode, never for blocking
+def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config, watcher, monkeypatch):
+    import gzip
+
+    from openwaf import lists
+
+    with gzip.open(os.path.join(os.path.dirname(__file__), "fixtures", "x4bnet-datacenter-in-use.txt.gz"), "rt") as f:
+        accepted = f.read().split()
+    served = {"entries": accepted}
+
+    def fake(url, method="GET", timeout=0):
+        v6 = url.endswith("ipv6.txt")
+        return "\n".join(e for e in served["entries"] if (":" in e) == v6).encode(), {}
+
+    monkeypatch.setattr(lists, "http_get", fake)
+    conf = basic_config.config_file
+    with open(conf, "a") as f:
+        f.write("anon: {datacenter: monitor, allow_crawlers: false, allow_relay: false}\n")
+    s = svc(basic_config)
+    assert s.lists_update()["ok"]
+    rules = lambda: applymod.managed_files(basic_config.rules_dir)["openwaf-lists/datacenter.txt"].decode()  # noqa: E731
+    assert "21.0.0.0/8" not in rules()
+
+    served["entries"] = [*accepted, "21.0.0.0/8"]  # held (a /8 more)...
+    with pytest.raises(OpError, match="updates held for review: datacenter") as held:
+        s.lists_update()
+    assert held.value.result["lists"]["datacenter"]["held_changed"] and held.value.result["apply"]["ok"]
+    assert "21.0.0.0/8" in rules()  # ... and used in monitor mode: it only logs
+    st = s.status()
+    assert st["lists"]["datacenter"]["refused"]["used_by_monitor"] is True
+    assert any("update held - IPv4: added /8" in w for w in st["warnings"])
+
+    with open(conf) as f:  # switching the category to block: the accepted list, not the held one
+        text = f.read().replace("datacenter: monitor", "datacenter: block")
+    with open(conf, "w") as f:
+        f.write(text)
+    assert s.apply()["ok"]
+    assert "21.0.0.0/8" not in rules() and rules() == "".join(e + "\n" for e in accepted)
+    assert s.status()["lists"]["datacenter"]["refused"]["used_by_monitor"] is False
+    with pytest.raises(OpError, match="updates held"):  # still held the next day: block mode keeps the accepted list
+        s.lists_update()
+    assert "21.0.0.0/8" not in rules()

@@ -12,11 +12,13 @@ use. Ranges are merged (adjacent / overlapping networks collapsed) to keep Apach
 
 Downloads are applied without review (daily, by `openwaf serve`), so they are checked first (`sane`): entries that
 overlap private, loopback, link-local, multicast or otherwise special address space (Traefik's own network, the
-LAN) and implausibly wide prefixes are dropped and logged (also after merging), and an update that changes too much
-(`change_problem`: more than half of the entries added or removed, more than half of the addresses removed, or more
-address space added than ADDED_SPACE_CAP) is refused - the list in use is kept and the refusal is recorded in the
-state (`openwaf status`, the UI) until an admin accepts it: `openwaf lists update --accept-large-change NAME`.
-`force` only means "download again".
+LAN) and implausibly wide prefixes are dropped and logged (also after merging), and an update that changes far more
+than normal churn (`change_problem`: more than half of the entries added or removed, more than half of the addresses
+removed, or more GROSS address space added than added_space_allowed - calibrated, growing with the age of the list in
+use) is held: the list in use is kept, the reason is recorded in the state (`openwaf status`, the UI), and the next
+download is checked again - a normal one applies by itself. A category in monitor mode uses a held tor / vpn /
+datacenter list (held_text), block mode never does. An admin can apply it: `openwaf lists update
+--accept-large-change NAME`. `force` only means "download again".
 """
 
 from __future__ import annotations
@@ -70,8 +72,18 @@ MIN_ENTRY_CHANGE = 20  # ... but always this many entries (small lists, e.g. cra
 # at least ADDED_SPACE_FLOOR (small lists such as the crawler / relay exemptions grow a little), at most
 # ADDED_SPACE_CAP. An admin-accepted update may add up to HARD_ADDED_SPACE_CAP, never more.
 ADDED_SPACE_FLOOR = {4: 2**16, 6: 2**84}  # a /16, a /44
-ADDED_SPACE_CAP = {4: 2**24, 6: 2**96}  # a /8, a /32
+# Calibrated on the X4BNet datacenter + VPN lists (Dec 2025 - Dec 2026, one download a day): the largest day added
+# 0.92 x /8 IPv4 (p99 0.31 x /8) and 0.51 x /24 IPv6 (p99 0.14 x /24; IPv6 steady since Oct 2026). A /32 cap (0.1.3)
+# held a single provider's /29 allocation.
+ADDED_SPACE_CAP = {4: 2**24, 6: 2**106}  # a /8, a /22
 HARD_ADDED_SPACE_CAP = {4: 2**26, 6: 2**108}  # four /8s, a /20
+# The allowance grows with the age of the list in use (age_factor): x1 up to AGE_STEP_DAYS days, then in proportion.
+# Calibrated like the cap: the gross added IPv4 space of the datacenter list over 14 / 30 / 60 / 90 days was at most
+# 0.98 / 1.11 / 1.80 / 2.15 x /8 (factor at those ages: 1 / 1.43 / 2.86 / 4 - the hard cap).
+AGE_STEP_DAYS = 21
+DAY = 86400
+# Lists whose held update a category in monitor mode uses (it cannot block anyone); never the exemption lists
+MONITOR_HELD = ("tor", "vpn", "datacenter")
 GEO_MAX_MOVED = 0.1  # share of the country database's IPv4 addresses that may change country in one update
 LOGGED_REJECTS = 10  # rejected entries named in the log (the rest are counted)
 
@@ -124,6 +136,13 @@ def http_get(url: str, method: str = "GET", timeout: float = HTTP_TIMEOUT) -> tu
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
     with urllib.request.urlopen(request, timeout=timeout) as response:  # fixed https URLs above
         return response.read(), dict(response.headers.items())
+
+
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _net_str(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> str:
@@ -235,45 +254,178 @@ def _covered(nets: list[str], intervals_by_version: dict[int, list[tuple[int, in
     return count
 
 
-def added_space_allowed(version: int, size: int) -> int:
-    """Addresses an unattended update may add to a list with `size` addresses of this IP version."""
-    return int(min(ADDED_SPACE_CAP[version], max(ADDED_SPACE_FLOOR[version], MAX_CHANGE * size)))
+def _difference(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of the (merged, sorted) intervals `a` that `b` does not cover."""
+    out: list[tuple[int, int]] = []
+    j = 0
+    for first, last in a:
+        start = first
+        while j < len(b) and b[j][1] < start:
+            j += 1
+        k = j
+        while k < len(b) and b[k][0] <= last:
+            if b[k][0] > start:
+                out.append((start, b[k][0] - 1))
+            start = max(start, b[k][1] + 1)
+            if start > last:
+                break
+            k += 1
+        if start <= last:
+            out.append((start, last))
+    return out
+
+
+def _widest_prefix(spans: list[tuple[int, int]], version: int) -> int:
+    """Prefix length of the widest CIDR block inside the intervals (the unit a change is described in)."""
+    bits = 32 if version == 4 else 128
+    widest = bits
+    for first, last in spans:
+        while first <= last:  # the CIDR blocks of [first, last], left to right (like summarize_address_range)
+            size = 1 << min((first & -first).bit_length() - 1 if first else bits, (last - first + 1).bit_length() - 1)
+            widest = min(widest, bits - size.bit_length() + 1)
+            first += size
+    return widest
+
+
+def describe_space(count: int, version: int, prefix: int | None = None) -> str:
+    """`count` addresses in a readable unit: "~1.1 x /29", "3 x /24", "/8" (`prefix`: the unit; default: the largest
+    block not larger than `count`)."""
+    bits = 32 if version == 4 else 128
+    if count <= 0:
+        return "nothing"
+    if prefix is None:
+        prefix = bits - (count.bit_length() - 1)
+        for narrower in range(prefix, min(bits, prefix + 3) + 1):  # "3 x /24" rather than "~1.5 x /23"
+            if count % (1 << (bits - narrower)) == 0:
+                prefix = narrower
+                break
+    unit = 1 << (bits - prefix)
+    if count % unit == 0:
+        times = count // unit
+        return f"/{prefix}" if times == 1 else f"{times} x /{prefix}"
+    ratio = count / unit
+    shown = f"{ratio:.1f}".removesuffix(".0") if ratio < 10 else str(round(ratio))
+    return f"~{shown} x /{prefix}"
+
+
+def _share(part: int, whole: int) -> str:
+    if not whole:
+        return "new"
+    share = 100 * part / whole
+    return f"{share:.2g}% of the list" if share < 10 else f"{share:.0f}% of the list"
+
+
+class Change:
+    """What an update from `old` to `new` changes: entries (a new entry is one that adds coverage, so a different
+    merge changes nothing) and GROSS address space per IP version - added space is counted even when as much is
+    removed elsewhere (a swap of a hosting /8 for a broadband /8 is a change of two /8s, not zero)."""
+
+    def __init__(self, old: Iterable[str], new: Iterable[str]) -> None:
+        old, new = list(old), list(new)
+        self.entries_old, self.entries_new = len(old), len(new)
+        self.before = {v: _intervals(old, v) for v in (4, 6)}
+        self.after = {v: _intervals(new, v) for v in (4, 6)}
+        self.added_entries = len(new) - _covered(new, self.before)
+        self.removed_entries = len(old) - _covered(old, self.after)
+        self.size: dict[int, int] = {}
+        self.added: dict[int, int] = {}
+        self.removed: dict[int, int] = {}
+        for v in (4, 6):
+            common = _overlap(self.before[v], self.after[v])
+            self.size[v] = _size(self.before[v])
+            self.added[v] = _size(self.after[v]) - common
+            self.removed[v] = self.size[v] - common
+
+    def space(self, version: int, which: str) -> str:
+        """The added / removed space of one IP version, in units of its widest block ("~1.1 x /29")."""
+        if which == "added":
+            count, spans = self.added[version], _difference(self.after[version], self.before[version])
+        else:
+            count, spans = self.removed[version], _difference(self.before[version], self.after[version])
+        return describe_space(count, version, _widest_prefix(spans, version) if spans else None)
+
+    def summary(self) -> str:
+        """Readable: "IPv6: added ~1.1 x /29 (0.01% of the list), removed ~14 x /29 (0.1% of the list); IPv4: ...;
+        entries: 26 added, 44 removed of 54581"."""
+        parts = []
+        for v in (4, 6):
+            if not (self.added[v] or self.removed[v]):
+                continue
+            changes = []
+            if self.added[v]:
+                changes.append(f"added {self.space(v, 'added')} ({_share(self.added[v], self.size[v])})")
+            if self.removed[v]:
+                changes.append(f"removed {self.space(v, 'removed')} ({_share(self.removed[v], self.size[v])})")
+            parts.append(f"IPv{v}: " + ", ".join(changes))
+        parts.append(f"entries: {self.added_entries} added, {self.removed_entries} removed of {self.entries_old}")
+        return "; ".join(parts)
+
+
+def age_factor(age: float) -> float:
+    """How much more space an update may add to a list in use that is `age` seconds old (the time since it was last
+    confirmed current): 1 for up to AGE_STEP_DAYS days, then in proportion - a list that stayed in use for weeks
+    (held updates, failed downloads) is compared with a download that holds weeks of normal churn."""
+    return max(1.0, age / (AGE_STEP_DAYS * DAY))
+
+
+def space_cap(version: int, age: float = 0.0) -> int:
+    """The absolute limit of the added space for a list in use `age` seconds old: an update that adds this much or
+    more is held (ADDED_SPACE_CAP times age_factor, never more than HARD_ADDED_SPACE_CAP)."""
+    return int(min(HARD_ADDED_SPACE_CAP[version], ADDED_SPACE_CAP[version] * age_factor(age)))
+
+
+def added_space_allowed(version: int, size: int, age: float = 0.0) -> int:
+    """Addresses an unattended update may add to a list with `size` addresses of this IP version whose list in use is
+    `age` seconds old: half of the list, at least ADDED_SPACE_FLOOR, at most ADDED_SPACE_CAP - times age_factor, but
+    never more than HARD_ADDED_SPACE_CAP."""
+    base = min(ADDED_SPACE_CAP[version], max(ADDED_SPACE_FLOOR[version], MAX_CHANGE * size))
+    return int(min(HARD_ADDED_SPACE_CAP[version], base * age_factor(age)))
+
+
+def _days(age: float) -> str:
+    days = max(1, round(age / DAY))
+    return "1 day" if days == 1 else f"{days} days"
 
 
 def hard_problem(old: Iterable[str], new: Iterable[str]) -> str:
     """What even an admin-accepted update may not do ("" = fine): add more than HARD_ADDED_SPACE_CAP."""
-    old, new = list(old), list(new)
+    change = Change(old, new)
     for version in (4, 6):
-        before, after = _intervals(old, version), _intervals(new, version)
-        more = _size(after) - _overlap(before, after)
-        if more > HARD_ADDED_SPACE_CAP[version]:
-            return f"{more} more IPv{version} addresses (more than {HARD_ADDED_SPACE_CAP[version]}, also when accepted)"
+        if change.added[version] > HARD_ADDED_SPACE_CAP[version]:
+            return (
+                f"IPv{version}: added {change.space(version, 'added')}, more than "
+                f"{describe_space(HARD_ADDED_SPACE_CAP[version], version)} (also when accepted)"
+            )
     return ""
 
 
-def change_problem(old: Iterable[str], new: Iterable[str]) -> str:
-    """Why an update from `old` to `new` is too large to apply unattended ("" = fine). Counted in entries (a new
-    entry is one that adds coverage, so a different merge changes nothing) and in addresses per IP version (a new IP
-    version is added space; the added space is relative to the list's size: added_space_allowed)."""
+def change_problem(old: Iterable[str], new: Iterable[str], age: float = 0.0) -> str:
+    """Why an update from `old` to `new` is too large to apply unattended ("" = fine), readable. Held: more than
+    MAX_CHANGE of the entries added or removed (at least MIN_ENTRY_CHANGE), more than MAX_CHANGE of an IP version's
+    addresses removed, or more GROSS added space than added_space_allowed (a new IP version is added space; `age`: of
+    the list in use, in seconds)."""
     old, new = list(old), list(new)
     if not old:
         return ""  # the first download: nothing to compare with (sane() limits the width)
-    by_version = {v: (_intervals(old, v), _intervals(new, v)) for v in (4, 6)}
-    added = len(new) - _covered(new, {v: before for v, (before, _after) in by_version.items()})
-    removed = len(old) - _covered(old, {v: after for v, (_before, after) in by_version.items()})
+    change = Change(old, new)
     allowed = max(MAX_CHANGE * len(old), MIN_ENTRY_CHANGE)
-    if added > allowed:
-        return f"{added} new entries (of {len(new)})"
-    if removed > allowed:
-        return f"{removed} of {len(old)} entries removed"
-    for version, (before, after) in by_version.items():
-        common = _overlap(before, after)
-        more, less = _size(after) - common, _size(before) - common
-        allowed_space = added_space_allowed(version, _size(before))
-        if more > allowed_space:
-            return f"{more} more IPv{version} addresses (more than {allowed_space})"
-        if before and less > MAX_CHANGE * _size(before):
-            return f"{less} of {_size(before)} IPv{version} addresses removed"
+    if change.added_entries > allowed:
+        return f"{change.added_entries} new entries, more than half of the {len(old)} in use"
+    if change.removed_entries > allowed:
+        return f"{change.removed_entries} of the {len(old)} entries in use removed, more than half"
+    for version in (4, 6):
+        allowed_space = added_space_allowed(version, change.size[version], age)
+        # reaching the cap is held too: a /8 swapped in (the cap is "less than a /8" for a list in use a day)
+        cap = space_cap(version, age)
+        if change.added[version] > allowed_space or change.added[version] >= cap:
+            over = (
+                f"the limit is less than {describe_space(cap, version)}"
+                if change.added[version] >= cap
+                else f"more than the limit of {describe_space(allowed_space, version)}"
+            )
+            return f"IPv{version}: added {change.space(version, 'added')}, {over} for a list in use {_days(age)} old"
+        if change.size[version] and change.removed[version] > MAX_CHANGE * change.size[version]:
+            return f"IPv{version}: removed {change.space(version, 'removed')}, more than half of the list"
     return ""
 
 
@@ -299,12 +451,19 @@ def _countries_moved(old_dir: str, new_dir: str) -> tuple[int, int]:
 
 
 class ChangeRefused(RuntimeError):
-    """An update changes too much to be applied unattended (change_problem); the list in use is kept. `digest`
-    identifies the refused content (SHA-256 of the list; the country database: its version)."""
+    """An update changes too much to be applied unattended (change_problem): it is held, the list in use is kept.
+    `digest` identifies the held content (SHA-256 of the list; the country database: its version); `problem` why it is
+    held and `summary` what it changes (readable, for status / UI / audit); `held_changed`: the held content is new
+    (rules that use held lists for monitoring must be generated again)."""
 
-    def __init__(self, message: str, digest: str = "") -> None:
+    def __init__(
+        self, message: str, digest: str = "", problem: str = "", summary: str = "", held_changed: bool = False
+    ) -> None:
         super().__init__(message)
         self.digest = digest
+        self.problem = problem
+        self.summary = summary
+        self.held_changed = held_changed
 
 
 class Lists:
@@ -344,7 +503,36 @@ class Lists:
             return None
 
     def refused_path(self, name: str) -> str:
+        """The held (refused) update of a list, kept for review until a later update applies."""
         return os.path.join(self.dir, name + ".refused.txt")
+
+    def held_text(self, name: str) -> str | None:
+        """The held update of a MONITOR_HELD list (tor, vpn, datacenter), None if there is none: exactly the content
+        whose SHA-256 the state records (a leftover or changed file is never used). The generator uses it only for a
+        category in monitor mode - it cannot block anyone; block mode always uses the list in use (text), the last
+        accepted one."""
+        if name not in MONITOR_HELD:
+            return None
+        digest = ((self.state().get(name) or {}).get("refused") or {}).get("sha256")
+        try:
+            with open(self.refused_path(name)) as f:
+                text = f.read()
+        except OSError:
+            return None
+        if not text or not digest or hashlib.sha256(text.encode()).hexdigest() != digest:
+            return None
+        return text
+
+    def _baseline_age(self, name: str) -> float:
+        """Seconds since the list in use was last confirmed current (a download applied it or was identical to it):
+        grows while updates are held or downloads fail. Missing state: the file's age."""
+        when = _number((self.state().get(name) or {}).get("updated"))
+        if not when:
+            try:
+                when = os.path.getmtime(self.path(name))
+            except OSError:
+                return 0.0
+        return max(0.0, time.time() - when)
 
     def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool]:
         """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed): an
@@ -369,21 +557,24 @@ class Lists:
                                "the previous list")  # fmt: skip
         text = "".join(entry + "\n" for entry in entries)
         old_text = self.text(name)
-        if old_text == text:
+        if old_text == text:  # also ends a hold (the source went back to the list in use)
+            with contextlib.suppress(OSError):
+                os.remove(self.refused_path(name))
             return len(entries), False
         old = old_text.split() if old_text else []
         digest = hashlib.sha256(text.encode()).hexdigest()
         refused = (self.state().get(name) or {}).get("refused") or {}
         if accept_large_change and refused.get("sha256"):  # nothing refused: an ordinary update
             if refused["sha256"] != digest:
-                self._refuse(name, text, digest, "the list changed since it was refused - look at the new one")
+                self._refuse(name, text, digest, "the list changed since it was held - look at the new one", old,
+                             entries)  # fmt: skip
             problem = hard_problem(old, entries)
             if problem:
                 raise RuntimeError(f"{name}: {problem} - not applied")
         else:
-            problem = change_problem(old, entries)
+            problem = change_problem(old, entries, self._baseline_age(name))
             if problem:
-                self._refuse(name, text, digest, f"{problem}; {len(old)} entries in use")
+                self._refuse(name, text, digest, problem, old, entries)
         with contextlib.suppress(OSError):
             os.remove(self.refused_path(name))
         os.makedirs(self.dir, exist_ok=True)
@@ -393,18 +584,25 @@ class Lists:
         os.replace(tmp, self.path(name))
         return len(entries), True
 
-    def _refuse(self, name: str, text: str, digest: str, reason: str) -> NoReturn:
-        """Keep the refused list for review and raise ChangeRefused (Lists.update records it in the state)."""
+    def _refuse(self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str]) -> NoReturn:
+        """Keep the held list for review and raise ChangeRefused (Lists.update records it in the state). The next
+        download is checked again: a normal one applies by itself."""
+        previous = ((self.state().get(name) or {}).get("refused") or {}).get("sha256")
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.refused_path(name) + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
         os.replace(tmp, self.refused_path(name))
+        summary = Change(old, new).summary()
+        used = " (monitor mode uses it; block mode keeps the list in use)" if name in MONITOR_HELD else ""
         raise ChangeRefused(
-            f"{name}: the new list changes too much ({reason}) - keeping the previous list; the refused list is in "
-            f"{self.refused_path(name)}; after checking it, accept exactly that list with "
-            f"`openwaf lists update --accept-large-change {name}`",
+            f"{name}: update held - {problem} ({summary}); the list in use is kept and the next download is checked "
+            f"again. The held list is in {self.refused_path(name)}{used}; if the change is expected, accept exactly "
+            f"that list with `openwaf lists update --accept-large-change {name}`",
             digest,
+            problem,
+            summary,
+            previous != digest,
         )
 
     # ---------------------------------------------------------------- country database
@@ -618,16 +816,24 @@ class Lists:
                     out[name] = result
                 elif name in ANON_SOURCES:
                     count, changed = self.update_anon(name, accept_large_change)
+                    was_held = bool((state.get(name) or {}).get("refused"))
                     state[name] = {"entries": count, "updated": int(time.time()), "error": ""}
                     out[name] = {"entries": count, "updated": changed}
+                    if was_held:  # the hold ended: rules that used the held list for monitoring change too
+                        out[name]["held_changed"] = True
                 else:
                     raise RuntimeError(f"unknown list {name!r} (known: geo, {', '.join(ANON_SOURCES)})")
                 log.info("%s: %s", name, out[name])
             except (OSError, RuntimeError, ValueError) as error:  # keep the list in use, report the error
                 state.setdefault(name, {})["error"] = str(error)
-                if isinstance(error, ChangeRefused):
-                    state[name]["refused"] = {"time": int(time.time()), "reason": str(error), "sha256": error.digest}
                 out[name] = {"error": str(error), "updated": False}
+                if isinstance(error, ChangeRefused):
+                    now = int(time.time())
+                    since = (state[name].get("refused") or {}).get("since") or now  # held since (until applied)
+                    state[name]["refused"] = {"time": now, "since": since, "reason": str(error),
+                                              "sha256": error.digest, "problem": error.problem,
+                                              "summary": error.summary}  # fmt: skip
+                    out[name].update(held=True, held_changed=error.held_changed)
                 log.error("%s: %s", name, error)
         self._save_state(state)
         return out

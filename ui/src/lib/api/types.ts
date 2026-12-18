@@ -64,8 +64,22 @@ export interface ListState {
   updated?: number; // unix time of the last successful download
   entries?: number;
   error?: string;
-  /** The last update changed the list too much and was not applied (the list in use is kept). */
-  refused?: { time: number; reason: string };
+  /**
+   * The last update changed the list too much: it is held, the list in use is kept and the next download is checked
+   * again (a normal one applies by itself).
+   */
+  refused?: {
+    time: number;
+    /** first held (unix time; a hold ends when an update applies) */
+    since?: number;
+    reason: string;
+    /** why it is held, readable ("IPv4: added /8, more than the limit of ...") */
+    problem?: string;
+    /** what it changes, readable ("IPv6: added ~1.1 x /29 (0.065% of the list), ...; entries: ...") */
+    summary?: string;
+    /** tor / vpn / datacenter in monitor mode use the held list (it only logs); block mode never does */
+    used_by_monitor?: boolean;
+  };
   source?: string;
   version?: string;
   source_info?: { title: string; credit: string; license: string; link: string } | null;

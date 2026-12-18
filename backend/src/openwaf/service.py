@@ -269,6 +269,7 @@ class Service:
             lists_path=self.settings.engine_rules_dir.rstrip("/") + "/" + generator.LISTS_DIR,
             geo_nets=self.lists.geo_nets,
             list_text=self.lists.text,
+            held_list_text=self.lists.held_text,
             engine_key_sha1=self.engine_key_sha1(),
             engine_key_previous_sha1=self.engine_key_previous_sha1(),
             ui_domain=self.settings.ui_domain if config.HOST_RE.match(self.settings.ui_domain) else "",
@@ -558,6 +559,10 @@ class Service:
             }
         )
         out["limits"] = limits_summary(cfg)
+        for name in lists.MONITOR_HELD:  # a held update a category in monitor mode uses (never for blocking)
+            refused = out["lists"].get(name, {}).get("refused")
+            if isinstance(refused, dict):
+                refused["used_by_monitor"] = getattr(cfg.anon, name) == "monitor" and bool(self.lists.held_text(name))
         out["warnings"] += self._label_warnings(cfg)
         acme = exempt.acme_warning(cfg)
         if acme:
@@ -1408,7 +1413,11 @@ class Service:
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
         downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change)
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
-        if any(r.get("updated") for r in downloaded.values()):
+        # a new held update of a category in monitor mode changes its rules too (lists.MONITOR_HELD)
+        held_used = [
+            n for n, r in downloaded.items() if r.get("held_changed") and getattr(cfg.anon, n, "") == "monitor"
+        ]
+        if any(r.get("updated") for r in downloaded.values()) or held_used:
             try:
                 with self._locked():
                     # the downloads took a while without the lock: apply openwaf.yml as it is NOW, so a change made
@@ -1425,7 +1434,10 @@ class Service:
         arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change}
         self._audit("lists update", arguments, result)
         if not result["ok"]:
-            failed = [name for name, r in downloaded.items() if "error" in r]
-            reason = f"lists failed: {', '.join(failed)}" if failed else "re-applying the rules failed"
+            held = [name for name, r in downloaded.items() if r.get("held")]
+            failed = [name for name, r in downloaded.items() if "error" in r and not r.get("held")]
+            reasons = [f"lists failed: {', '.join(failed)}"] if failed else []
+            reasons += [f"updates held for review: {', '.join(held)}"] if held else []
+            reason = "; ".join(reasons) or "re-applying the rules failed"
             raise OpError(reason, result, status=502 if failed else 409)
         return result

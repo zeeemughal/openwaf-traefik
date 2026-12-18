@@ -28,14 +28,15 @@
       description:
         'Downloads the lists the config uses (or all of them if it uses none) from their sources and re-applies the ' +
         'rules if a list changed. A failed download keeps the list in use, and so does a list that changes too ' +
-        'much (the safety check; accept it below after checking it). This can take a minute.',
+        'much (the safety check holds it; the next download is checked again, or accept it below after checking ' +
+        'it). This can take a minute.',
       commit: () => api.updateLists(undefined, force),
       confirmLabel: 'Update now',
       successText: 'Lists updated',
     };
   }
 
-  // the safety check refused an update of this list: an admin may accept it (explicitly, for this list only)
+  // the safety check held an update of this list: an admin may accept it (explicitly, for this list only)
   function acceptLarge(name: ListName, reason: string) {
     change = {
       title: `Accept the new ${name} list`,
@@ -125,7 +126,25 @@
               <td><code>{name}</code></td>
               <td>
                 {#if item.refused}
-                  <Badge text="update refused" tone="warn" /> <span class="wrap">{item.refused.reason}</span>
+                  <Badge text="update held" tone="warn" />
+                  {#if item.refused.used_by_monitor}<Badge
+                      text="held list used in monitor mode"
+                      tone="info"
+                    />{/if}
+                  {#if item.refused.problem}
+                    <span class="wrap">
+                      {item.refused.problem}{item.refused.since
+                        ? ` (held since ${fmtTime(item.refused.since)})`
+                        : ''}
+                    </span>
+                    {#if item.refused.summary}<div class="wrap muted">{item.refused.summary}</div>{/if}
+                    <div class="wrap muted">
+                      The list in use is kept; the next download is checked again and applies by itself when
+                      it is normal.{item.refused.used_by_monitor
+                        ? ' Monitor mode uses the held list (it only logs); block mode uses the list in use.'
+                        : ''}
+                    </div>
+                  {:else}<span class="wrap">{item.refused.reason}</span>{/if}
                   <button type="button" onclick={() => acceptLarge(name, item.refused?.reason ?? '')}>
                     Accept new list…
                   </button>

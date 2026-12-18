@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **List updates are automatic for normal churn; only abnormal ones are held.** 0.1.3 refused routine X4BNet
+  datacenter updates because one new provider's IPv6 `/29` allocation exceeded the IPv6 limit of a `/32`, so lists
+  went stale. The limits are now calibrated on a year of the X4BNet datacenter + VPN lists (largest day: 0.92 x `/8`
+  IPv4, 0.51 x `/24` IPv6): an update is held when it adds a `/8` (IPv4) or a `/22` (IPv6) or more, or more than half
+  of the list's space (at least `/16` / `/44`); added space is still counted gross (a swapped `/8` is held). The
+  entry rule (more than half added or removed), the address removal rule, `/8` / `/16` entry widths and the hard
+  limits for accepted updates (four `/8`s / a `/20`) are unchanged. Replayed over that year, 0.1.3 would have held
+  the datacenter list on 44 days and the VPN list on 23, 0.1.4 on 2 and 1 (IPv6 first appearing; a reorganisation).
+- **A held update is checked again with every download**: the list in use stays, and the next normal download is
+  applied by itself (also when the source goes back to the list in use). The limit for added space grows with the
+  age of the list in use (x1 for three weeks, then in proportion, at most the hard limits), so weeks of failed
+  downloads or holds do not keep a list stale for ever - a held update that keeps adding a `/8` therefore applies by
+  itself after about three weeks.
+- **Tor / VPN / datacenter in `monitor` mode use a held list** (it only logs); `block` always uses the list in use,
+  the last accepted one - switching a category to `block` uses it with the next apply. Crawler and relay exemptions
+  never use a held list.
+- **Readable reasons** in `openwaf status`, the UI (**update held**, **held list used in monitor mode**) and the audit
+  trail: `IPv6: added ~1.1 x /29 (0.065% of the list), removed ~14 x /29 (0.8% of the list); entries: 22 added, 42
+  removed of 54581`. The state's `refused` entry gains `since`, `problem` and `summary` (and `used_by_monitor` in
+  `openwaf status`); a failed `lists update` names held lists separately ("updates held for review: datacenter").
+  Upgrade: an update 0.1.3 refused needs nothing - the next automatic round checks it again with the new limits.
+
 ## [0.1.3] - 2026-12-16
 
 ### Release
