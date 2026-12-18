@@ -138,7 +138,7 @@ any address. How to set it up: [Engine key guide](../guides/engine-key.md).
 
 ## Web UI
 
-- **Separate container, same origin.** `openwaf-ui` is nginx (official `nginxinc/nginx-unprivileged` image, pinned by
+- **Separate container, same origin.** `openwaf-ui` is nginx (official `nginx/nginx-unprivileged` image, pinned by
   digest) serving the built app and proxying `/api/` to the backend. The browser only talks to the UI's origin: the
   backend needs no CORS and no published port.
 - **The API is reachable by the UI only.** It listens on a Unix socket in the `openwaf-sockets` volume, which only

@@ -4,7 +4,7 @@ Contributions are welcome: see [CONTRIBUTING.md](https://github.com/zeeemughal/o
 
 ## Requirements
 
-Docker with Compose, curl, jq; Python 3.12 for the backend; Node.js (version in `ui/.nvmrc`) for the UI.
+Docker with Compose, curl, jq; Python 3.12 or newer for the backend (the image runs 3.15); Node.js (version in `ui/.nvmrc`) for the UI.
 
 ## Run the tests
 

@@ -43,6 +43,17 @@ All notable changes to this project are documented here. The format is based on
   removed of 54581`. The state's `refused` entry gains `since`, `problem` and `summary` (and `used_by_monitor` in
   `openwaf status`); a failed `lists update` names held lists separately ("updates held for review: datacenter").
   Upgrade: an update 0.1.3 refused needs nothing - the next automatic round checks it again with the new limits.
+- Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
+  dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
+  and 3.15.
+
+### Security
+- UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
+  `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
+  the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.
+- `openwaf-allow` (deploy) and the e2e helper containers: `nginx:1.29-alpine` -> `nginx:1.30-alpine` (stable, nginx
+  1.30.9). The 1.29 mainline line gets no more releases. Same port (80), user and config; pull the new image with
+  `docker compose pull openwaf-allow && docker compose up -d openwaf-allow`.
 
 ## [0.1.3] - 2026-12-16
 

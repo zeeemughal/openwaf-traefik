@@ -3,7 +3,7 @@
 name: openwaf-e2e
 services:
   traefik:
-    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+    image: traefik:v3.8.1@sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
     command:
       - --log.level=INFO
       - --accesslog=true
@@ -67,7 +67,7 @@ services:
     # official image unchanged: start the watcher next to Apache, then the image's normal entrypoint
     entrypoint: ["/bin/sh", "-c", "/openwaf/watcher.sh & exec /docker-entrypoint.sh httpd-foreground"]
   allow:   # answers 200 for everything: "the WAF allowed this request"
-    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     volumes: ["./allow-nginx.conf:/etc/nginx/conf.d/default.conf:ro"]   # logs allowed requests (engine calls)
   app:
     image: traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
@@ -130,9 +130,9 @@ services:
       - traefik.http.routers.labels-static.entrypoints=bare
       - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
   neighbour:   # another app on Traefik's network: calls the engine directly (50-engine-auth.sh)
-    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
   relay511:    # a server that answers 511 with the gate's header (a custom rule may relay it: 50-engine-auth.sh)
-    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     volumes: ["./relay511.conf:/etc/nginx/conf.d/default.conf:ro"]
   echo:    # WebSocket echo and server-sent events through the plugin (jmalloc/echo-server: /.ws, /.sse)
     image: jmalloc/echo-server:v0.3.7@sha256:c87f80de8dbb976a59b228fc9ecf257e0574c6f760c2f1c5f05f64c7ac7fbc1e

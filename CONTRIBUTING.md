@@ -3,7 +3,7 @@
 Thank you for helping! The project is in early development; issues and pull requests are welcome.
 
 ## Set up and test
-Requirements: Python 3.12, Docker with Compose (e2e and, without a local Go toolchain, the plugin tests), `curl`,
+Requirements: Python 3.12 or newer (the backend image runs 3.15), Docker with Compose (e2e and, without a local Go toolchain, the plugin tests), `curl`,
 `jq`, `shellcheck`; Node.js (version in `ui/.nvmrc`) for the web UI.
 ```
 make setup        # .venv with the backend + dev tools, pre-commit hooks
