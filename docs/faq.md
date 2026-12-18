@@ -77,8 +77,15 @@ always scanners. Set it to `false` in `openwaf.yml` if you need it.
 
 ## Where is my data? Does it phone home?
 
-Everything stays on your server (`deploy/data/`). The backend downloads public IP lists (countries, Tor, VPN,
-datacenter, crawlers) once a day when your config uses them. Nothing else leaves the server.
+Everything stays on your server (`deploy/data/`). The backend makes two kinds of outgoing requests:
+
+- it downloads public IP lists (countries, Tor, VPN, datacenter, crawlers) once a day when your config uses them;
+- the [update notice](operations/upgrade.md#update-notice): once a day one HTTPS request to GitHub's API
+  (`api.github.com`) for the latest release, with the generic User-Agent `openwaf-update-check` - no install id,
+  host name, version or configuration. GitHub sees your server's IP address. `update_check: false` in
+  `openwaf.yml` turns it off (no request at all).
+
+No logs, events, configuration or statistics are sent anywhere, and nothing is ever installed automatically.
 
 ## Can I edit openwaf.yml by hand?
 

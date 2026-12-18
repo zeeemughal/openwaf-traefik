@@ -6,6 +6,8 @@ once a rotation's grace period is over), and update the lists the config
 uses once a day (`lists_update_interval`, plus jitter; 0 = off). With OPENWAF_TRAEFIK_API: refresh the apps'
 last-known membership every APPS_EVERY seconds (joins / leaves to the audit trail; read-only towards Traefik) and
 apply the rules again when the app plan changed.
+Update notice (openwaf.yml `update_check`, default on): at most one request a day to GitHub's API for the latest
+release (updatecheck.py) - shown in the status, never installed.
 Optional (off by default, so a CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server
 over streamable HTTP (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly
 (PID 1 in a container).
@@ -20,6 +22,7 @@ import os
 import signal
 import stat
 import threading
+from functools import partial
 from types import FrameType
 from typing import Any
 
@@ -31,6 +34,7 @@ from .autoupdate import ListsAuto, effective_interval
 from .mcp_server import http_app
 from .service import Service
 from .settings import MIN_TOKEN_LENGTH, UI_MIN_TOKEN_LENGTH, Settings, configure_logging
+from .updatecheck import UpdateCheck
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +42,7 @@ EXIT_USAGE = 2
 IDLE_WAIT = 3600.0
 LISTS_CHECK_EVERY = 60.0  # seconds between checks whether a list update is due
 APPS_EVERY = 30.0  # seconds between app refreshes = the most often a plan change re-applies the rules
+UPDATE_CHECK_EVERY = 60.0  # seconds between checks whether the daily update check is due
 
 
 def _collector_loop(settings: Settings, stop: threading.Event) -> None:
@@ -65,6 +70,24 @@ def _lists_loop(settings: Settings, stop: threading.Event) -> None:
         except Exception:  # keep running: the next round may work
             log.exception("list update round failed")
         stop.wait(LISTS_CHECK_EVERY)
+
+
+def _update_allowed(settings: Settings) -> bool:
+    """openwaf.yml `update_check`, read at each due check (an invalid file raises: no request)."""
+    return Service(settings, interface="serve").load().update_check
+
+
+def _update_loop(settings: Settings, stop: threading.Event) -> None:
+    """The update notice: UpdateCheck asks GitHub at most once a day, only while openwaf.yml allows it."""
+    check: UpdateCheck | None = None
+    while not stop.is_set():
+        try:
+            if check is None:
+                check = UpdateCheck(settings.state_dir, partial(_update_allowed, settings))
+            check.tick()
+        except Exception:  # keep running: a damaged state file or a full disk must not end the thread
+            log.exception("update check round failed")
+        stop.wait(UPDATE_CHECK_EVERY)
 
 
 def _config(app: Any, host: str, port: int, socket_path: str) -> uvicorn.Config:
@@ -166,6 +189,8 @@ def serve(settings: Settings) -> int:
             log.warning("OPENWAF_LISTS_UPDATE_INTERVAL %g s is below the minimum: using %g s",
                         settings.lists_update_interval, interval)  # fmt: skip
         log.info("lists: automatic updates every %g s (+ up to %g s)", interval, settings.lists_update_jitter)
+    update_thread = threading.Thread(target=_update_loop, args=(settings, stop), daemon=True)
+    update_thread.start()
     try:
         if servers:
 
@@ -183,4 +208,5 @@ def serve(settings: Settings) -> int:
             updater.join(timeout=5)
         if apps_thread:
             apps_thread.join(timeout=5)
+        update_thread.join(timeout=5)
     return 0

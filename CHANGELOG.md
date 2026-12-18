@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The format is based on
   through a real Traefik v3.8.1 and engine (tests/e2e/90-apps-scoping.sh): the engine's settings are never looser
   than those of the router Traefik picked, and equal the model. Matcher names are case-insensitive everywhere
   (`host(`, `PATHPREFIX(`); a `Host()` value with a trailing dot or a port gives no route (checked live).
+- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60
+  minutes after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the
+  REST API / MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last
+  check under Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict
+  `vX.Y.Z` version is taken from the answer (64 KB cap, verified TLS, one 10 s deadline for the whole answer, no redirects); the release-notes
+  link is built from it. **Privacy:** one HTTPS request a day to `api.github.com` with the generic User-Agent
+  `openwaf-update-check` (no install id, host name, version, configuration or ETag); GitHub sees the server's IP address.
+  New option `update_check` (default `true`); `false` = no request at all. A blocked request, no internet or GitHub's
+  rate limit only shows "could not check".
 - **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
   apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
   (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
@@ -35,7 +44,8 @@ All notable changes to this project are documented here. The format is based on
   Suggested apps list why each route is in the group and flag routes linked only by Docker router names.
 
 ### Upgrade notes
-- Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
+- Rolling back to 0.1.3: remove `apps:` and `update_check:` first (0.1.3 refuses both keys). A file saved without
+  apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.
 
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body

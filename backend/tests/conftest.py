@@ -50,6 +50,23 @@ def engine_auth_enforced(monkeypatch):
     return probe
 
 
+@pytest.fixture(autouse=True)
+def no_update_check_request(monkeypatch):
+    """Tests never ask GitHub: the real fetcher of the update notice (updatecheck.https_get) is replaced by one that
+    records the call and fails the test afterwards. Tests of the check pass their own fetcher."""
+    from openwaf import updatecheck
+
+    calls = []
+
+    def blocked(url, headers, *args, **kwargs):
+        calls.append(url)
+        raise AssertionError("a test tried to reach GitHub's API")
+
+    monkeypatch.setattr(updatecheck, "https_get", blocked)
+    yield calls
+    assert not calls, f"real update-check request attempted: {calls}"
+
+
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     s = Settings(

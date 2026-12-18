@@ -118,8 +118,8 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
     # ---------------- read-only ----------------
     @mcp.tool(annotations=READ)
     def status() -> dict[str, Any]:
-        """Engine reload status, global mode, per-site modes, list and log statistics, and whether the rules in the
-        engine match the config."""
+        """Engine reload status, global mode, per-site modes, list and log statistics, whether the rules in the
+        engine match the config, and the update notice (`update`: a newer OpenWAF release, from the daily check)."""
         return dict(_run(make().status))
 
     @mcp.tool(annotations=READ)

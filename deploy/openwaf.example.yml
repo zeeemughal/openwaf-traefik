@@ -7,6 +7,8 @@ paranoia: 1               # OWASP CRS paranoia level 1-4 (higher = stricter, mor
 inbound_threshold: 5      # CRS anomaly score that blocks a request
 deny_status: 403          # HTTP status for blocked requests
 block_direct_ip: true     # deny requests without a Host header or with an IP address as Host
+update_check: true        # once a day ask GitHub's API whether a newer release exists (only shown, never installed;
+                          # GitHub sees the server's IP address). false = no request at all
 
 sites:                    # keyed by host (the Host header); unlisted hosts use the global settings
   shop.example.com:
