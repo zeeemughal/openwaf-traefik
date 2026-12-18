@@ -20,7 +20,7 @@ Traefik middleware has its own [plugin options](plugin-options.md).
 | `deny_status` | `403` | HTTP status for requests blocked by OpenWAF rules and the CRS (400-599, not 511: reserved for engine authentication). |
 | `block_direct_ip` | `true` | Deny requests without a `Host` header or with an IP address as Host (also in monitor mode). Loopback and `network_exempt_paths` are exempt. |
 | `network_exempt_paths` | `[/.well-known/]` | Paths that skip the country, Tor / VPN / datacenter and direct-IP rules - so Let's Encrypt HTTP-01 validators (they run in datacenters in many countries; Traefik's challenge router is behind the WAF) get through. Only plain fetches: `GET` / `HEAD`, no query string, no body; the path is matched case-sensitively and must be plain (no `%`, `;`, `\`, `//`, dot segments in the request). An entry ending in `/` covers what is below it, any other entry that path and what is below it as whole segments. The IP block list, access rules, URL allowlist, rate limits and the OWASP rules still apply. At most 20; `/` is refused. [Countries and networks](../guides/countries-networks.md#lets-encrypt-and-other-validators). |
-| `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). |
+| `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). No range wider than a /8 (IPv4) or a /16 (IPv6). |
 | `ip_block` | `[]` | IPs / CIDRs that are always denied. |
 | `custom_rules` | `""` | Your own ModSecurity rules, appended last before the CRS rules. Only `SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveById/ByTag/ByMsg`, `SecRuleUpdateTargetById/ByTag/ByMsg`, `SecRuleUpdateActionById`; one directive per line (no backslash continuation lines); ids 1-99999 or 1000000-3999999 (never OpenWAF's 4100000-4199999, also not in remove / update by id); `status:` 3 plain digits 100-599, not 511; tag / msg selectors literal text only; no `exec:`, piped targets or file operators. Syntax is checked by the engine (`httpd -t`); rejected rules are rolled back. See [Custom rules](../guides/custom-rules.md). |
 
@@ -41,6 +41,12 @@ Hosts are lower-cased; a port and a trailing dot are ignored (Traefik routes `ex
 
 IP rules per site and/or path. Block rules run first, then "only these IPs"; the global `ip_allow` list always wins.
 Paths are matched URL-decoded, normalised (`//`, `/./`, `/../`) and case-insensitively.
+
+**IP addresses and ranges** (`ip_allow`, `ip_block`, access rules): an IPv4 or IPv6 address or a CIDR with a prefix
+length (`203.0.113.0/24`, `2001:db8::/32`), ASCII only. Not accepted: an IPv6 zone (`fe80::1%eth0`), a netmask
+instead of a prefix length or a prefix with a leading zero (`/024`). Values are stored in canonical form (host bits
+cleared, IPv6 compressed and lower-case: `2001:DB8:0::1/128` becomes `2001:db8::1`). Entries that let IPs in
+(`ip_allow`, `action: only`) may be no wider than a /8 (IPv4) or a /16 (IPv6).
 
 | Field | Default | Meaning |
 |---|---|---|

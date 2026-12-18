@@ -44,7 +44,7 @@ from functools import lru_cache
 from typing import IO, Any, NoReturn, TypedDict
 
 from .config import Config
-from .util import LIST_TEXT_RE, ip_address, ip_network, net_str, norm_ip
+from .util import ip_address, ip_network, list_text_ok, net_str, norm_ip
 
 log = logging.getLogger(__name__)
 
@@ -176,6 +176,11 @@ def _valid_nets(entries: Iterable[str]) -> Iterator[ipaddress.IPv4Network | ipad
             continue
 
 
+def _valid_lines(text: str) -> list[str]:
+    """The lines of a stored list that are a plain IP / CIDR in canonical form."""
+    return [line for line in text.split("\n") if line and norm_ip(line) == line]
+
+
 def merge(entries: Iterable[str]) -> list[str]:
     """Collapse adjacent / overlapping ranges (same coverage, far fewer entries). Raises ValueError for an entry
     that is not a plain IP / CIDR (util.ip_network); the result is always in canonical form."""
@@ -238,7 +243,7 @@ def log_rejected(name: str, rejected: list[str]) -> None:
     if rejected:
         more = f" and {len(rejected) - LOGGED_REJECTS} more" if len(rejected) > LOGGED_REJECTS else ""
         log.warning(
-            "%s: %d entries rejected (special address space or prefix too wide): %s%s",
+            "%s: %d entries rejected (not a plain IP / CIDR, special address space or prefix too wide): %s%s",
             name,
             len(rejected),
             ", ".join(rejected[:LOGGED_REJECTS]),
@@ -818,14 +823,21 @@ class Lists:
                                "the previous list")  # fmt: skip
         text = "".join(entry + "\n" for entry in entries)
         old_text = self.text(name)
-        if old_text and not LIST_TEXT_RE.fullmatch(old_text):  # written by an older version: no baseline
-            log.warning("%s: the list in use has lines that are not plain IPs / CIDRs - replaced without comparing "
-                        "with it", name)  # fmt: skip
-            old_text = None
+        polluted = bool(old_text) and not list_text_ok(old_text or "")
+        if polluted:  # written by an older version: compare with its plain, sane entries - every check still applies
+            old_text = "".join(entry + "\n" for entry in sane(_valid_lines(old_text or ""))[0])
+            log.warning("%s: the list in use has entries that are not plain IPs / CIDRs or are special address "
+                        "space - compared without them and rewritten", name)  # fmt: skip
+            if not old_text:
+                raise RuntimeError(f"{name}: the list in use has no valid entries - remove {self.path(name)} to "
+                                   "download a new one (the first download is not compared with anything)")  # fmt: skip
         if old_text == text:  # also ends a hold (the source went back to the list in use)
             with contextlib.suppress(OSError):
                 os.remove(self.refused_path(name))
-            return len(entries), False, ""
+            if not polluted:
+                return len(entries), False, ""
+            self._write_list(name, text)  # the same entries, without the invalid lines (no new snapshot)
+            return len(entries), True, "the list in use was rewritten without its invalid entries"
         old = old_text.split() if old_text else []
         digest = hashlib.sha256(text.encode()).hexdigest()
         refused = self._item(name).get("refused") or {}
@@ -850,20 +862,23 @@ class Lists:
                 note = "the held list is gone (the source moved on); this download is normal and was applied"
         with contextlib.suppress(OSError):
             os.remove(self.refused_path(name))
+        self._write_list(name, text)
+        now = int(time.time())
+        snapshots = self._snapshots(name)
+        if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
+            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
+        self._add_snapshot(name, text, now, reset=accepted or not old)  # (a polluted list in use never resets)
+        if accepted:
+            self._forget_holds(name)
+        self._prune(name, now - (WINDOW_DAYS + 1) * DAY)
+        return len(entries), True, note
+
+    def _write_list(self, name: str, text: str) -> None:
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.path(name) + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
         os.replace(tmp, self.path(name))
-        now = int(time.time())
-        snapshots = self._snapshots(name)
-        if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
-            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
-        self._add_snapshot(name, text, now, reset=accepted or not old)
-        if accepted:
-            self._forget_holds(name)
-        self._prune(name, now - (WINDOW_DAYS + 1) * DAY)
-        return len(entries), True, note
 
     def _refuse(
         self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str], age: float

@@ -100,12 +100,67 @@ def test_a_list_in_use_from_an_older_version_does_not_stop_the_update(settings, 
     store.update_anon("relay")
     with open(store.path("relay"), "a") as f:
         f.write("2a00::%z\n127.0.0.0/16\n")
-    # not compared with (no baseline): the IPv4 line alone would make the clean download look like a large change
-    store.update_anon("relay")
+    # compared with its plain, sane entries (127.0.0.0/16 is special): the same as the download - only rewritten
+    _count, changed, note = store.update_anon("relay")
     text = store.text("relay") or ""
+    assert changed and "rewritten" in note
     assert "%" not in text and "127.0.0.0" not in text and not os.path.exists(store.refused_path("relay"))
-    store.update_anon("relay")  # and the next update compares with the clean list again
+    assert store.update_anon("relay")[1] is False  # and the next update compares with the clean list again
     assert store.text("relay") == text
+
+
+RELAY_MIN = lists.ANON_SOURCES["relay"]["min_entries"]
+RELAY_IN_USE = [f"2a02:{n // 256:x}:{n % 256:x}::/48" for n in range(0, 4 * RELAY_MIN, 2)]  # not adjacent
+RELAY_WIDE = [*(f"{p}::/16" for p in ("2a10", "2a12", "2a14", "2a16", "2a18", "2a1a")), *RELAY_IN_USE[:RELAY_MIN]]
+
+
+def relay_store(settings, monkeypatch, served):
+    current = {"entries": served}
+    monkeypatch.setattr(
+        lists, "http_get", lambda url, *a, **k: ("".join(f'"{e}",GB,,,\n' for e in current["entries"]).encode(), {})
+    )
+    store = lists.Lists(settings.data_dir)
+    store.update_anon("relay")
+    return store, current
+
+
+def pollute(store, name):
+    with open(store.path(name), "a") as f:
+        f.write("2a00::%z\n127.0.0.0/16\n")
+
+
+@pytest.mark.parametrize("polluted", [False, True])
+def test_a_polluted_list_in_use_keeps_every_change_check(settings, monkeypatch, polluted):
+    store, current = relay_store(settings, monkeypatch, RELAY_IN_USE)
+    if polluted:
+        pollute(store, "relay")
+    current["entries"] = RELAY_WIDE  # six IPv6 /16s at once: far more than a day of churn
+    with pytest.raises(lists.ChangeRefused, match="IPv6: added"):
+        store.update_anon("relay")
+    assert "2a10::/16" not in (store.text("relay") or "")
+
+
+def test_a_polluted_list_in_use_keeps_a_hold_held(settings, monkeypatch):
+    store, current = relay_store(settings, monkeypatch, RELAY_IN_USE)
+    current["entries"] = RELAY_WIDE
+    state = store.update(["relay"])["relay"]
+    assert state.get("held")
+    snapshots = list(store._snapshots("relay"))
+    pollute(store, "relay")
+    state = store.update(["relay"])["relay"]  # the same held download, the list in use now polluted
+    assert state.get("held") and "2a10::/16" not in (store.text("relay") or "")
+    assert os.path.exists(store.refused_path("relay"))
+    assert list(store._snapshots("relay")) == snapshots  # the history is not reset
+
+
+def test_a_polluted_list_in_use_does_not_reset_the_history(settings, monkeypatch):
+    store, current = relay_store(settings, monkeypatch, RELAY_IN_USE)
+    first = list(store._snapshots("relay"))
+    pollute(store, "relay")
+    current["entries"] = [*RELAY_IN_USE, "2a03::/48"]  # a normal update
+    assert store.update_anon("relay")[1]
+    snapshots = list(store._snapshots("relay"))
+    assert snapshots[: len(first)] == first and len(snapshots) == len(first) + 1
 
 
 def test_geo_rows_with_a_scope_id_are_skipped(settings):
@@ -117,7 +172,8 @@ def test_geo_rows_with_a_scope_id_are_skipped(settings):
 
 
 @pytest.mark.parametrize("text", ["2a00::%z\n127.0.0.0/16\n", "8.8.8.0/24\n2a00::%z\n", "8.8.8.0/24", "8.8.8.0/24\r\n",
-                                  "8.8.8.0/24\n\n", "8.8.8.0/24 # x\n"])  # fmt: skip
+                                  "8.8.8.0/24\n\n", "8.8.8.0/24 # x\n", "999.1.1.1\n", "::::\n", "/\n",
+                                  "8.8.8.8/24\n", "8.8.8.8/32\n", "2A00::/16\n"])  # fmt: skip
 def test_generator_refuses_a_list_file_with_anything_but_ips(text):
     ctx = generator.Context(list_text={"crawlers": text, "relay": "8.8.4.0/24\n", "tor": "8.8.8.8\n"}.get)
     with pytest.raises(GenerateError, match="lists update"):
@@ -177,9 +233,12 @@ TRAILER = ' [hostname "app.example.com"] [uri "/p"] [unique_id "u1"]'
         f"XML parser error: {QUOTED_HEADER}{TRAILER}",
         f"Request body no files data length is larger than the configured limit {QUOTED_HEADER}{TRAILER}",
         f'IPmatch: bad IPv4 specification "{QUOTED_HEADER}".{TRAILER}',
+        f"Element '{QUOTED_HEADER}': This element is not expected.{TRAILER}",  # libxml2 (@validateSchema)
+        f"Some future engine message {QUOTED_HEADER}{TRAILER}",
+        f" Warning. {QUOTED_HEADER}{TRAILER}",  # alerts start at the first character
     ],
 )
-def test_engine_body_messages_carry_no_rule_metadata(message):
+def test_messages_that_are_not_alerts_carry_no_rule_metadata(message):
     (parsed,) = collector.parse_messages([message])
     assert (parsed["id"], parsed["tags"], parsed["file"], parsed["severity"]) == ("", [], "", "")
     assert collector.categorize([parsed]) != "Tor"
@@ -203,3 +262,72 @@ def test_rule_messages_still_parse():
             [start + 'Matched. [file "/r/x.conf"] [line "1"] [id "942100"] [tag "attack-sqli"]' + TRAILER]
         )
         assert (parsed["id"], parsed["tags"]) == ("942100", ["attack-sqli"])
+
+
+def test_alerts_still_carry_metadata():
+    for start in ("Warning. ", "Access denied with code 403 (phase 2). ", "Access denied using proxy to x. ",
+                  "Access allowed (phase 1). ", "Access to phase allowed (phase 1). ",
+                  "Access to request allowed (phase 1). ", "Paused Access (phase 1). "):  # fmt: skip
+        (parsed,) = collector.parse_messages([start + '[file "/r/x.conf"] [line "1"] [id "4107051"]' + TRAILER])
+        assert parsed["id"] == "4107051", start
+
+
+def body_error(text):
+    """A multipart part header the engine could not parse, quoted in its message and in 200002's [data]."""
+    quoted = text.replace('"', "\\x22")
+    return [
+        f"Multipart parsing error: Multipart: Invalid part header (colon missing): {text}.",
+        'Access denied with code 400 (phase 2). Match of "eq 0" against "REQBODY_ERROR" required. '
+        '[file "/etc/modsecurity.d/modsecurity.conf"] [line "49"] [id "200002"] [msg "Failed to parse request body."] '
+        f'[data "Multipart parsing error: Multipart: Invalid part header (colon missing): {quoted}."]',
+    ]
+
+
+@pytest.mark.parametrize(
+    "text", ["x Request body xx is larger than the configured limit", "x More than 5 JSON keys",
+             "x SecArgumentsLimit exceeded", "Request body xx is larger than the configured limit"]
+)  # fmt: skip
+def test_quoted_request_data_does_not_choose_the_category(text):
+    parsed = collector.parse_messages(body_error(text))
+    assert parsed[1]["id"] == "200002"
+    assert collector.categorize(parsed) == "Other"
+    assert collector.categorize(parsed, parsed[0]["match"]) == "Other"
+
+
+def test_the_engine_texts_still_choose_the_category():
+    def data(value):
+        return collector.parse_messages(
+            [f'Access denied with code 400 (phase 2). [file "/m.conf"] [line "1"] [id "200002"] [data "{value}"]']
+        )
+
+    assert collector.categorize(data("SecArgumentsLimit exceeded")) == "Too many fields"
+    assert collector.categorize(data("JSON parsing error: More than 1000 JSON keys")) == "Too many fields"
+    native = collector.parse_messages(["Request body no files data length is larger than the configured limit (1)."])
+    assert collector.categorize(native) == "Body limit"
+
+
+def test_the_list_file_error_names_the_line():
+    ctx = generator.Context(list_text={"tor": "8.8.8.8\n8.8.4.4"}.get)
+    with pytest.raises(GenerateError, match=r"'8\.8\.4\.4'"):
+        generator.generate(config.loads("anon: {tor: block}"), ctx)
+
+
+@pytest.mark.parametrize("raw", ["1.2.3.4/0.0.0.0", "10.0.0.0/255.0.0.0", "1.2.3.4/0.0.0.255", "1.2.3.0/024",
+                                 "2a00::/016", "1.2.3.0/+24", "1.2.3.0/ 24"])  # fmt: skip
+def test_netmask_and_padded_prefixes_are_refused(raw):
+    assert util.norm_ip(raw) is None
+
+
+@pytest.mark.parametrize("entry", ["0.0.0.0/0", "10.0.0.0/7", "::/0", "2a00::/15", "1.2.3.4/0"])
+def test_entries_that_allow_may_not_be_too_wide(entry):
+    with pytest.raises(config.ConfigError, match="too wide"):
+        config.loads(f'ip_allow: ["{entry}"]')
+    with pytest.raises(config.ConfigError, match="too wide"):
+        config.loads(f'access_rules: [{{name: x, action: only, ips: ["{entry}"]}}]')
+    assert config.loads(f'ip_block: ["{entry}"]').ip_block  # denying wide ranges stays possible
+    assert config.loads(f'access_rules: [{{name: x, action: block, ips: ["{entry}"]}}]').access_rules
+
+
+def test_the_widest_allowed_entries():
+    cfg = config.loads('ip_allow: ["10.0.0.0/8", "2a00::/16"]\naccess_rules: [{name: x, action: only, ips: ["::/16"]}]')
+    assert cfg.ip_allow == ["10.0.0.0/8", "2a00::/16"]

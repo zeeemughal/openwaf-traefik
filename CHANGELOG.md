@@ -27,9 +27,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Upgrade notes
 - Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
-- IP addresses with an IPv6 zone (`fe80::1%eth0`) are no longer accepted in `ip_allow`, `ip_block` or access rules
-  (a zone means nothing to a WAF rule); remove the `%...` part. An engine list file that is not one plain IP / CIDR
-  per line now stops `openwaf apply` with "run `openwaf lists update`" instead of being passed to the engine.
+- `ip_allow`, `ip_block` and access rules no longer accept an IPv6 zone (`fe80::1%eth0` - a zone means nothing to a
+  WAF rule), a netmask instead of a prefix length (also `/0.0.0.0`, which meant "everyone") or a prefix with a
+  leading zero. `ip_allow` and access rules with `action: only` no longer accept ranges wider than a /8 (IPv4) or a
+  /16 (IPv6). A config with such an entry is refused when it is loaded, so `openwaf ip del` cannot remove it:
+  **edit `openwaf.yml` by hand** (drop the `%...` part, or write the prefix length) before or after upgrading, then
+  run `openwaf apply`.
+- An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
+  update`" instead of being passed to the engine.
 
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
@@ -126,11 +131,11 @@ All notable changes to this project are documented here. The format is based on
   (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
   only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
   lose nothing.
-- Events: the engine's own messages about a request body it could not parse (multipart, JSON, XML) or accept, and
-  @ipMatch's error about a value that is not an IP, are never read for rule metadata - they quote request data as
-  it is.
-- A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is replaced by the
-  next `openwaf lists update` without being compared with it (it is not a baseline for the change checks).
+- Events: rule metadata is read only from the engine's alerts (rule matches and interceptions); other engine
+  messages - e.g. about a request body it could not parse - can quote request data as it is. The texts that choose
+  the "Body limit" / "Too many fields" categories are matched only at the start of the engine's text.
+- A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is compared with its
+  valid entries only (every change check still applies) and rewritten without the others by the next update.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 
 # The only characters an IP / CIDR may contain (ASCII), checked before `ipaddress` parses it: `ipaddress` is lenient
 # about IPv6 scope ids (`%...`), which are never accepted here - they mean nothing to a WAF rule.
 IP_TEXT_RE = re.compile(r"[0-9A-Fa-f:./]+", re.ASCII)
-LIST_TEXT_RE = re.compile(r"(?:[0-9A-Fa-f:./]+\n)*", re.ASCII)  # a list file: one such entry a line
+PREFIX_RE = re.compile(r"0|[1-9][0-9]{0,2}", re.ASCII)
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -19,6 +20,8 @@ def ip_network(raw: str) -> IPNetwork:
     control characters). Raises ValueError."""
     if not isinstance(raw, str) or not IP_TEXT_RE.fullmatch(raw):
         raise ValueError(f"not an IP address or CIDR: {raw!r}")
+    if "/" in raw and not PREFIX_RE.fullmatch(raw.split("/", 1)[1]):  # no netmask / hostmask form, no leading zeros
+        raise ValueError(f"not an IP address or CIDR (the prefix must be a length, e.g. /24): {raw!r}")
     return ipaddress.ip_network(raw, strict=False)
 
 
@@ -62,3 +65,28 @@ def norm_host(raw: str | None) -> str:
     if h.startswith("["):
         return h.split("]")[0] + "]"
     return h.split(":")[0].rstrip(".")
+
+
+_GOOD_LISTS: set[bytes] = set()  # digests of list texts found good (an apply checks the same large lists again)
+
+
+def bad_list_line(text: str) -> str | None:
+    """The first line of an IP list file (one entry a line, each ending with a newline) that is not a plain IP / CIDR
+    in canonical form, or None when every line is. An unterminated last line counts as bad."""
+    digest = hashlib.sha256(text.encode()).digest()
+    if digest in _GOOD_LISTS:
+        return None
+    lines = text.split("\n")
+    for line in lines[:-1]:
+        if not IP_TEXT_RE.fullmatch(line) or norm_ip(line) != line:
+            return line
+    if lines[-1]:
+        return lines[-1]
+    if len(_GOOD_LISTS) > 64:
+        _GOOD_LISTS.clear()
+    _GOOD_LISTS.add(digest)
+    return None
+
+
+def list_text_ok(text: str) -> bool:
+    return bad_list_line(text) is None

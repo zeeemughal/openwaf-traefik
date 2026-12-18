@@ -142,10 +142,13 @@ SECRET_HEADERS = frozenset({SECRET_HEADER, "authorization", "proxy-authorization
 # status is the engine's, never the client's, unlike anything in the messages or the request.
 REFUSED_STATUS = ENGINE_AUTH_STATUS
 METADATA_START = ' [file "'  # where ModSecurity's rule metadata starts in a message (parse_messages)
-# The engine's own messages about a request body it could not parse or accept, and @ipMatch's error about a value that
-# is not an IP. They are not rule matches - they never carry rule metadata - and some quote request data as it is
-# (e.g. a multipart part header, quotes not escaped), so their text is never searched for metadata (parse_messages).
-ENGINE_BODY_MESSAGE_RE = re.compile(r"(?:Multipart|JSON|XML)[ :]|Request body|IPmatch:")
+# Rule metadata is read only from the engine's alerts (msc_alert: a rule match "Warning." or an interception
+# "Access ..." / "Paused Access"). Every other message the engine writes into the audit log - about a request body it
+# could not parse or accept, an @ipMatch value that is not an IP, libxml2 schema / DTD errors ... - has no rule section,
+# and some quote request data as it is (quotes not escaped), so their text is never searched for metadata.
+ALERT_PREFIX_RE = re.compile(
+    r"Warning\.|Access denied |Access allowed|Access to (?:phase|request) allowed|Paused Access"
+)
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -256,10 +259,10 @@ def parse_messages(messages: Any) -> list[Message]:
         # [hostname "..."], [uri "..."] - and taking the LAST ` [file "` is safe only because ModSecurity escapes the
         # quotes in those values (`\"`), so no client text there can contain ` [file "` itself (verified on the
         # engine: tests/test_collector.py, test_client_text_after_the_metadata; Apache / Traefik also refuse a raw
-        # quote in the path or Host with 400). The engine's body messages are the exception: they have no rule
-        # section, and the body text they quote is not escaped - no metadata is read from them at all.
-        # A message always starts with the engine's own text, never with client text.
-        start = -1 if ENGINE_BODY_MESSAGE_RE.match(message) else message.rfind(METADATA_START)
+        # quote in the path or Host with 400). Messages that are not alerts have no rule section and may quote request
+        # data unescaped: no metadata is read from them at all (ALERT_PREFIX_RE). A message always starts with the
+        # engine's own text, never with client text.
+        start = message.rfind(METADATA_START) if ALERT_PREFIX_RE.match(message) else -1
         metadata = message[start:] if start >= 0 else ""
         for key, value in MSG_FIELD_RE.findall(metadata):
             value = value.replace('\\"', '"')
@@ -299,8 +302,10 @@ def suggest_targets(entry: dict[str, Any]) -> list[str]:
 
 # the engine's own answers above its ceilings (no OpenWAF rule ran): a body over SecRequestBodyNoFilesLimit /
 # SecRequestBodyLimit (413, no rule message), more fields than SecArgumentsLimit (the image's 200002, 400)
+# both matched at the START of the engine's text only (re.match): the rest of such a message, or of 200002's [data]
+# (REQBODY_ERROR_MSG), can quote request data
 NATIVE_BODY_LIMIT_RE = re.compile(r"Request body .{0,40}larger than the configured limit")
-ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|More than [0-9]+ JSON keys")
+ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|(?:JSON pars(?:er|ing) error: )?More than [0-9]+ JSON keys")
 
 
 def categorize(messages: list[Message], action_message: str = "") -> str:
@@ -308,10 +313,10 @@ def categorize(messages: list[Message], action_message: str = "") -> str:
     for tag, name in CATEGORY_TAGS:
         if tag in tags:
             return name
-    if NATIVE_BODY_LIMIT_RE.search(action_message) or any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages):
+    if NATIVE_BODY_LIMIT_RE.match(action_message) or any(NATIVE_BODY_LIMIT_RE.match(m["msg"]) for m in messages):
         return "Body limit"
     for message in messages:
-        if message["id"] == "200002" and ARGS_ERROR_RE.search(message["data"]):
+        if message["id"] == "200002" and ARGS_ERROR_RE.match(message["data"]):
             return "Too many fields"
     for message in messages:
         if message["id"].startswith("92"):
@@ -368,7 +373,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     action = audit_data.get("action", {}) or {}
     status = (entry.get("response") or {}).get("status")
     # the engine's own 413 above its ceilings: no rule, no action - only its message and the status
-    native = status == 413 and any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages)
+    native = status == 413 and any(NATIVE_BODY_LIMIT_RE.match(m["msg"]) for m in messages)
     # a body the engine could not finish parsing: refused by engine/waf-vhosts.conf (400), logged by a phase-5 rule
     unparsed = any(m["id"] in REFUSED_BEFORE_PHASE2 for m in messages)
     intercepted = bool(action.get("intercepted")) or native or unparsed
