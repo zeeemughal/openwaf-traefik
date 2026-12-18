@@ -61,7 +61,6 @@ from .config import (
     route_key,
 )
 from .sites import matches
-from .util import norm_host
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +101,7 @@ class RouteInfo(TypedDict, total=False):
     since: float  # member since
     last_seen: float
     own: dict[str, Any]  # its own settings (sites: / global) - what the engine applies today
-    settings: dict[str, Any]  # the settings it gets as an app member (planned; not enforced yet)
+    settings: dict[str, Any]  # the settings it gets as an app member
     pending: list[str]  # settings the app would loosen - confirm by adding the route as an anchor
 
 
@@ -260,15 +259,19 @@ def _rule_host(value: str) -> str:
     host = value.strip().lower()
     if HOST_PORT_NEVER_MATCHES and ":" in host:
         raise Ambiguous("a Host() with a port never matches")
-    host = norm_host(host)
+    if host.endswith("."):
+        # Traefik matches `Host(a.)` also for a request host `a..`, `Host(a..)` for `a.` (checked live): a rule
+        # value with a trailing dot covers more than the route - never classified
+        raise Ambiguous("a trailing dot in the rule")
     if not HOST_RE.match(host) or host.startswith("*.") or len(host) > MAX_HOST_LENGTH:
         raise Ambiguous(f"not a plain host: {value!r}")
     return host
 
 
 def _conjunction(calls: list[Any]) -> list[tuple[str, str]]:
-    hosts = [c for c in calls if c[1] == "Host"]
-    prefixes = [c for c in calls if c[1] == "PathPrefix"]
+    # Traefik's matcher names are case-insensitive (host(), HOST(), pathprefix(): checked live)
+    hosts = [c for c in calls if c[1].lower() == "host"]
+    prefixes = [c for c in calls if c[1].lower() == "pathprefix"]
     if len(hosts) != 1 or len(prefixes) > 1 or len(hosts) + len(prefixes) != len(calls) or not hosts[0][2]:
         raise Ambiguous("not Host() [&& PathPrefix()]")
     path = ""
@@ -278,7 +281,7 @@ def _conjunction(calls: list[Any]) -> list[tuple[str, str]]:
         path = prefixes[0][2][0]
         if path == "/":
             path = ""
-        elif not PATH_SAFE_RE.match(path):
+        elif not PATH_SAFE_RE.match(path) or "%" in path:  # Traefik compares escapes upper-cased (checked live)
             raise Ambiguous("not a plain path")
     return [(_rule_host(value), path) for value in hosts[0][2]]
 
@@ -390,6 +393,9 @@ class _Router(TypedDict):
     ip_urls: set[str]
     dokploy: str
     options: list[tuple[str, bool]]  # (app named by an OpenWAF middleware option, from the file provider)
+    priority: int  # Traefik's: the API's priority (the explicit one, else the rule's length)
+    explicit: bool  # an explicit priority (not the rule's length)
+    entrypoints: list[str]
 
 
 def _option_apps(router: dict[str, Any], middlewares: dict[str, dict[str, Any]]) -> list[tuple[str, bool]]:
@@ -420,7 +426,7 @@ def _routers(
         rule = str(item.get("rule", ""))
         routes = expand_rule(rule)
         if routes is None:
-            if "Host(" in rule:
+            if "host(" in rule.lower():
                 unsupported.append({"router": str(item.get("name", "")), "rule": rule})
             continue
         service = _qualified(str(item.get("service", "")), str(item.get("provider", "")))
@@ -435,9 +441,21 @@ def _routers(
                 "ip_urls": ip_urls(urls),
                 "dokploy": dokploy_app(item) if dokploy else "",
                 "options": _option_apps(item, middlewares),
+                "priority": router_priority(item),
+                "explicit": router_priority(item) != len(rule),
+                "entrypoints": sorted(str(e) for e in item.get("entryPoints") or item.get("entrypoints") or []),
             }
         )
     return out, unsupported
+
+
+def router_priority(item: dict[str, Any]) -> int:
+    """Traefik's priority of a router: the API reports the effective one (explicit, else the rule's length)."""
+    try:
+        value = int(item.get("priority") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else len(str(item.get("rule", "")))
 
 
 # ------------------------------------------------------------------ settings
@@ -914,6 +932,20 @@ def compute(
 ) -> tuple[Membership, dict[str, dict[str, Any]]]:
     """Membership from Traefik's routers / services / OpenWAF middlewares and the last-known state. Pure: returns
     the result and the new state (the caller saves it and records the events)."""
+    result, state, _parsed = compute_details(cfg, routers, services, middlewares, previous, now, grace)
+    return result, state
+
+
+def compute_details(
+    cfg: Config,
+    routers: list[dict[str, Any]],
+    services: list[dict[str, Any]],
+    middlewares: dict[str, dict[str, Any]],
+    previous: dict[str, dict[str, Any]],
+    now: float | None = None,
+    grace: float = GRACE_SECONDS,
+) -> tuple[Membership, dict[str, dict[str, Any]], list[_Router]]:
+    """compute() plus the parsed routers (priorities, entrypoints: scoping.build_plan)."""
     now = time.time() if now is None else now
     dokploy = dokploy_detected(services)
     parsed, unsupported = _routers(routers, services, middlewares, dokploy)
@@ -922,7 +954,7 @@ def compute(
     result = _result(cfg, routes, parsed, dokploy)
     result["unsupported"] = unsupported
     result["events"] = events
-    return result, state
+    return result, state, parsed
 
 
 def last_known(cfg: Config, previous: dict[str, dict[str, Any]], discovery: str) -> Membership:

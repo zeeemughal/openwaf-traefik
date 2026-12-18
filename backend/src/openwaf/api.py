@@ -192,6 +192,11 @@ class AppBody(StrictBody):
     add_routes: list[str] = []
     remove_routes: list[str] = []
     auto_join: bool | None = None
+    mode: SiteMode | None = None
+    paranoia: int | None = None
+    inbound_threshold: int | None = None
+    body_bytes: int | None = None
+    args: int | None = None
 
 
 class AppConfigureBody(StrictBody):
@@ -282,7 +287,8 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
 
     @app.put("/api/apps/{name}")
     def app_set(name: str, body: AppBody, svc: Service = Depends(change)) -> Any:
-        return svc.app_set(name, body.add_routes, body.remove_routes, body.auto_join)
+        settings = {k: getattr(body, k) for k in ("mode", "paranoia", "inbound_threshold", "body_bytes", "args")}
+        return svc.app_set(name, body.add_routes, body.remove_routes, body.auto_join, settings=settings)
 
     @app.delete("/api/apps/{name}")
     def app_remove(name: str, svc: Service = Depends(change)) -> Any:

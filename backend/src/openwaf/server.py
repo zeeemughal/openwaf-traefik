@@ -4,7 +4,8 @@
 Always: collect the engine's audit log into SQLite every `collect_interval` seconds (and drop the previous engine key
 once a rotation's grace period is over), and update the lists the config
 uses once a day (`lists_update_interval`, plus jitter; 0 = off). With OPENWAF_TRAEFIK_API: refresh the apps'
-last-known membership every APPS_EVERY seconds (joins / leaves to the audit trail; read-only towards Traefik).
+last-known membership every APPS_EVERY seconds (joins / leaves to the audit trail; read-only towards Traefik) and
+apply the rules again when the app plan changed.
 Optional (off by default, so a CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server
 over streamable HTTP (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly
 (PID 1 in a container).
@@ -24,6 +25,7 @@ from typing import Any
 
 import uvicorn
 
+from . import scoping
 from .api import create_app
 from .autoupdate import ListsAuto, effective_interval
 from .mcp_server import http_app
@@ -35,7 +37,7 @@ log = logging.getLogger(__name__)
 EXIT_USAGE = 2
 IDLE_WAIT = 3600.0
 LISTS_CHECK_EVERY = 60.0  # seconds between checks whether a list update is due
-APPS_EVERY = 60.0  # seconds between app membership refreshes (well inside the grace period)
+APPS_EVERY = 30.0  # seconds between app refreshes = the most often a plan change re-applies the rules
 
 
 def _collector_loop(settings: Settings, stop: threading.Event) -> None:
@@ -99,14 +101,29 @@ def _servers(settings: Settings, token: str) -> list[Any]:
 
 
 def _apps_loop(settings: Settings, stop: threading.Event) -> None:
-    """Keep the apps' last-known membership fresh (grace period, joins / leaves in the audit trail) without waiting
-    for someone to look at it. Changes nothing in openwaf.yml or the engine rules."""
+    """Keep the apps' last-known membership and Traefik snapshot fresh (grace period, joins / leaves in the audit
+    trail) and apply the rules again when the app plan changed (a router joined, left or changed priority) - at most
+    once per APPS_EVERY seconds. A Traefik failure never fails or blocks an apply: the plan falls back to the last
+    snapshot, and to the strictest per anchored host once that is older than the grace period."""
     while not stop.wait(APPS_EVERY):
         try:
-            if Service(settings, interface="serve").load().apps:
-                Service(settings, interface="serve").apps()
+            refresh_apps(Service(settings, interface="serve", actor="apps"))
         except Exception:  # keep running: Traefik may be back next round
             log.exception("app membership refresh failed")
+
+
+def refresh_apps(service: Service) -> bool:
+    """One round of _apps_loop. Returns True when the rules were applied again."""
+    cfg = service.load()
+    if cfg.apps:
+        service.apps()
+    plan = service.app_plan(cfg)
+    applied = scoping.load_applied(service.settings.state_dir)
+    if (applied or scoping.empty())["hosts"] == plan["hosts"]:
+        return False
+    log.info("apps: the app plan changed - applying the rules again")
+    service.apply()
+    return True
 
 
 def serve(settings: Settings) -> int:

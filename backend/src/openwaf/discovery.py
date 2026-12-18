@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, TypedDict
 
-HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)")
+HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)", re.I)  # Traefik matcher names are case-insensitive
 ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
 PAGE_SIZE = 500
 MAX_PAGES = 50

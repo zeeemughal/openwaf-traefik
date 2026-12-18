@@ -8,7 +8,7 @@ trailing dot).
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from .config import Config
 from .util import norm_host
@@ -16,11 +16,12 @@ from .util import norm_host
 DEFAULT_THRESHOLD = 5
 
 
-class SiteModes(TypedDict):
+class SiteModes(TypedDict, total=False):
     global_mode: str
     hosts: dict[str, str]  # host pattern -> block | monitor | off
     thresholds: dict[str, int]  # host pattern -> inbound threshold
     inbound_threshold: int
+    plan: dict[str, Any] | None  # the applied app plan (scoping.py): route -> app -> threshold
 
 
 def site_hosts(cfg: Config) -> dict[str, list[str]]:
@@ -74,6 +75,13 @@ def host_mode(modes: SiteModes, host: str) -> str:
     return _lookup(modes["hosts"], host) or modes["global_mode"]
 
 
-def host_threshold(modes: SiteModes, host: str) -> int:
-    """Inbound anomaly threshold that applies to a host."""
-    return _lookup(modes["thresholds"], host) or modes["inbound_threshold"] or DEFAULT_THRESHOLD
+def host_threshold(modes: SiteModes, host: str, raw_host: str = "", raw_uri: str = "") -> int:
+    """Inbound anomaly threshold that applied to a request: through its app route (the applied plan: route ->
+    app -> threshold, the same order as the engine rules) when the host has one, else its site's or the global."""
+    own = _lookup(modes["thresholds"], host) or modes["inbound_threshold"] or DEFAULT_THRESHOLD
+    plan = modes.get("plan")
+    if plan and raw_uri:
+        from . import scoping  # here: scoping imports apps, which imports this module
+
+        return scoping.threshold(plan, raw_host or host, raw_uri, own)  # type: ignore[arg-type]
+    return own
