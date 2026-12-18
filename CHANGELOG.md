@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
+  apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
+  (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
+  own `dokploy-service-app@file` service is in Traefik's API) or the same Traefik service - **never by IP address**
+  (container IPs are reused and swapped). Two apps claiming one route, or its `web` / `websecure` routers resolving
+  to different apps: a conflict (it joins neither). Settings are compared per setting; an automatic member keeps its
+  stricter values until you confirm (`openwaf app confirm`, written as an anchor). Last-known membership in
+  `data/state/apps.json` with a 10-minute grace period for redeploys; joins / leaves in the audit trail. Suggested
+  apps (route groups without an app) and possible members (same IP right now, never automatic). CLI `openwaf app
+  list|set|remove|configure|confirm`, REST `/api/apps`, MCP tools `apps`, `app_set`, `app_remove`,
+  `app_configure`, `app_confirm`, and a read-only **Apps** page in the web UI. Guide: docs/guides/apps.md.
+- **Not enforced yet:** the generated engine rules are unchanged - requests are still inspected with the per-host
+  `sites:` settings. App settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are refused by validation
+  until the engine applies them (part 2), so no setting silently does nothing.
+
+### Upgrade notes
+- Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
+
 ### Changed
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)

@@ -40,13 +40,6 @@ sites_middlewares() {
 explains() { ow explain "$1" | grep -q 'rule 9'; }
 mcp_smoke() { dc exec -T backend python - < mcp_smoke.py; }
 audit_has() { ow --json audit | jq -e --arg c "$1" 'select(.command == $c)' >/dev/null; }
-api_status() { # PATH [TOKEN] - HTTP status of a REST API call, from another container (the port is not published)
-  local auth=()
-  [ -n "${2:-}" ] && auth=(--header "Authorization: Bearer $2")
-  # busybox wget prints the status as a header line (-S) or, for errors, in its error message
-  dc exec -T traefik wget -q -S -O /dev/null ${auth[@]+"${auth[@]}"} "http://backend:8080$1" 2>&1 |
-    grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2
-}
 
 echo "== backend: CLI, apply, per-site modes"
 backend_config openwaf.yml

@@ -9,6 +9,7 @@ const WIDTHS = [1440, 1280, 1024, 768, 390];
 const PAGES = ['overview', 'settings', 'sites', 'logs']; // busy and fresh data
 // the other pages share the same cards and grid: busy data only
 const OTHER = [
+  'apps',
   'ip-lists',
   'exclusions',
   'countries',

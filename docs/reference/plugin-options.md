@@ -30,6 +30,7 @@ with OpenWAF 0.1.0 and later.
 | `settingsOnly` | `false` | Do not ask the engine: pass this instance's settings to the next inspecting instance. |
 | `engineKeyFile` | – | Inspecting instances: path of the engine key file **inside the Traefik container**, e.g. `/etc/dokploy/traefik/dynamic/openwaf/engine-key` (see [Engine key](../guides/engine-key.md)). Its content is sent to the engine as `X-OpenWAF-Key` with every request; without a valid key the engine refuses every request (`errorStatus` / `failOpen`). Re-read when the file changes (checked every 2 s). Only accepted on file-provider middlewares (`@file`). Not needed on `settingsOnly` instances. |
 | `engineKey` | – | **Removed**: an inline key is readable in Traefik's API. The plugin refuses a middleware with this option (Traefik then reports the middleware as broken); use `engineKeyFile`. |
+| `app` | – | Names the [app](../guides/apps.md) the router's routes belong to. Not used by the plugin (Traefik accepts the option; the backend reads it from Traefik's API): on a file-provider middleware it claims the routes like an anchor; from Docker labels it counts as an automatic claim. Membership only in 0.1.4. |
 
 ## Per-app settings
 

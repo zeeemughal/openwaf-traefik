@@ -10,6 +10,7 @@ const XSS_UA = `<img src=x onerror="window.__xss='ua'"><script>window.__xss='scr
 const PAGES = [
   ['Overview', 'Overview'],
   ['Sites', 'Sites'],
+  ['Apps', 'Apps'],
   ['Logs', 'Logs'],
   ['IP lists', 'IP lists'],
   ['Exclusions', 'Exclusions'],

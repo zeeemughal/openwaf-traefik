@@ -1,0 +1,41 @@
+# Apps (80-apps.sh): file routes for app membership - anchors, the same backend URL name, the same Traefik service,
+# and an `app:` option on a file middleware. Hosts *.apps.localhost are used by no other section.
+http:
+  middlewares:
+    waf-app-blog:   # names an app; Traefik must accept the option (the plugin ignores it, the backend reads it)
+      plugin:
+        openwaf:
+          settingsOnly: true
+          app: blog
+  routers:
+    apps-shop:
+      rule: Host(`shop.apps.localhost`)
+      entryPoints: [web]
+      service: apps-shop
+    apps-shop-api:   # another service, the same backend URL name as apps-shop: joins automatically (rule a)
+      rule: Host(`shop.apps.localhost`) && PathPrefix(`/api`)
+      entryPoints: [web]
+      service: apps-shop-api
+    apps-shop-www:   # the same Traefik service as apps-shop: joins automatically (rule c)
+      rule: Host(`www.shop.apps.localhost`) || Host(`shop2.apps.localhost`)
+      entryPoints: [web]
+      service: apps-shop
+    apps-blog:
+      rule: Host(`blog.apps.localhost`)
+      entryPoints: [web]
+      service: apps-blog
+    apps-opt:   # shop's backend, but a file middleware names blog: the file option wins over automatic joining
+      rule: Host(`opt.apps.localhost`)
+      entryPoints: [web]
+      middlewares: [waf-app-blog]
+      service: apps-shop
+  services:
+    apps-shop:
+      loadBalancer:
+        servers: [{url: "http://app:80"}]
+    apps-shop-api:
+      loadBalancer:
+        servers: [{url: "http://app:80"}]
+    apps-blog:
+      loadBalancer:
+        servers: [{url: "http://allow:80"}]

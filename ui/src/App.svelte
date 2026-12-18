@@ -5,6 +5,7 @@
   import Toasts from './lib/components/Toasts.svelte';
   import { ROUTES, router } from './lib/router.svelte';
   import { session } from './lib/session.svelte';
+  import Apps from './pages/Apps.svelte';
   import Audit from './pages/Audit.svelte';
   import Countries from './pages/Countries.svelte';
   import CustomRules from './pages/CustomRules.svelte';
@@ -21,6 +22,7 @@
   const PAGES: Record<string, Component> = {
     overview: Overview,
     sites: Sites,
+    apps: Apps,
     logs: Logs,
     explain: Explain,
     'ip-lists': IpLists,

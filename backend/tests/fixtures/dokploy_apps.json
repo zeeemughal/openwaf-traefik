@@ -1,0 +1,1950 @@
+{
+ "_source": "Traefik API (/api/http/routers, /api/http/services) of a Dokploy v0.31.9 test VM with traefik v3.8.0, 2026-12-18. Host names and addresses replaced (example.com / example.net, 198.51.100.0/24).",
+ "deploy": {
+  "routers": [
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "acme-http@internal",
+    "priority": 9223372036854775807,
+    "priorityStr": "9223372036854775807",
+    "provider": "internal",
+    "rule": "PathPrefix(`/.well-known/acme-challenge/`)",
+    "ruleSyntax": "default",
+    "service": "acme-http@internal",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "name": "api@internal",
+    "priority": 9223372036854775806,
+    "priorityStr": "9223372036854775806",
+    "provider": "internal",
+    "rule": "PathPrefix(`/api`)",
+    "ruleSyntax": "default",
+    "service": "api@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-3@file",
+    "priority": 36,
+    "priorityStr": "36",
+    "provider": "file",
+    "rule": "Host(`afapp.example.com`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-3",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "tls": {
+     "certResolver": "letsencrypt",
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "priority": 34,
+    "priorityStr": "34",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-5-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "stripprefix-compose-navigate-cross-platform-pixel-uz4vio-6@docker"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "priority": 56,
+    "priorityStr": "56",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-6-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure",
+    "status": "enabled",
+    "tls": {
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker",
+    "priority": 39,
+    "priorityStr": "39",
+    "provider": "docker",
+    "rule": "Host(`afshared.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-8-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "priority": 38,
+    "priorityStr": "38",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-11-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "priority": 60,
+    "priorityStr": "60",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-12-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "middlewares": [
+     "dashboard_redirect@internal",
+     "dashboard_stripprefix@internal"
+    ],
+    "name": "dashboard@internal",
+    "priority": 9223372036854775805,
+    "priorityStr": "9223372036854775805",
+    "provider": "internal",
+    "rule": "PathPrefix(`/`)",
+    "ruleSyntax": "default",
+    "service": "dashboard@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "priority": 59,
+    "priorityStr": "59",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-dbgate-32e65d.example.net`)",
+    "service": "my-first-project-dbgate-gt4w5z-2-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "priority": 62,
+    "priorityStr": "62",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-wordpress-bfa535.example.net`)",
+    "service": "my-first-project-wordpress-gpqi82-1-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "newapp-web@docker",
+    "priority": 19,
+    "priorityStr": "19",
+    "provider": "docker",
+    "rule": "Host(`newapp.test`)",
+    "service": "newapp-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   }
+  ],
+  "services": [
+   {
+    "name": "acme-http@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "acme-http@internal"
+    ]
+   },
+   {
+    "name": "api@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "api@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-3@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-3@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-4@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-4@file",
+     "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.90:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.90:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.91:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.91:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.90:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.90:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.90:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.90:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.90:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.90:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.97:80"
+      },
+      {
+       "url": "http://198.51.100.96:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.96:80": "UP",
+     "http://198.51.100.97:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-11-web@swarm"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.97:80"
+      },
+      {
+       "url": "http://198.51.100.96:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.96:80": "UP",
+     "http://198.51.100.97:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-12-web@swarm"
+    ]
+   },
+   {
+    "name": "dashboard@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "dashboard@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://dokploy:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "dokploy-service-app@file",
+    "provider": "file",
+    "status": "enabled",
+    "type": "loadbalancer"
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.16:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.16:3000": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-dbgate-gt4w5z-2-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.8:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.8:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-wordpress-gpqi82-1-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.13:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "newapp-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.13:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "newapp-web@docker"
+    ]
+   },
+   {
+    "name": "noop@internal",
+    "provider": "internal",
+    "status": "enabled"
+   }
+  ]
+ },
+ "readd": {
+  "routers": [
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "acme-http@internal",
+    "priority": 9223372036854775807,
+    "priorityStr": "9223372036854775807",
+    "provider": "internal",
+    "rule": "PathPrefix(`/.well-known/acme-challenge/`)",
+    "ruleSyntax": "default",
+    "service": "acme-http@internal",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "name": "api@internal",
+    "priority": 9223372036854775806,
+    "priorityStr": "9223372036854775806",
+    "provider": "internal",
+    "rule": "PathPrefix(`/api`)",
+    "ruleSyntax": "default",
+    "service": "api@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-9@file",
+    "priority": 36,
+    "priorityStr": "36",
+    "provider": "file",
+    "rule": "Host(`afapp.example.com`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-9",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "tls": {
+     "certResolver": "letsencrypt",
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-10-web@docker",
+    "priority": 39,
+    "priorityStr": "39",
+    "provider": "docker",
+    "rule": "Host(`afshared.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-10-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "priority": 34,
+    "priorityStr": "34",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-5-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "stripprefix-compose-navigate-cross-platform-pixel-uz4vio-6@docker"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "priority": 56,
+    "priorityStr": "56",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-6-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure",
+    "status": "enabled",
+    "tls": {
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "priority": 38,
+    "priorityStr": "38",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-11-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "priority": 60,
+    "priorityStr": "60",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-12-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "middlewares": [
+     "dashboard_redirect@internal",
+     "dashboard_stripprefix@internal"
+    ],
+    "name": "dashboard@internal",
+    "priority": 9223372036854775805,
+    "priorityStr": "9223372036854775805",
+    "provider": "internal",
+    "rule": "PathPrefix(`/`)",
+    "ruleSyntax": "default",
+    "service": "dashboard@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "priority": 59,
+    "priorityStr": "59",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-dbgate-32e65d.example.net`)",
+    "service": "my-first-project-dbgate-gt4w5z-2-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "priority": 62,
+    "priorityStr": "62",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-wordpress-bfa535.example.net`)",
+    "service": "my-first-project-wordpress-gpqi82-1-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "newapp-web@docker",
+    "priority": 19,
+    "priorityStr": "19",
+    "provider": "docker",
+    "rule": "Host(`newapp.test`)",
+    "service": "newapp-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   }
+  ],
+  "services": [
+   {
+    "name": "acme-http@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "acme-http@internal"
+    ]
+   },
+   {
+    "name": "api@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "api@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-4@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-4@file",
+     "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-9@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-9@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.94:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-10-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.94:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-10-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.94:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.94:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.93:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.93:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.94:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.94:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.94:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.94:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.98:80"
+      },
+      {
+       "url": "http://198.51.100.99:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.98:80": "UP",
+     "http://198.51.100.99:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-11-web@swarm"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.98:80"
+      },
+      {
+       "url": "http://198.51.100.99:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.98:80": "UP",
+     "http://198.51.100.99:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-12-web@swarm"
+    ]
+   },
+   {
+    "name": "dashboard@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "dashboard@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://dokploy:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "dokploy-service-app@file",
+    "provider": "file",
+    "status": "enabled",
+    "type": "loadbalancer"
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.16:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.16:3000": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-dbgate-gt4w5z-2-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.8:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.8:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-wordpress-gpqi82-1-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.13:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "newapp-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.13:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "newapp-web@docker"
+    ]
+   },
+   {
+    "name": "noop@internal",
+    "provider": "internal",
+    "status": "enabled"
+   }
+  ]
+ },
+ "redeploy": {
+  "routers": [
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "acme-http@internal",
+    "priority": 9223372036854775807,
+    "priorityStr": "9223372036854775807",
+    "provider": "internal",
+    "rule": "PathPrefix(`/.well-known/acme-challenge/`)",
+    "ruleSyntax": "default",
+    "service": "acme-http@internal",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "name": "api@internal",
+    "priority": 9223372036854775806,
+    "priorityStr": "9223372036854775806",
+    "provider": "internal",
+    "rule": "PathPrefix(`/api`)",
+    "ruleSyntax": "default",
+    "service": "api@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-3@file",
+    "priority": 36,
+    "priorityStr": "36",
+    "provider": "file",
+    "rule": "Host(`afapp.example.com`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-3",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file",
+    "priority": 61,
+    "priorityStr": "61",
+    "provider": "file",
+    "rule": "Host(`afshared.example.com`) && PathPrefix(`/api`)",
+    "service": "app-bypass-back-end-feed-vrkcb6-service-4",
+    "status": "enabled",
+    "tls": {
+     "certResolver": "letsencrypt",
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "priority": 34,
+    "priorityStr": "34",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-5-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "stripprefix-compose-navigate-cross-platform-pixel-uz4vio-6@docker"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "priority": 56,
+    "priorityStr": "56",
+    "provider": "docker",
+    "rule": "Host(`afc.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-6-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file",
+     "redirect-to-https@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "priority": 35,
+    "priorityStr": "35",
+    "provider": "docker",
+    "rule": "Host(`afc2.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure",
+    "status": "enabled",
+    "tls": {
+     "options": "default"
+    },
+    "using": [
+     "websecure"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker",
+    "priority": 39,
+    "priorityStr": "39",
+    "provider": "docker",
+    "rule": "Host(`afshared.example.com`)",
+    "service": "compose-navigate-cross-platform-pixel-uz4vio-8-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "priority": 38,
+    "priorityStr": "38",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-11-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "priority": 60,
+    "priorityStr": "60",
+    "provider": "swarm",
+    "rule": "Host(`afstack.example.com`) && PathPrefix(`/api`)",
+    "service": "compose-program-auxiliary-monitor-e647f2-12-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "traefik"
+    ],
+    "middlewares": [
+     "dashboard_redirect@internal",
+     "dashboard_stripprefix@internal"
+    ],
+    "name": "dashboard@internal",
+    "priority": 9223372036854775805,
+    "priorityStr": "9223372036854775805",
+    "provider": "internal",
+    "rule": "PathPrefix(`/`)",
+    "ruleSyntax": "default",
+    "service": "dashboard@internal",
+    "status": "enabled",
+    "using": [
+     "traefik"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "priority": 59,
+    "priorityStr": "59",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-dbgate-32e65d.example.net`)",
+    "service": "my-first-project-dbgate-gt4w5z-2-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "priority": 62,
+    "priorityStr": "62",
+    "provider": "docker",
+    "rule": "Host(`my-first-project-wordpress-bfa535.example.net`)",
+    "service": "my-first-project-wordpress-gpqi82-1-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   },
+   {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "openwaf@file"
+    ],
+    "name": "newapp-web@docker",
+    "priority": 19,
+    "priorityStr": "19",
+    "provider": "docker",
+    "rule": "Host(`newapp.test`)",
+    "service": "newapp-web",
+    "status": "enabled",
+    "using": [
+     "web"
+    ]
+   }
+  ],
+  "services": [
+   {
+    "name": "acme-http@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "acme-http@internal"
+    ]
+   },
+   {
+    "name": "api@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "api@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-3@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-3@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://app-bypass-back-end-feed-vrkcb6:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "app-bypass-back-end-feed-vrkcb6-service-4@file",
+    "provider": "file",
+    "serverStatus": {
+     "http://app-bypass-back-end-feed-vrkcb6:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "app-bypass-back-end-feed-vrkcb6-router-4@file",
+     "app-bypass-back-end-feed-vrkcb6-router-websecure-4@file"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.92:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.92:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-5-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.93:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.93:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-6-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.92:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.92:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.92:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.92:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-7-websecure@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.92:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.92:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-navigate-cross-platform-pixel-uz4vio-8-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.98:80"
+      },
+      {
+       "url": "http://198.51.100.99:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-11-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.98:80": "UP",
+     "http://198.51.100.99:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-11-web@swarm"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.98:80"
+      },
+      {
+       "url": "http://198.51.100.99:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "compose-program-auxiliary-monitor-e647f2-12-web@swarm",
+    "provider": "swarm",
+    "serverStatus": {
+     "http://198.51.100.98:80": "UP",
+     "http://198.51.100.99:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "compose-program-auxiliary-monitor-e647f2-12-web@swarm"
+    ]
+   },
+   {
+    "name": "dashboard@internal",
+    "provider": "internal",
+    "status": "enabled",
+    "usedBy": [
+     "dashboard@internal"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://dokploy:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "dokploy-service-app@file",
+    "provider": "file",
+    "status": "enabled",
+    "type": "loadbalancer"
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.16:3000"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-dbgate-gt4w5z-2-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.16:3000": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-dbgate-gt4w5z-2-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.8:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "my-first-project-wordpress-gpqi82-1-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.8:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "my-first-project-wordpress-gpqi82-1-web@docker"
+    ]
+   },
+   {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "responseForwarding": {
+      "flushInterval": "100ms"
+     },
+     "servers": [
+      {
+       "url": "http://198.51.100.13:80"
+      }
+     ],
+     "strategy": "wrr"
+    },
+    "name": "newapp-web@docker",
+    "provider": "docker",
+    "serverStatus": {
+     "http://198.51.100.13:80": "UP"
+    },
+    "status": "enabled",
+    "type": "loadbalancer",
+    "usedBy": [
+     "newapp-web@docker"
+    ]
+   },
+   {
+    "name": "noop@internal",
+    "provider": "internal",
+    "status": "enabled"
+   }
+  ]
+ }
+}

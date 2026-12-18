@@ -217,6 +217,11 @@ Other changes in 0.1.0:
 
 ## Roll back
 
+!!! warning "Back to 0.1.3 from 0.1.4"
+    0.1.3 refuses `apps:` in `openwaf.yml`. Remove every app first (`openwaf app remove <name>`, or delete the
+    `apps:` section), then check the file with the released 0.1.3 image as below. A file saved by 0.1.4 without
+    apps has no `apps:` key; `data/state/apps.json` is ignored by 0.1.3.
+
 !!! warning "Back to 0.1.1 from 0.1.2"
     First remove every `limits:` mapping - at the top level **and** under each site - from
     `data/backend/openwaf.yml` (or restore your copy of the file). Then check the file with the **released** 0.1.1

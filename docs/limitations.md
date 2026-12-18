@@ -12,6 +12,11 @@ a real site. Items fixed in a release say so.
     the site are mostly not affected; the people who edit it are. Presets for common apps (WordPress first) are
     planned.
 
+!!! info "Apps (0.1.4): membership only"
+    [Apps](guides/apps.md) group routes and show which route belongs to which app, but the engine does not apply
+    app settings yet: requests are inspected with the per-host `sites:` settings. App settings are refused in
+    `openwaf.yml` until they are enforced.
+
 ## 1. Large request bodies are refused
 
 Request bodies are inspected completely up to a limit; in block mode a larger body or one with too many fields is

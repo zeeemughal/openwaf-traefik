@@ -184,6 +184,22 @@ class PathLimitRef(StrictBody):
     match: MatchType | None = None
 
 
+class AppBody(StrictBody):
+    """PUT /api/apps/{name}: create or change an app (routes: host or host/path)."""
+
+    add_routes: list[str] = []
+    remove_routes: list[str] = []
+    auto_join: bool | None = None
+
+
+class AppConfigureBody(StrictBody):
+    name: str = ""
+
+
+class AppConfirmBody(StrictBody):
+    route: str
+
+
 class TestBody(StrictBody):
     url: str = ""
     host: str = ""
@@ -257,6 +273,26 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
     @app.get("/api/sites")
     def sites(svc: Service = Depends(service)) -> Any:
         return svc.sites()
+
+    @app.get("/api/apps")
+    def apps(svc: Service = Depends(service)) -> Any:
+        return svc.apps()
+
+    @app.put("/api/apps/{name}")
+    def app_set(name: str, body: AppBody, svc: Service = Depends(change)) -> Any:
+        return svc.app_set(name, body.add_routes, body.remove_routes, body.auto_join)
+
+    @app.delete("/api/apps/{name}")
+    def app_remove(name: str, svc: Service = Depends(change)) -> Any:
+        return svc.app_remove(name)
+
+    @app.post("/api/apps/suggestions/{suggestion}/configure")
+    def app_configure(suggestion: str, body: AppConfigureBody | None = None, svc: Service = Depends(change)) -> Any:
+        return svc.app_configure(suggestion, body.name if body else "")
+
+    @app.post("/api/apps/{name}/confirm")
+    def app_confirm(name: str, body: AppConfirmBody, svc: Service = Depends(change)) -> Any:
+        return svc.app_confirm(name, body.route)
 
     @app.get("/api/logs")
     def logs(
