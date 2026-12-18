@@ -83,6 +83,8 @@ export interface ListState {
     monitor?: boolean;
     /** age of the list in use (seconds) the check used, frozen while held */
     age?: number;
+    /** it adds more than the hard limit (four /8s / a /20): accepting it needs an explicit extra confirmation */
+    beyond_hard_cap?: boolean;
   };
   source?: string;
   version?: string;

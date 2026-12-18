@@ -494,6 +494,7 @@ class ChangeRefused(RuntimeError):
         held_changed: bool = False,
         age: float = 0.0,
         monitor: bool = False,
+        beyond_hard_cap: bool = False,
     ) -> None:
         super().__init__(message)
         self.digest = digest
@@ -502,6 +503,7 @@ class ChangeRefused(RuntimeError):
         self.held_changed = held_changed
         self.age = age
         self.monitor = monitor
+        self.beyond_hard_cap = beyond_hard_cap  # accepting it needs beyond_hard_cap as well
 
 
 def _when(value: Any, now: float) -> float:
@@ -770,13 +772,16 @@ class Lists:
         with contextlib.suppress(OSError):
             os.remove(self._suspect_path(name))
 
-    def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool, str]:
+    def update_anon(
+        self, name: str, accept_large_change: bool = False, beyond_hard_cap: bool = False
+    ) -> tuple[int, bool, str]:
         """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed, note): an
         unchanged list is not rewritten. Raises RuntimeError (the list in use is kept) for a list that is too small,
         too wide after merging or too different (Lists.problem; ChangeRefused: the held list is kept in
         <name>.refused.txt with its SHA-256 in the state, for an admin to look at). `accept_large_change` applies
         the held list stored now - a download with other content is checked like any update (normal: applied, with a
-        `note`) - and never one that adds more than HARD_ADDED_SPACE_CAP; it starts the history afresh."""
+        `note`) - and one that adds more than HARD_ADDED_SPACE_CAP only with `beyond_hard_cap` as well (an admin's
+        explicit decision, e.g. after a reorganisation of the source); it starts the history afresh."""
         source = ANON_SOURCES[name]
         entries: list[str] = []
         for url in source["urls"]:
@@ -801,11 +806,16 @@ class Lists:
         digest = hashlib.sha256(text.encode()).hexdigest()
         refused = self._item(name).get("refused") or {}
         accepted, note = False, ""
-        if accept_large_change and refused.get("sha256") == digest:
+        if accept_large_change and refused.get("sha256") == digest:  # exactly the held bytes (sane() checked)
             problem = hard_problem(old, entries)
-            if problem:
-                raise RuntimeError(f"{name}: {problem} - not applied")
+            if problem and not beyond_hard_cap:
+                raise RuntimeError(
+                    f"{name}: {problem} - not applied. It changes: {Change(old, entries).summary()}. To accept it "
+                    f"beyond the hard limit (e.g. after a reorganisation of the source), add --beyond-hard-cap"
+                )
             accepted = True
+            note = f"accepted sha256 {digest}" + (" beyond the hard limit" if problem else "")
+            note += f": {Change(old, entries).summary()}"
         else:
             problem, age = self.problem(name, old, entries)
             if problem:
@@ -856,6 +866,7 @@ class Lists:
             previous != digest,
             age,
             monitor,
+            bool(hard_problem(old, new)),
         )
 
     # ---------------------------------------------------------------- country database
@@ -1052,6 +1063,7 @@ class Lists:
         geo_source: str = "user",
         force: bool = False,
         accept_large_change: bool = False,
+        beyond_hard_cap: bool = False,
     ) -> dict[str, Any]:
         """Update the given lists (default: all). Returns {name: result}; errors are reported per list. `force`:
         download even when unchanged (country database); `accept_large_change`: apply an update the change check
@@ -1066,11 +1078,13 @@ class Lists:
                 busy = "another list update is running - try again when it is done"
                 return {name: {"error": busy, "updated": False} for name in names}
             try:
-                return self._update(names, geo_source, force, accept_large_change)
+                return self._update(names, geo_source, force, accept_large_change, beyond_hard_cap)
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
-    def _update(self, names: list[str], geo_source: str, force: bool, accept_large_change: bool) -> dict[str, Any]:
+    def _update(
+        self, names: list[str], geo_source: str, force: bool, accept_large_change: bool, beyond_hard_cap: bool
+    ) -> dict[str, Any]:
         state = self.state()
         out: dict[str, Any] = {}
         for name in names:
@@ -1082,12 +1096,12 @@ class Lists:
                                     "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
                     out[name] = result
                 elif name in ANON_SOURCES:
-                    count, changed, note = self.update_anon(name, accept_large_change)
+                    count, changed, note = self.update_anon(name, accept_large_change, beyond_hard_cap)
                     previous = state.get(name) or {}
                     now = int(time.time())
                     state[name] = {"entries": count, "updated": now, "error": ""}
                     cooling = _when((previous.get("cooling") or {}).get("since"), now)
-                    accepted = accept_large_change and changed and not note
+                    accepted = accept_large_change and changed and note.startswith("accepted")
                     if cooling and now < cooling + COOLING_DAYS * DAY and not accepted:
                         state[name]["cooling"] = {"since": int(cooling)}  # a hold ended: parts of it stay held
                     out[name] = {"entries": count, "updated": changed}
@@ -1112,7 +1126,8 @@ class Lists:
                         age = int(error.age)
                     state[name]["refused"] = {"time": now, "since": int(since), "age": age, "reason": str(error),
                                               "sha256": error.digest, "problem": error.problem,
-                                              "summary": error.summary, "monitor": error.monitor}  # fmt: skip
+                                              "summary": error.summary, "monitor": error.monitor,
+                                              "beyond_hard_cap": error.beyond_hard_cap}  # fmt: skip
                     if name in ANON_SOURCES:
                         state[name]["cooling"] = {"since": now}  # the last hold: cooling off from here
                     out[name].update(held=True, held_changed=error.held_changed)

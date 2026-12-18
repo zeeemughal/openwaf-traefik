@@ -1401,7 +1401,11 @@ class Service:
         return out
 
     def lists_update(
-        self, names: list[str] | None = None, force: bool = False, accept_large_change: bool = False
+        self,
+        names: list[str] | None = None,
+        force: bool = False,
+        accept_large_change: bool = False,
+        beyond_hard_cap: bool = False,
     ) -> dict[str, Any]:
         """Download lists (default: the ones the config uses, else all) and re-apply when they changed. Raises
         OpError if any list failed or the re-apply failed (lists in use are kept). `force` downloads even unchanged
@@ -1409,9 +1413,11 @@ class Service:
         named explicitly, after an admin looked at them."""
         if accept_large_change and not names:
             raise OpError("accept_large_change needs the names of the lists to accept", status=400)
+        if beyond_hard_cap and not accept_large_change:
+            raise OpError("beyond_hard_cap only goes with accept_large_change", status=400)
         cfg = self.load()
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
-        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change)
+        downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change, beyond_hard_cap)
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
         # a new held update of a category in monitor mode changes its rules too (lists.MONITOR_HELD)
         held_used = [
@@ -1431,7 +1437,8 @@ class Service:
             except (ConfigError, generator.GenerateError, OSError) as error:
                 result["apply"] = {"ok": False, "error": str(error)}
                 result["ok"] = False
-        arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change}
+        arguments = {"names": selected, "force": force, "accept_large_change": accept_large_change,
+                     "beyond_hard_cap": beyond_hard_cap}  # fmt: skip
         self._audit("lists update", arguments, result)
         if not result["ok"]:
             held = [name for name, r in downloaded.items() if r.get("held")]

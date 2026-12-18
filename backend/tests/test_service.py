@@ -324,3 +324,15 @@ def test_an_interrupted_switch_never_blocks_with_a_held_list(basic_config, watch
         if "deny" in line and "@ipMatchFromFile" in line and "datacenter" in line:
             listed = line.split("@ipMatchFromFile ")[1].split('"')[0].rsplit("/", 1)[1]
             assert listed == "datacenter.txt" and "21.0.0.0/8" not in on_disk[f"openwaf-lists/{listed}"].decode()
+
+
+def test_beyond_hard_cap_needs_accept_and_is_audited(basic_config, monkeypatch):
+    from openwaf import lists
+
+    with pytest.raises(OpError, match="only goes with accept_large_change") as error:
+        svc(basic_config).lists_update(["tor"], beyond_hard_cap=True)
+    assert error.value.status == 400
+    monkeypatch.setattr(lists, "http_get", lambda url, method="GET", timeout=0: (b"192.0.2.1\n" * 0, {}))
+    with pytest.raises(OpError):
+        svc(basic_config).lists_update(["tor"], accept_large_change=True, beyond_hard_cap=True)
+    assert audit.tail(basic_config.audit_trail)[-1]["arguments"]["beyond_hard_cap"] is True

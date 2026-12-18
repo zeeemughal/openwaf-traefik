@@ -737,3 +737,38 @@ def test_a_damaged_history_holds_until_accepted(tor):
     clock.days(1)
     serve([*BASE, "203.0.113.0/24", "203.0.114.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
+
+
+# owner decision (review of #52): an admin's explicit accept may go beyond the hard cap
+REBUILD = [*BASE, "2a0d::/20", "2a0d:2000::/20"]  # two /20s of IPv6 more: beyond the /20 hard limit
+
+
+def test_beyond_the_hard_cap_only_with_the_extra_flag_and_the_held_sha(tor):
+    lst, serve, clock = tor
+    serve(REBUILD)
+    held = lst.update(["tor"])["tor"]
+    assert held["held"] and lst.state()["tor"]["refused"]["beyond_hard_cap"] is True
+    refused = lst.update(["tor"], accept_large_change=True)["tor"]  # without the flag: refused, with the summary
+    assert "also when accepted" in refused["error"] and "--beyond-hard-cap" in refused["error"]
+    assert "IPv6: added 2 x /20" in refused["error"] and "2a0d" not in (lst.text("tor") or "")
+    assert lst.state()["tor"]["refused"]["sha256"]  # still held
+    serve([*REBUILD, "203.0.113.0/24"])  # the source changed: not the held bytes - held again, not applied
+    changed = lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]
+    assert changed["held"] and "changed since it was held" in changed["error"] and "2a0d" not in (lst.text("tor") or "")
+    sha = lst.state()["tor"]["refused"]["sha256"]
+    accepted = lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]  # the held bytes: applied
+    assert accepted["updated"] and f"accepted sha256 {sha} beyond the hard limit" in accepted["note"]
+    assert "IPv6: added 2 x /20" in accepted["note"] and "2a0d::/20" in (lst.text("tor") or "")
+    for day in range(1, 6):  # afterwards routine updates apply by themselves (the budget starts afresh)
+        clock.days(1)
+        serve([*REBUILD, "203.0.113.0/24", f"203.0.{100 + day}.0/24"])
+        assert lst.update(["tor"])["tor"]["updated"]
+
+
+def test_beyond_the_hard_cap_keeps_the_entry_checks(tor):
+    lst, serve, _clock = tor
+    serve([*REBUILD, "0.0.0.0/1", "10.0.0.0/8"])  # dropped entry by entry, also for an accept beyond the cap
+    lst.update(["tor"])
+    assert lst.update(["tor"], accept_large_change=True, beyond_hard_cap=True)["tor"]["updated"]
+    entries = (lst.text("tor") or "").split()
+    assert "2a0d::/20" in entries and "0.0.0.0/1" not in entries and "10.0.0.0/8" not in entries

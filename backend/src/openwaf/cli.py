@@ -599,7 +599,7 @@ def cmd_explain(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_lists_update(service: Service, args: argparse.Namespace) -> int:
-    emit(service.lists_update(args.names or None, args.force, args.accept_large_change))
+    emit(service.lists_update(args.names or None, args.force, args.accept_large_change, args.beyond_hard_cap))
     return 0
 
 
@@ -852,6 +852,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--accept-large-change",
         action="store_true",
         help="apply the named lists although they change a lot (the safety check held them; check them first)",
+    )
+    lists_group.choices["update"].add_argument(
+        "--beyond-hard-cap",
+        action="store_true",
+        help="with --accept-large-change: also when the held list adds more than the hard limit (four /8s / a /20), "
+        "e.g. after a reorganisation of the source - exactly the held list (its SHA-256), entry checks still apply",
     )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 

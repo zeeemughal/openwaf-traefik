@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import type { ListName } from '../lib/api/types';
+  import type { ListName, ListState } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import Badge from '../lib/components/Badge.svelte';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
@@ -37,12 +37,21 @@
   }
 
   // the safety check held an update of this list: an admin may accept it (explicitly, for this list only)
-  function acceptLarge(name: ListName, reason: string) {
+  function acceptLarge(name: ListName, refused: ListState['refused']) {
+    const beyond = refused?.beyond_hard_cap === true;
+    const what = refused?.summary ? `It changes: ${refused.summary}. ` : `${refused?.reason ?? ''} `;
     change = {
-      title: `Accept the new ${name} list`,
-      description: `${reason} Accept it only if the change is expected (e.g. the source was reorganised): the new list is downloaded again and applied without the change check.`,
-      commit: () => api.updateLists([name], false, true),
-      confirmLabel: 'Accept and apply',
+      title: beyond ? `Accept the new ${name} list beyond the hard limit` : `Accept the new ${name} list`,
+      description:
+        what +
+        (beyond
+          ? 'This EXCEEDS THE HARD LIMIT for accepted updates (four /8s / a /20) - accept it only after a known ' +
+            'reorganisation of the source. '
+          : '') +
+        'Accept it only if the change is expected: the list is downloaded again and applied only if it is exactly ' +
+        'the held list (same SHA-256); the entry checks still apply.',
+      commit: () => api.updateLists([name], false, true, beyond),
+      confirmLabel: beyond ? 'Accept beyond the hard limit' : 'Accept and apply',
       destructive: true,
       successText: `The new ${name} list is applied`,
     };
@@ -145,7 +154,7 @@
                         : ''}
                     </div>
                   {:else}<span class="wrap">{item.refused.reason}</span>{/if}
-                  <button type="button" onclick={() => acceptLarge(name, item.refused?.reason ?? '')}>
+                  <button type="button" onclick={() => acceptLarge(name, item.refused)}>
                     Accept new list…
                   </button>
                 {:else if item.error}<Badge text="error" tone="danger" />

@@ -138,13 +138,6 @@ is normal churn.
   One list update runs at a time: a second one started meanwhile (the UI, the CLI) fails at once with "another list
   update is running".
 
-!!! warning "Known limitation: very large reorganisations cannot be accepted"
-    An accepted update may add at most four `/8`s / a `/20` (below). The X4BNet datacenter list exceeded the IPv6
-    limit twice in 2026 (IPv6 added in August: about 1.6 x `/20`; the IPv6 list rebuilt on 2026-10-29: about 2.1 x
-    `/20`). A datacenter list in use from before 2026-10-29 therefore stays held and cannot be accepted either. Until
-    this is resolved, remove `lists/datacenter.txt` and `lists/history/datacenter/` and run `openwaf lists update
-    datacenter`: with no list in use, the download is checked entry by entry only (like a first install).
-
 To look at it or apply it now:
 
 1. The held download is **kept for review**: `deploy/data/backend/lists/<name>.refused.txt` (for example
@@ -166,8 +159,19 @@ To look at it or apply it now:
         at. Look at `<name>.refused.txt` again right before you accept. Binding the acceptance to the reviewed
         content is [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17).
 
-    Even when accepting, a list may not grow by more than four `/8`s
-    (IPv4) or a `/20` (IPv6) at once. A held country database is accepted only for the same version.
+    An accepted update may add at most four `/8`s (IPv4) or a `/20` (IPv6) at once (the hard limit). A held list that
+    adds more - after a reorganisation of the source - needs one more explicit flag: `--accept-large-change NAME
+    --beyond-hard-cap` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
+    show what it changes first ("IPv6: added 2 x /20 ..."); it applies only the held list's exact bytes (same
+    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary. A held
+    country database is accepted only for the same version.
+
+    !!! note "Stuck since the 2026 X4BNet reorganisations"
+        The X4BNet datacenter list added more IPv6 than the hard limit twice in 2026 (IPv6 added in August: about 1.6
+        x `/20`; the IPv6 list rebuilt on 2026-10-29: about 2.1 x `/20`). An installation whose datacenter list in use
+        is from before such a rebuild stays held. Look at the held list once, then accept it:
+        `docker exec openwaf-backend openwaf lists update datacenter --accept-large-change --beyond-hard-cap`.
+        Routine updates apply by themselves again afterwards.
 3. `--force` is something else: it only downloads again even when the source says nothing changed. It never
    accepts a held update.
 

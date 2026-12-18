@@ -31,13 +31,15 @@ All notable changes to this project are documented here. The format is based on
   (`<name>-held.txt`), unless it has too many new entries; `block` always uses the list in use, the last accepted one
   - also when a switch is interrupted. Crawler and relay exemptions never use a held list.
 - One list update at a time (a second one fails at once); a `state.json` of the wrong shape is ignored.
-- **Known limitation:** the X4BNet datacenter list's 2026 reorganisations added more IPv6 than an accepted update may
-  (a `/20`), so a datacenter list in use from before 2026-10-29 cannot be accepted - see
-  [Countries and networks](https://zeeemughal.github.io/openwaf-traefik/guides/countries-networks/#a-held-update) for the workaround.
+- **Accepting beyond the hard limit:** a held list that adds more than four `/8`s / a `/20` (the X4BNet datacenter
+  IPv6 reorganisations of August and October 2026 did) can be accepted with `--accept-large-change NAME
+  --beyond-hard-cap` (REST / UI `beyond_hard_cap`, **Accept beyond the hard limit…**): only the held list's exact
+  bytes (SHA-256), entry checks still applied, the summary shown first and recorded in the audit trail with the
+  SHA-256. Automatic updates never go beyond it. An installation stuck since such a rebuild accepts the held list once.
 - Replayed day by day through the shipped update code (X4BNet, Dec 2025 - Dec 2026, starting afresh after each
   reorganisation of the source): no hold on any routine day - datacenter 0 of 256 + 48 days, VPN 0 of 256 + 123 + 48.
-  The datacenter IPv6 rebuild of 2026-10-29 (about 2.1 x `/20`) stays held, as intended, and beyond the accept limit
-  (the known limitation above).
+  The datacenter IPv6 rebuild of 2026-10-29 (about 2.1 x `/20`) is held, as intended; accepted
+  beyond the hard limit on that day, the 49 routine updates after it applied by themselves (0 holds).
 - **Readable reasons** in `openwaf status`, the UI (**update held**, **held list used in monitor mode**) and the audit
   trail: `IPv6: added ~1.1 x /29 (0.065% of the list), removed ~14 x /29 (0.8% of the list); entries: 22 added, 42
   removed of 54581`. The state's `refused` entry gains `since`, `problem` and `summary` (and `used_by_monitor` in

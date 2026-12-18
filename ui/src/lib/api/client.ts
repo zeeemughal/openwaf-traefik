@@ -231,9 +231,14 @@ export function createApi(options: ApiOptions) {
      * `force` downloads again even when unchanged; `acceptLargeChange` applies the named lists the safety check
      * refused (only on an explicit admin decision - never to make an error go away).
      */
-    updateLists: (names?: ListName[], force = false, acceptLargeChange = false) =>
+    updateLists: (names?: ListName[], force = false, acceptLargeChange = false, beyondHardCap = false) =>
       request<ListsUpdateResult>('POST', '/api/lists/update', {
-        body: { names: names ?? null, force, accept_large_change: acceptLargeChange },
+        body: {
+          names: names ?? null,
+          force,
+          accept_large_change: acceptLargeChange,
+          beyond_hard_cap: beyondHardCap,
+        },
       }),
   };
 }
