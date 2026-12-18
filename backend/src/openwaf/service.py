@@ -304,7 +304,9 @@ class Service:
                 live = generator.rate_keys_in_rules(f.read())
         except OSError:
             live = set()
-        current = {(rule.collection or "resource", generator.rate_key(rule)) for rule in cfg.rate_limits}
+        current: set[tuple[str, str]] = {
+            (rule.collection or "resource", generator.rate_key(rule)) for rule in cfg.rate_limits
+        }
         removed = ratestate.update(state.removed, live | state.keys, current, now)
         return ratestate.State(int(now), current, removed)
 

@@ -71,12 +71,14 @@ def load(state_dir: str) -> State:
         return State()
     if not isinstance(data, dict):
         return State()
-    removed = []
-    for item in data.get("removed") if isinstance(data.get("removed"), list) else []:
+    raw_removed = data.get("removed")
+    raw_keys = data.get("keys")
+    removed: list[Entry] = []
+    for item in raw_removed if isinstance(raw_removed, list) else []:
         pair = _pair([item.get("collection"), item.get("key")]) if isinstance(item, dict) else None
         if pair and isinstance(item.get("removed"), int | float):
             removed.append({"collection": pair[0], "key": pair[1], "removed": int(item["removed"])})
-    keys = {p for p in map(_pair, data.get("keys") if isinstance(data.get("keys"), list) else []) if p}
+    keys = {p for p in map(_pair, raw_keys if isinstance(raw_keys, list) else []) if p}
     applied_at = data.get("applied_at")
     return State(int(applied_at) if isinstance(applied_at, int | float) else 0, keys, removed)
 
@@ -92,12 +94,12 @@ def update(entries: list[Entry], live: set[tuple[str, str]], current: set[tuple[
         by_key[pair] = max(by_key.get(pair, 0), entry["removed"])
     for pair in live - current:
         by_key.setdefault(pair, int(now))
-    kept = [
+    kept: list[Entry] = [
         {"collection": c, "key": k, "removed": removed}
         for (c, k), removed in by_key.items()
         if (c, k) not in current and now - removed < REMOVED_RATE_KEEP
     ]
-    kept.sort(key=lambda e: (-e["removed"], e["collection"], e["key"]))
+    kept.sort(key=lambda e: (-int(e["removed"]), str(e["collection"]), str(e["key"])))
     if len(kept) > MAX_ENTRIES:
         log.warning(
             "rate limits: more than %d rules removed within %d s - the counters of the %d oldest are no longer "
