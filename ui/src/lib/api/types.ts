@@ -79,6 +79,10 @@ export interface ListState {
     summary?: string;
     /** tor / vpn / datacenter in monitor mode use the held list (it only logs); block mode never does */
     used_by_monitor?: boolean;
+    /** monitor mode may use it (it passed the entry rule) */
+    monitor?: boolean;
+    /** age of the list in use (seconds) the check used, frozen while held */
+    age?: number;
   };
   source?: string;
   version?: string;

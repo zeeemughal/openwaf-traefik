@@ -245,7 +245,12 @@ def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config
         f.write("anon: {datacenter: monitor, allow_crawlers: false, allow_relay: false}\n")
     s = svc(basic_config)
     assert s.lists_update()["ok"]
-    rules = lambda: applymod.managed_files(basic_config.rules_dir)["openwaf-lists/datacenter.txt"].decode()  # noqa: E731
+    files = lambda: applymod.managed_files(basic_config.rules_dir)  # noqa: E731
+
+    def rules() -> str:  # the datacenter list the rules load (its own file when it is a held list)
+        now = files()
+        return (now.get("openwaf-lists/datacenter-held.txt") or now["openwaf-lists/datacenter.txt"]).decode()
+
     assert "21.0.0.0/8" not in rules()
 
     served["entries"] = [*accepted, "21.0.0.0/8"]  # held (a /8 more)...
@@ -254,6 +259,7 @@ def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config
     assert held.value.status == 502  # like a failed download: the list in use was kept
     assert held.value.result["lists"]["datacenter"]["held_changed"] and held.value.result["apply"]["ok"]
     assert "21.0.0.0/8" in rules()  # ... and used in monitor mode: it only logs
+    assert "openwaf-lists/datacenter.txt" not in files()  # in its own file (never the name a block rule uses)
     st = s.status()
     assert st["lists"]["datacenter"]["refused"]["used_by_monitor"] is True
     assert any("update held - IPv4: added /8" in w for w in st["warnings"])
@@ -268,3 +274,53 @@ def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config
     with pytest.raises(OpError, match="updates held"):  # still held the next day: block mode keeps the accepted list
         s.lists_update()
     assert "21.0.0.0/8" not in rules()
+
+
+# review of #52, F3: a block rule on disk never points at a held list, also when the switch is interrupted
+class Crash(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("before, after", [("block", "monitor"), ("monitor", "block")])
+def test_an_interrupted_switch_never_blocks_with_a_held_list(basic_config, watcher, monkeypatch, before, after):
+    import gzip
+
+    from openwaf import lists
+
+    with gzip.open(os.path.join(os.path.dirname(__file__), "fixtures", "x4bnet-datacenter-in-use.txt.gz"), "rt") as f:
+        accepted = f.read().split()
+    served = {"entries": accepted}
+
+    def fake(url, method="GET", timeout=0):
+        v6 = url.endswith("ipv6.txt")
+        return "\n".join(e for e in served["entries"] if (":" in e) == v6).encode(), {}
+
+    monkeypatch.setattr(lists, "http_get", fake)
+    conf = basic_config.config_file
+    with open(conf, "a") as f:
+        f.write(f"anon: {{datacenter: {before}, allow_crawlers: false, allow_relay: false}}\n")
+    s = svc(basic_config)
+    assert s.lists_update()["ok"]
+    served["entries"] = [*accepted, "21.0.0.0/8"]
+    with pytest.raises(OpError, match="held"):
+        s.lists_update()
+    with open(conf) as f:
+        text = f.read().replace(f"datacenter: {before}", f"datacenter: {after}")
+    with open(conf, "w") as f:
+        f.write(text)
+    real = applymod._write
+
+    def crashing(rules_dir, relative, data):  # killed after the lists, before the conf files
+        if not relative.startswith("openwaf-lists/"):
+            raise Crash
+        real(rules_dir, relative, data)
+
+    monkeypatch.setattr(applymod, "_write", crashing)
+    with pytest.raises(Crash):
+        s.apply()
+    on_disk = applymod.managed_files(basic_config.rules_dir)
+    confs = b"".join(v for k, v in on_disk.items() if not k.startswith("openwaf-lists/")).decode()
+    for line in confs.splitlines():
+        if "deny" in line and "@ipMatchFromFile" in line and "datacenter" in line:
+            listed = line.split("@ipMatchFromFile ")[1].split('"')[0].rsplit("/", 1)[1]
+            assert listed == "datacenter.txt" and "21.0.0.0/8" not in on_disk[f"openwaf-lists/{listed}"].decode()

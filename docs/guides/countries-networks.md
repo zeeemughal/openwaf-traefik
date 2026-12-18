@@ -97,34 +97,53 @@ Before a new list is used, OpenWAF checks it:
     - adds or removes more than half of the entries (a list that doubles or empties out),
     - removes more than half of an IP version's addresses,
     - adds more address space than half of the list's - at least a `/16` / `/44` - and in any case a `/8` (IPv4) or
-      a `/22` (IPv6) or more. The added space is counted **gross**: a swap (a hosting `/8` removed, a broadband `/8`
-      added) is a change of a `/8`, not of nothing.
+      a `/23` (IPv6) or more. The added space is counted **gross**: a swap (a hosting `/8` removed, a broadband `/8`
+      added) is a change of a `/8`, not of nothing,
+    - adds, compared with the list that was in use 30 days ago, two `/8`s / a `/22` or more (the **30-day budget**:
+      a change split into pieces over several days adds at most that much a month),
+    - holds, within 30 days of a hold, a day's allowance (a `/8` / a `/23`) or more of the space the held update added
+      (a held change does not come back whole or in large pieces; the day's normal churn still applies).
 
     For the country database: more than 10% of the IPv4 addresses moved to other countries.
 
-The limits are calibrated on a year of the X4BNet lists (one download a day): the largest day added 0.92 x `/8` of
-IPv4 to the datacenter list (99% of the days: less than 0.54 x `/8`) and 0.51 x `/24` of IPv6 (IPv6 changes daily
-only since late October 2026). A new provider's IPv6 allocation (typically a `/29`) is normal churn.
+The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
+datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27
+x `/8` in 37 days and 2.15 x `/8` in 90 days. IPv6 changes daily only since late October 2026, so its figures rest on
+46 days: 0.51 x `/24` in a day, 0.74 in a week, 1.56 in 30 days (17 windows), 1.71 in 37. A new provider's IPv6 allocation (typically a `/29`)
+is normal churn.
 
 ### A held update
 
 - **A temporary problem resolves itself.** Every automatic round (daily) compares the new download with the list in
   use again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
-  use, the hold ends too. **An abnormal list that keeps coming back is never applied by itself**: it stays held
-  until you accept it (below) - also a lasting reorganisation of the source, for example a list that gains IPv6 for
-  the first time.
-- **A list in use that is weeks old** because downloads failed or were not made is compared with weeks of churn:
-  the limit for added space grows with its age - x1 for three weeks, then in proportion (x2 at six weeks), never
-  more than four `/8`s / a `/20` (the limit for accepted updates, below). The clock stops when a hold starts: while
-  an update is held, the limit stays as it was at the hold, so waiting never wears a hold down.
-- **Tor, VPN and datacenter in `monitor` mode use the held list** (it only logs, it cannot block anyone); the UI marks
-  it **held list used in monitor mode**. **`block` never uses a held list**: switching such a category to `block`
-  uses the list in use (the last accepted one) - by itself, with the next apply. The crawler and relay exemptions
-  never use a held list.
+  use, the hold ends too. **An abnormal list that keeps coming back - whole or in pieces - is never applied by
+  itself**: it stays held until you accept it (below), also a lasting reorganisation of the source, for example a
+  list that gains IPv6 for the first time.
+- **A list in use that is old** because downloads failed or were not made is compared with more churn: for a list in
+  use more than a week old the limit is two `/8`s / a `/22`, for more than 30 days three `/8`s / a `/21` - never more,
+  however old (the largest 90-day change seen was 2.15 x `/8`). After such a catch-up the 30-day budget counts the
+  outage as part of its window, so the next normal update is not held. While an update is held, the age stays as it was when
+  the hold started, so waiting never wears a hold down; without a valid record of the age (a lost `state.json`, a
+  hold from 0.1.3) the strictest limit applies.
+- **Tor, VPN and datacenter in `monitor` mode use the held list** (it only logs, it cannot block anyone), in its own
+  file (`<name>-held.txt` in the engine's rules); the UI marks it **held list used in monitor mode**. A held list with
+  too many new entries (a list that doubles) is not used. **`block` never uses a held list**: switching such a category
+  to `block` uses the list in use (the last accepted one) - by itself, with the next apply. The crawler and relay
+  exemptions never use a held list.
 - `openwaf status`, the UI and the audit trail show why it is held and what it changes, for example
   `IPv4: added /8, the limit is less than /8 for a list in use 1 day old (IPv4: added /8 (4.1% of the list);
   entries: 1 added, 0 removed of 54581)`. A routine update reads like `IPv6: added ~1.1 x /29 (0.065% of the list),
   removed ~14 x /29 (0.8% of the list)`.
+- The accepted copies for the 30-day budget are kept compressed in `lists/history/<name>/` (about a month of them).
+  One list update runs at a time: a second one started meanwhile (the UI, the CLI) fails at once with "another list
+  update is running".
+
+!!! warning "Known limitation: very large reorganisations cannot be accepted"
+    An accepted update may add at most four `/8`s / a `/20` (below). The X4BNet datacenter list exceeded the IPv6
+    limit twice in 2026 (IPv6 added in August: about 1.6 x `/20`; the IPv6 list rebuilt on 2026-10-29: about 2.1 x
+    `/20`). A datacenter list in use from before 2026-10-29 therefore stays held and cannot be accepted either. Until
+    this is resolved, remove `lists/datacenter.txt` and `lists/history/datacenter/` and run `openwaf lists update
+    datacenter`: with no list in use, the download is checked entry by entry only (like a first install).
 
 To look at it or apply it now:
 
@@ -138,7 +157,8 @@ To look at it or apply it now:
 
     (One or more list names; in the UI: **Accept new list…**; REST / MCP: `accept_large_change`.) This downloads the
     list again and applies it only if it matches the held list **currently** in `<name>.refused.txt` (same
-    SHA-256); a different download is held and stored there instead.
+    SHA-256). A different download is checked like any update: a normal one is applied ("the held list is gone"), an
+    abnormal one is held and stored there instead. Accepting starts the 30-day budget afresh from the accepted list.
 
     !!! warning "Re-check the file right before you accept"
         The automatic update keeps running. If it holds a newer download while you review, it **replaces**

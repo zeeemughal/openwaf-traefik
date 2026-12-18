@@ -26,6 +26,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import csv
+import fcntl
 import gzip
 import hashlib
 import io
@@ -68,21 +69,32 @@ MIN_PREFIX = {4: 8, 6: 16}
 MIN_GEO_PREFIX = {4: 6, 6: 12}
 MAX_CHANGE = 0.5  # share of the entries (added or removed) / addresses (removed) an update may change
 MIN_ENTRY_CHANGE = 20  # ... but always this many entries (small lists, e.g. crawlers, change by a few)
-# address space an update may add (per IP version; a new IP version counts as added): half of the list's addresses,
-# at least ADDED_SPACE_FLOOR (small lists such as the crawler / relay exemptions grow a little), at most
-# ADDED_SPACE_CAP. An admin-accepted update may add up to HARD_ADDED_SPACE_CAP, never more.
+# Address space an update may add, per IP version (a new IP version counts as added), counted GROSS: half of the
+# list's addresses, at least ADDED_SPACE_FLOOR (small lists such as the crawler / relay exemptions grow a little), and
+# always less than the cap of the row of AGE_CAPS for the age of the list in use. An admin-accepted update may add up
+# to HARD_ADDED_SPACE_CAP, never more.
 ADDED_SPACE_FLOOR = {4: 2**16, 6: 2**84}  # a /16, a /44
-# Calibrated on the X4BNet datacenter + VPN lists (Dec 2025 - Dec 2026, one download a day). IPv4: the largest day
-# added 0.92 x /8 (p99 0.54 x /8) - the /8 cap has little margin. IPv6 (steady only since 2026-10-30, 46 days): the
-# largest day 0.51 x /24, 14 / 30 days 1.03 / 1.56 x /24 - a /22 still holds a month of churn before age_factor starts.
-# A /32 cap (0.1.3) held a single provider's /29 allocation.
-ADDED_SPACE_CAP = {4: 2**24, 6: 2**106}  # a /8, a /22
-HARD_ADDED_SPACE_CAP = {4: 2**26, 6: 2**108}  # four /8s, a /20
-# The allowance grows with the age of the list in use (age_factor): x1 up to AGE_STEP_DAYS days, then in proportion.
-# Calibrated like the cap: the gross added IPv4 space of the datacenter list over 14 / 30 / 60 / 90 days was at most
-# 0.98 / 1.11 / 1.80 / 2.15 x /8 (factor at those ages: 1 / 1.43 / 2.86 / 4 - the hard cap).
-AGE_STEP_DAYS = 21
 DAY = 86400
+# Calibrated on the X4BNet datacenter + VPN lists (Dec 2025 - Dec 2026, one download a day; IPv6 changes daily only
+# since 2026-10-30, so the IPv6 figures rest on 46 days). Largest gross added space of the datacenter list over
+# 1 / 7 / 30 / 37 / 90 days: IPv4 0.92 / 0.95 / 1.11 / 1.27 / 2.15 x /8; IPv6 0.51 / 0.74 / 1.56 / 1.71 x /24.
+# A /32 IPv6 cap (0.1.3) held a single provider's /29 allocation. Rows: (age below, caps, multiple of the
+# relative part), up to and including that age; the last row has no limit on the age.
+AGE_CAPS: tuple[tuple[float, dict[int, int], int], ...] = (
+    (7 * DAY, {4: 2**24, 6: 2**105}, 1),  # a list in use up to a week old: a /8, a /23
+    (30 * DAY, {4: 2 * 2**24, 6: 2**106}, 2),  # up to a month (failed downloads): two /8s, a /22
+    (float("inf"), {4: 3 * 2**24, 6: 2**107}, 3),  # older: three /8s, a /21 - never more however old
+)
+ADDED_SPACE_CAP = AGE_CAPS[0][1]  # one day of churn
+HARD_ADDED_SPACE_CAP = {4: 2**26, 6: 2**108}  # four /8s, a /20
+# The rolling budget: an update is also compared with the list that was in use WINDOW_DAYS ago (an accepted copy in
+# <lists>/history/<name>/) and may add less than the 30-day row of AGE_CAPS - so a change split over days ("creep")
+# adds at most that much a month. For COOLING_DAYS after a hold, a list may hold less than one day's allowance of the
+# space held updates added - a held change does not come back whole or in large parts.
+WINDOW_DAYS = 30
+BUDGET_SLACK_DAYS = 7  # the copy compared with was last confirmed up to this long before the window (37 days: 1.27)
+COOLING_DAYS = 30
+HISTORY_DIR = "history"
 # Lists whose held update a category in monitor mode uses (it cannot block anyone); never the exemption lists
 MONITOR_HELD = ("tor", "vpn", "datacenter")
 GEO_MAX_MOVED = 0.1  # share of the country database's IPv4 addresses that may change country in one update
@@ -276,6 +288,17 @@ def _difference(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> list[tupl
     return out
 
 
+def _union(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merged, sorted union of two interval lists."""
+    out: list[tuple[int, int]] = []
+    for first, last in sorted([*a, *b]):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], last))
+        else:
+            out.append((first, last))
+    return out
+
+
 def _widest_prefix(spans: list[tuple[int, int]], version: int) -> int:
     """Prefix length of the widest CIDR block inside the intervals (the unit a change is described in)."""
     bits = 32 if version == 4 else 128
@@ -362,26 +385,29 @@ class Change:
         return "; ".join(parts)
 
 
-def age_factor(age: float) -> float:
-    """How much more space an update may add to a list in use that is `age` seconds old (the time since it was last
-    confirmed current): 1 for up to AGE_STEP_DAYS days, then in proportion - a list that stayed in use for weeks
-    (failed or no downloads) is compared with a download that holds weeks of normal churn. The age stops at the start
-    of a hold (Lists._baseline_age)."""
-    return max(1.0, age / (AGE_STEP_DAYS * DAY))
+def _age_row(age: float) -> tuple[float, dict[int, int], int]:
+    for row in AGE_CAPS:
+        if age <= row[0]:
+            return row
+    return AGE_CAPS[-1]
 
 
 def space_cap(version: int, age: float = 0.0) -> int:
-    """The absolute limit of the added space for a list in use `age` seconds old: an update that adds this much or
-    more is held (ADDED_SPACE_CAP times age_factor, never more than HARD_ADDED_SPACE_CAP)."""
-    return int(min(HARD_ADDED_SPACE_CAP[version], ADDED_SPACE_CAP[version] * age_factor(age)))
+    """The absolute limit of the added space for a list in use `age` seconds old (the time since it was last
+    confirmed current, frozen at the start of a hold): an update that adds this much or more is held (AGE_CAPS)."""
+    return min(HARD_ADDED_SPACE_CAP[version], _age_row(age)[1][version])
 
 
 def added_space_allowed(version: int, size: int, age: float = 0.0) -> int:
     """Addresses an unattended update may add to a list with `size` addresses of this IP version whose list in use is
-    `age` seconds old: half of the list, at least ADDED_SPACE_FLOOR, at most ADDED_SPACE_CAP - times age_factor, but
-    never more than HARD_ADDED_SPACE_CAP."""
-    base = min(ADDED_SPACE_CAP[version], max(ADDED_SPACE_FLOOR[version], MAX_CHANGE * size))
-    return int(min(HARD_ADDED_SPACE_CAP[version], base * age_factor(age)))
+    `age` seconds old: half of the list (at least ADDED_SPACE_FLOOR) times the row's multiple, at most space_cap."""
+    _limit, _caps, times = _age_row(age)
+    return int(min(space_cap(version, age), max(ADDED_SPACE_FLOOR[version], MAX_CHANGE * size) * times))
+
+
+def added_space(before: list[tuple[int, int]], after: list[tuple[int, int]]) -> int:
+    """Gross added addresses from the (merged, sorted) intervals `before` to `after`."""
+    return _size(after) - _overlap(before, after)
 
 
 def _days(age: float) -> str:
@@ -453,37 +479,69 @@ def _countries_moved(old_dir: str, new_dir: str) -> tuple[int, int]:
 
 
 class ChangeRefused(RuntimeError):
-    """An update changes too much to be applied unattended (change_problem): it is held, the list in use is kept.
+    """An update changes too much to be applied unattended (Lists.problem): it is held, the list in use is kept.
     `digest` identifies the held content (SHA-256 of the list; the country database: its version); `problem` why it is
     held and `summary` what it changes (readable, for status / UI / audit); `held_changed`: the held content is new
-    (rules that use held lists for monitoring must be generated again)."""
+    (rules that use held lists for monitoring must be generated again); `age`: the age of the list in use the check
+    used (frozen for the rest of the hold); `monitor`: monitor mode may use the held list (it passed the entry rule)."""
 
     def __init__(
-        self, message: str, digest: str = "", problem: str = "", summary: str = "", held_changed: bool = False
+        self,
+        message: str,
+        digest: str = "",
+        problem: str = "",
+        summary: str = "",
+        held_changed: bool = False,
+        age: float = 0.0,
+        monitor: bool = False,
     ) -> None:
         super().__init__(message)
         self.digest = digest
         self.problem = problem
         self.summary = summary
         self.held_changed = held_changed
+        self.age = age
+        self.monitor = monitor
+
+
+def _when(value: Any, now: float) -> float:
+    """A unix time from the state: 0 unless a positive number not in the future."""
+    when = _number(value)
+    return when if 0 < when <= now else 0.0
 
 
 class Lists:
-    """Lists stored under <data>/lists: <name>.txt, geo/geo.db (lookups), geo/cc/<CC>.txt, state.json."""
+    """Lists stored under <data>/lists: <name>.txt (in use), <name>.refused.txt (held), history/<name>/<time>.txt.gz
+    (accepted copies for the rolling budget), geo/geo.db (lookups), geo/cc/<CC>.txt, state.json."""
 
     def __init__(self, data_dir: str) -> None:
         self.dir = os.path.join(data_dir, "lists")
         self.geo_dir = os.path.join(self.dir, "geo")
         self.state_file = os.path.join(self.dir, "state.json")
+        self.lock_file = os.path.join(self.dir, ".update.lock")
 
     # ---------------------------------------------------------------- state
     def state(self) -> dict[str, Any]:
+        """The state, normalised: {} for a missing, damaged or non-object file; entries that are not objects are
+        dropped, and so is a `refused` that is not an object."""
         try:
             with open(self.state_file) as f:
-                state: dict[str, Any] = json.load(f)
-                return state
+                raw = json.load(f)
         except (OSError, ValueError):
             return {}
+        if not isinstance(raw, dict):
+            return {}
+        state: dict[str, Any] = {}
+        for name, item in raw.items():
+            if isinstance(item, dict):
+                if "refused" in item and not isinstance(item["refused"], dict):
+                    item = {k: v for k, v in item.items() if k != "refused"}
+                state[name] = item
+        return state
+
+    def _item(self, name: str) -> dict[str, Any]:
+        item: dict[str, Any] = self.state().get(name) or {}
+        return item
 
     def _save_state(self, state: dict[str, Any]) -> None:
         os.makedirs(self.dir, exist_ok=True)
@@ -509,45 +567,216 @@ class Lists:
         return os.path.join(self.dir, name + ".refused.txt")
 
     def held_text(self, name: str) -> str | None:
-        """The held update of a MONITOR_HELD list (tor, vpn, datacenter), None if there is none: exactly the content
-        whose SHA-256 the state records (a leftover or changed file is never used). The generator uses it only for a
-        category in monitor mode - it cannot block anyone; block mode always uses the list in use (text), the last
-        accepted one."""
+        """The held update of a MONITOR_HELD list (tor, vpn, datacenter) that monitor mode may use, None if there is
+        none: exactly the content whose SHA-256 the state records (a leftover or changed file is never used), checked
+        by sane() at download, and only when it passed the entry rule (`monitor` - a list that doubles or more is never
+        loaded). The generator uses it only for a category in monitor mode - it cannot block anyone; block mode always
+        uses the list in use (text), the last accepted one."""
         if name not in MONITOR_HELD:
             return None
-        digest = ((self.state().get(name) or {}).get("refused") or {}).get("sha256")
+        refused = self._item(name).get("refused") or {}
+        digest = refused.get("sha256")
+        if not digest or refused.get("monitor") is not True:
+            return None
         try:
             with open(self.refused_path(name)) as f:
                 text = f.read()
         except OSError:
             return None
-        if not text or not digest or hashlib.sha256(text.encode()).hexdigest() != digest:
+        if not text or hashlib.sha256(text.encode()).hexdigest() != digest:
             return None
         return text
 
     def _baseline_age(self, name: str) -> float:
         """Seconds since the list in use was last confirmed current (a download applied it or was identical to it):
-        grows while downloads fail or are not made (a stale baseline). The clock stops when a hold starts: while an
-        update is held the age - and so the allowance - stays as it was at the hold, so a held update never applies
-        just because time passes (only a normal download, the source going back to the list in use, or an admin's
-        accept end a hold). Missing state: the file's age."""
-        item = self.state().get(name) or {}
-        when = _number(item.get("updated"))
-        if not when:
-            try:
-                when = os.path.getmtime(self.path(name))
-            except OSError:
-                return 0.0
-        held_since = _number((item.get("refused") or {}).get("since"))
-        return max(0.0, (held_since or time.time()) - when)
+        grows while downloads fail or are not made (a stale baseline). While an update is held, the age recorded when
+        the hold started is used (frozen), so a held update never applies just because time passes. Never wider when
+        unsure: 0 for a hold without a valid recorded age (e.g. one from 0.1.3), and 0 without a valid `updated` (a
+        lost state.json) - never the file's age."""
+        item = self._item(name)
+        refused = item.get("refused")
+        if refused:
+            age = refused.get("age")
+            return float(age) if isinstance(age, (int, float)) and 0 <= age < 10000 * DAY else 0.0
+        now = time.time()
+        when = _when(item.get("updated"), now)
+        return now - when if when else 0.0
 
-    def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool]:
-        """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed): an
+    # ---------------------------------------------------------------- accepted copies (rolling budget)
+    def _history_dir(self, name: str) -> str:
+        return os.path.join(self.dir, HISTORY_DIR, name)
+
+    def _snapshots(self, name: str) -> list[tuple[int, str]]:
+        """(time applied, path) of the accepted copies of a list, oldest first."""
+        directory = self._history_dir(name)
+        out = []
+        with contextlib.suppress(OSError):
+            for file in os.listdir(directory):
+                stem = file.removesuffix(".txt.gz")
+                if stem != file and stem.isdigit():
+                    out.append((int(stem), os.path.join(directory, file)))
+        return sorted(out)
+
+    def _add_snapshot(self, name: str, text: str, when: int, reset: bool = False) -> None:
+        """Keep an accepted copy (applied at `when`); `reset` (an admin accepted it): the only copy from now on."""
+        directory = self._history_dir(name)
+        os.makedirs(directory, exist_ok=True)
+        if reset:
+            for _when_applied, path in self._snapshots(name):
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            with contextlib.suppress(OSError):
+                os.remove(self._confirmed_path(name))
+        path = os.path.join(directory, f"{when}.txt.gz")
+        with open(path + ".tmp", "wb") as f:
+            f.write(gzip.compress(text.encode(), mtime=0))
+        os.replace(path + ".tmp", path)
+
+    def _prune(self, name: str, keep_from: float) -> None:
+        """Remove the copies older than the newest one applied at or before `keep_from`."""
+        snapshots = self._snapshots(name)
+        older = [s for s in snapshots if s[0] <= keep_from]
+        for _when_applied, path in older[:-1]:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+    def _reference(self, name: str, at: float) -> tuple[int, dict[int, list[tuple[int, int]]]] | None:
+        """(time applied, intervals) of the accepted copy that was in use at `at` (the newest applied at or before
+        it; a younger history: the oldest copy). None without a readable copy."""
+        snapshots = self._snapshots(name)
+        if not snapshots:
+            return None
+        older = [s for s in snapshots if s[0] <= at]
+        applied, path = older[-1] if older else snapshots[0]
+        try:
+            with gzip.open(path, "rt") as f:
+                entries = f.read().split()
+            return applied, {v: _intervals(entries, v) for v in (4, 6)}
+        except (OSError, ValueError, EOFError):
+            log.warning("%s: the accepted copy %s is not readable", name, path)
+            return None
+
+    def problem(self, name: str, old: list[str], new: list[str]) -> tuple[str, float]:
+        """(why the update from the list in use `old` to `new` is held - "" = fine, the age of the list in use the
+        check used). Three checks:
+        - against the list in use (change_problem, with its age - frozen during a hold);
+        - the rolling budget: against the accepted copy in use WINDOW_DAYS ago, with the allowance of the time since
+          that copy was last confirmed current (the 30-day row up to BUDGET_SLACK_DAYS beyond, then the long-gap
+          row - so a list that caught up after a long outage is not held the next day);
+        - for COOLING_DAYS after a hold: the new list may hold less than one day's allowance of the space held
+          updates added (a held change does not come back whole or in large parts)."""
+        age = self._baseline_age(name)
+        problem = change_problem(old, new, age)
+        if problem or not old:
+            return problem, age
+        item = self._item(name)
+        now = time.time()
+        held_since = _when((item.get("refused") or {}).get("since"), now)
+        clock = held_since or now  # frozen during a hold: the reference does not move on
+        before = {v: _intervals(old, v) for v in (4, 6)}
+        after = {v: _intervals(new, v) for v in (4, 6)}
+        if not self._snapshots(name):  # an install from before 0.1.4: the list in use is the first copy
+            self._add_snapshot(name, "".join(e + "\n" for e in old), int(now))
+        reference = self._reference(name, clock - WINDOW_DAYS * DAY)
+        if reference is None:  # a damaged history never widens the limit: hold until an admin accepts
+            return f"the accepted copies in {self._history_dir(name)} are not readable (the 30-day budget)", age
+        applied, ref = reference
+        if ref != before:
+            # unknown confirmation time: the strict (30-day) row
+            confirmed = self._confirmed(name).get(applied, clock)
+            elapsed = clock - confirmed
+            window = WINDOW_DAYS * DAY if elapsed <= (WINDOW_DAYS + BUDGET_SLACK_DAYS) * DAY else elapsed
+            for version in (4, 6):
+                size = _size(ref[version])
+                added = added_space(ref[version], after[version])
+                allowed = added_space_allowed(version, size, window)
+                if added > allowed or added >= space_cap(version, window):
+                    since = time.strftime("%Y-%m-%d", time.gmtime(applied))
+                    return (
+                        f"IPv{version}: added {describe_space(added, version)} compared with the list in use "
+                        f"{WINDOW_DAYS} days ago (in use since {since}), the limit is less than "
+                        f"{describe_space(allowed or 1, version)} (the 30-day budget)",
+                        age,
+                    )
+        suspect = self._suspect(name)  # a held change coming back, whole or in large parts, stays held
+        for version in (4, 6):
+            present = _overlap(after[version], suspect.get(version, []))
+            allowed = added_space_allowed(version, _size(before[version]), 0.0)
+            if present and (present > allowed or present >= space_cap(version, 0.0)):
+                return (
+                    f"IPv{version}: holds {describe_space(present, version)} of the space held on "
+                    f"{time.strftime('%Y-%m-%d', time.gmtime(self._cooling(name)))}, the limit is less than "
+                    f"{describe_space(allowed or 1, version)} (a held change does not come back in large parts for "
+                    f"{COOLING_DAYS} days after the last hold)",
+                    age,
+                )
+        return "", age
+
+    def _confirmed_path(self, name: str) -> str:
+        return os.path.join(self._history_dir(name), "confirmed.json")
+
+    def _confirmed(self, name: str) -> dict[int, float]:
+        """{time applied: last confirmed current} of the accepted copies that were replaced."""
+        try:
+            with open(self._confirmed_path(name)) as f:
+                raw = json.load(f)
+            return {int(k): float(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _set_confirmed(self, name: str, applied: int, confirmed: float) -> None:
+        known = {t: c for t, c in self._confirmed(name).items() if t in {s[0] for s in self._snapshots(name)}}
+        known[applied] = confirmed
+        os.makedirs(self._history_dir(name), exist_ok=True)
+        path = self._confirmed_path(name)
+        with open(path + ".tmp", "w") as f:
+            json.dump({str(t): c for t, c in known.items()}, f)
+        os.replace(path + ".tmp", path)
+
+    def _suspect_path(self, name: str) -> str:
+        return os.path.join(self._history_dir(name), "held-space.json.gz")
+
+    def _cooling(self, name: str) -> float:
+        """The time of the last hold while it is less than COOLING_DAYS ago, else 0."""
+        now = time.time()
+        since = _when((self._item(name).get("cooling") or {}).get("since"), now)
+        return since if since and now < since + COOLING_DAYS * DAY else 0.0
+
+    def _suspect(self, name: str) -> dict[int, list[tuple[int, int]]]:
+        """The space held updates added (beyond the list in use), while cooling off; {} otherwise."""
+        if not self._cooling(name):
+            return {}
+        try:
+            with gzip.open(self._suspect_path(name), "rt") as f:
+                raw = json.load(f)
+            return {int(v): [(int(a, 16), int(b, 16)) for a, b in spans] for v, spans in raw.items()}
+        except (OSError, ValueError, EOFError, TypeError, AttributeError):
+            return {}
+
+    def _hold_space(self, name: str, old: list[str], new: list[str]) -> None:
+        """Remember the space a held update adds (with what earlier holds added while cooling off)."""
+        spans = self._suspect(name)
+        for version in (4, 6):
+            added = _difference(_intervals(new, version), _intervals(old, version))
+            spans[version] = _union(spans.get(version, []), added)
+        os.makedirs(self._history_dir(name), exist_ok=True)
+        path = self._suspect_path(name)
+        data = {str(v): [[f"{a:x}", f"{b:x}"] for a, b in spans[v]] for v in (4, 6)}
+        with open(path + ".tmp", "wb") as f:
+            f.write(gzip.compress(json.dumps(data).encode(), mtime=0))
+        os.replace(path + ".tmp", path)
+
+    def _forget_holds(self, name: str) -> None:
+        with contextlib.suppress(OSError):
+            os.remove(self._suspect_path(name))
+
+    def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool, str]:
+        """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed, note): an
         unchanged list is not rewritten. Raises RuntimeError (the list in use is kept) for a list that is too small,
-        too wide after merging or too different from the one in use (ChangeRefused: the refused list is kept in
+        too wide after merging or too different (Lists.problem; ChangeRefused: the held list is kept in
         <name>.refused.txt with its SHA-256 in the state, for an admin to look at). `accept_large_change` applies
-        exactly that refused list - a download with other content is refused again - and never one that adds more
-        than HARD_ADDED_SPACE_CAP."""
+        the held list stored now - a download with other content is checked like any update (normal: applied, with a
+        `note`) - and never one that adds more than HARD_ADDED_SPACE_CAP; it starts the history afresh."""
         source = ANON_SOURCES[name]
         entries: list[str] = []
         for url in source["urls"]:
@@ -567,21 +796,24 @@ class Lists:
         if old_text == text:  # also ends a hold (the source went back to the list in use)
             with contextlib.suppress(OSError):
                 os.remove(self.refused_path(name))
-            return len(entries), False
+            return len(entries), False, ""
         old = old_text.split() if old_text else []
         digest = hashlib.sha256(text.encode()).hexdigest()
-        refused = (self.state().get(name) or {}).get("refused") or {}
-        if accept_large_change and refused.get("sha256"):  # nothing refused: an ordinary update
-            if refused["sha256"] != digest:
-                self._refuse(name, text, digest, "the list changed since it was held - look at the new one", old,
-                             entries)  # fmt: skip
+        refused = self._item(name).get("refused") or {}
+        accepted, note = False, ""
+        if accept_large_change and refused.get("sha256") == digest:
             problem = hard_problem(old, entries)
             if problem:
                 raise RuntimeError(f"{name}: {problem} - not applied")
+            accepted = True
         else:
-            problem = change_problem(old, entries, self._baseline_age(name))
+            problem, age = self.problem(name, old, entries)
             if problem:
-                self._refuse(name, text, digest, problem, old, entries)
+                if accept_large_change and refused.get("sha256"):
+                    problem = f"the list changed since it was held - look at the new one: {problem}"
+                self._refuse(name, text, digest, problem, old, entries, age)
+            if accept_large_change and refused.get("sha256"):
+                note = "the held list is gone (the source moved on); this download is normal and was applied"
         with contextlib.suppress(OSError):
             os.remove(self.refused_path(name))
         os.makedirs(self.dir, exist_ok=True)
@@ -589,27 +821,41 @@ class Lists:
         with open(tmp, "w") as f:
             f.write(text)
         os.replace(tmp, self.path(name))
-        return len(entries), True
+        now = int(time.time())
+        snapshots = self._snapshots(name)
+        if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
+            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
+        self._add_snapshot(name, text, now, reset=accepted or not old)
+        if accepted:
+            self._forget_holds(name)
+        self._prune(name, now - (WINDOW_DAYS + 1) * DAY)
+        return len(entries), True, note
 
-    def _refuse(self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str]) -> NoReturn:
+    def _refuse(
+        self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str], age: float
+    ) -> NoReturn:
         """Keep the held list for review and raise ChangeRefused (Lists.update records it in the state). The next
         download is checked again: a normal one applies by itself."""
-        previous = ((self.state().get(name) or {}).get("refused") or {}).get("sha256")
+        previous = (self._item(name).get("refused") or {}).get("sha256")
         os.makedirs(self.dir, exist_ok=True)
         tmp = self.refused_path(name) + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
         os.replace(tmp, self.refused_path(name))
-        summary = Change(old, new).summary()
-        used = " (monitor mode uses it; block mode keeps the list in use)" if name in MONITOR_HELD else ""
+        self._hold_space(name, old, new)
+        change = Change(old, new)
+        monitor = name in MONITOR_HELD and change.added_entries <= max(MAX_CHANGE * len(old), MIN_ENTRY_CHANGE)
+        used = " (monitor mode uses it; block mode keeps the list in use)" if monitor else ""
         raise ChangeRefused(
-            f"{name}: update held - {problem} ({summary}); the list in use is kept and the next download is checked "
-            f"again. The held list is in {self.refused_path(name)}{used}; if the change is expected, accept exactly "
-            f"that list with `openwaf lists update --accept-large-change {name}`",
+            f"{name}: update held - {problem} ({change.summary()}); the list in use is kept and the next download is "
+            f"checked again. The held list is in {self.refused_path(name)}{used}; if the change is expected, accept "
+            f"the list stored there with `openwaf lists update --accept-large-change {name}`",
             digest,
             problem,
-            summary,
+            change.summary(),
             previous != digest,
+            age,
+            monitor,
         )
 
     # ---------------------------------------------------------------- country database
@@ -809,8 +1055,22 @@ class Lists:
     ) -> dict[str, Any]:
         """Update the given lists (default: all). Returns {name: result}; errors are reported per list. `force`:
         download even when unchanged (country database); `accept_large_change`: apply an update the change check
-        refuses (an admin looked at it). A refusal is kept in the state (`refused`) until a later update applies."""
+        held (an admin looked at it). A hold is kept in the state (`refused`) until a later update applies. One update
+        at a time (a lock file in the lists directory): a second one meanwhile fails at once for every list."""
         names = list(names or ["geo", *ANON_SOURCES])
+        os.makedirs(self.dir, exist_ok=True)
+        with open(self.lock_file, "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                busy = "another list update is running - try again when it is done"
+                return {name: {"error": busy, "updated": False} for name in names}
+            try:
+                return self._update(names, geo_source, force, accept_large_change)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _update(self, names: list[str], geo_source: str, force: bool, accept_large_change: bool) -> dict[str, Any]:
         state = self.state()
         out: dict[str, Any] = {}
         for name in names:
@@ -822,11 +1082,18 @@ class Lists:
                                     "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
                     out[name] = result
                 elif name in ANON_SOURCES:
-                    count, changed = self.update_anon(name, accept_large_change)
-                    was_held = bool((state.get(name) or {}).get("refused"))
-                    state[name] = {"entries": count, "updated": int(time.time()), "error": ""}
+                    count, changed, note = self.update_anon(name, accept_large_change)
+                    previous = state.get(name) or {}
+                    now = int(time.time())
+                    state[name] = {"entries": count, "updated": now, "error": ""}
+                    cooling = _when((previous.get("cooling") or {}).get("since"), now)
+                    accepted = accept_large_change and changed and not note
+                    if cooling and now < cooling + COOLING_DAYS * DAY and not accepted:
+                        state[name]["cooling"] = {"since": int(cooling)}  # a hold ended: parts of it stay held
                     out[name] = {"entries": count, "updated": changed}
-                    if was_held:  # the hold ended: rules that used the held list for monitoring change too
+                    if note:
+                        out[name]["note"] = note
+                    if previous.get("refused"):  # the hold ended: rules that used the held list change too
                         out[name]["held_changed"] = True
                 else:
                     raise RuntimeError(f"unknown list {name!r} (known: geo, {', '.join(ANON_SOURCES)})")
@@ -836,10 +1103,18 @@ class Lists:
                 out[name] = {"error": str(error), "updated": False}
                 if isinstance(error, ChangeRefused):
                     now = int(time.time())
-                    since = (state[name].get("refused") or {}).get("since") or now  # held since (until applied)
-                    state[name]["refused"] = {"time": now, "since": since, "reason": str(error),
+                    previous = state[name].get("refused") or {}
+                    since = _when(previous.get("since"), now) or now  # held since (until an update applies)
+                    if previous:  # still held: the age stays frozen (0 for a hold without one, e.g. from 0.1.3)
+                        age = previous.get("age")
+                        age = age if isinstance(age, (int, float)) and age >= 0 else 0
+                    else:
+                        age = int(error.age)
+                    state[name]["refused"] = {"time": now, "since": int(since), "age": age, "reason": str(error),
                                               "sha256": error.digest, "problem": error.problem,
-                                              "summary": error.summary}  # fmt: skip
+                                              "summary": error.summary, "monitor": error.monitor}  # fmt: skip
+                    if name in ANON_SOURCES:
+                        state[name]["cooling"] = {"since": now}  # the last hold: cooling off from here
                     out[name].update(held=True, held_changed=error.held_changed)
                 log.error("%s: %s", name, error)
         self._save_state(state)

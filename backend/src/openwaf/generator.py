@@ -399,12 +399,14 @@ def anon_rules(build: _Build) -> list[str]:
     for cat, action in cats:
         # monitor mode may use a held update (it only logs); block mode always uses the list in use, the last one
         # accepted - switching a category to block reverts to it (lists.MONITOR_HELD)
-        text = (build.ctx.held_list_text(cat) if action == "monitor" else None) or build.ctx.list_text(cat)
+        held = build.ctx.held_list_text(cat) if action == "monitor" else None
+        text = held or build.ctx.list_text(cat)
         if not text:
             raise GenerateError(
                 f"anon.{cat} is on but the {cat} list has not been downloaded yet - run `openwaf lists update`"
             )
-        paths[cat] = build.list_file(f"{cat}.txt", text)
+        # a held list has its own file: a block rule on disk (e.g. mid-switch) never points at held content
+        paths[cat] = build.list_file(f"{cat}-held.txt" if held else f"{cat}.txt", text)
     skips = BLOCKS["anon_skips"]
     n = 1
     out = ["SecMarker OPENWAF_ANON_BEGIN", *exempt_skip(build, skips.id(n), "OPENWAF_ANON_END")]

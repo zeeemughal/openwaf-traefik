@@ -8,23 +8,36 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 - **List updates are automatic for normal churn; only abnormal ones are held.** 0.1.3 refused routine X4BNet
   datacenter updates because one new provider's IPv6 `/29` allocation exceeded the IPv6 limit of a `/32`, so lists
-  went stale. The limits are now calibrated on a year of the X4BNet datacenter + VPN lists (largest day: 0.92 x `/8`
-  IPv4, 0.51 x `/24` IPv6): an update is held when it adds a `/8` (IPv4) or a `/22` (IPv6) or more, or more than half
-  of the list's space (at least `/16` / `/44`); added space is still counted gross (a swapped `/8` is held). The
-  entry rule (more than half added or removed), the address removal rule, `/8` / `/16` entry widths and the hard
-  limits for accepted updates (four `/8`s / a `/20`) are unchanged. Replayed day by day over that year (the list in
-  use frozen while held), 0.1.4 holds neither list on a routine day; 0.1.3 held the datacenter list from the first
-  routine IPv6 change after 2026-10-30. Still held: the source's own reorganisations (IPv6 added to both lists in
-  August 2026, the datacenter IPv6 list rebuilt in October 2026).
+  went stale. The limits are now calibrated on a year of the X4BNet datacenter + VPN lists (largest gross added space
+  of the datacenter list: IPv4 0.92 x `/8` in a day, 1.11 in 30 days, 1.27 in 37, 2.15 in 90; IPv6 - changing daily
+  only since 2026-10-30, so these rest on **46 days** of data - 0.51 x `/24` in a day, 1.56 in 30 days). An update is
+  held when it adds, compared with the list in use, a `/8` (IPv4) or a `/23` (IPv6) or more, or more than half of the
+  list's space (at least `/16` / `/44`); added space is still counted gross (a swapped `/8` is held). The entry rule
+  (more than half added or removed), the address removal rule, `/8` / `/16` entry widths and the hard limits for
+  accepted updates (four `/8`s / a `/20`) are unchanged.
+- **A 30-day budget against changes split into pieces**: an update is also held when it adds two `/8`s / a `/22` or
+  more compared with the list in use 30 days ago (accepted copies kept compressed in `lists/history/<name>/`), and,
+  for 30 days after a hold, when the list would hold a day's allowance or more of the held space - a held change does
+  not come back whole or in large pieces, while the day's routine churn still applies.
 - **A held update is checked again with every download**: the list in use stays, and the next normal download is
-  applied by itself (also when the source goes back to the list in use). An abnormal list that keeps coming back is
-  never applied by itself - only `--accept-large-change` (bound to its SHA-256) applies it. The limit for added
-  space grows with the age of the list in use when downloads failed or were not made (x1 for three weeks, then in
-  proportion, at most the hard limits), so a stale list is not held for normal churn; the clock stops when a hold
-  starts, so waiting never wears a hold down.
-- **Tor / VPN / datacenter in `monitor` mode use a held list** (it only logs); `block` always uses the list in use,
-  the last accepted one - switching a category to `block` uses it with the next apply. Crawler and relay exemptions
-  never use a held list.
+  applied by itself (also when the source goes back to the list in use). An abnormal list that keeps coming back,
+  whole or in pieces, is never applied by itself - only `--accept-large-change` applies it (the held list stored at
+  that moment - re-check it right before, [issue #17](https://github.com/zeeemughal/openwaf-traefik/issues/17)). If
+  the source has moved on to a normal list meanwhile, accepting applies that one ("the held list is gone"). A list in
+  use that is old because downloads failed gets more room - two `/8`s / a `/22` after a week, three `/8`s / a `/21`
+  after a month, never more - and the age stops when a hold starts (a lost `state.json` or a hold from 0.1.3 gets the
+  strictest limit), so waiting never wears a hold down.
+- **Tor / VPN / datacenter in `monitor` mode use a held list** (it only logs) in its own rules file
+  (`<name>-held.txt`), unless it has too many new entries; `block` always uses the list in use, the last accepted one
+  - also when a switch is interrupted. Crawler and relay exemptions never use a held list.
+- One list update at a time (a second one fails at once); a `state.json` of the wrong shape is ignored.
+- **Known limitation:** the X4BNet datacenter list's 2026 reorganisations added more IPv6 than an accepted update may
+  (a `/20`), so a datacenter list in use from before 2026-10-29 cannot be accepted - see
+  [Countries and networks](https://zeeemughal.github.io/openwaf-traefik/guides/countries-networks/#a-held-update) for the workaround.
+- Replayed day by day through the shipped update code (X4BNet, Dec 2025 - Dec 2026, starting afresh after each
+  reorganisation of the source): no hold on any routine day - datacenter 0 of 256 + 48 days, VPN 0 of 256 + 123 + 48.
+  The datacenter IPv6 rebuild of 2026-10-29 (about 2.1 x `/20`) stays held, as intended, and beyond the accept limit
+  (the known limitation above).
 - **Readable reasons** in `openwaf status`, the UI (**update held**, **held list used in monitor mode**) and the audit
   trail: `IPv6: added ~1.1 x /29 (0.065% of the list), removed ~14 x /29 (0.8% of the list); entries: 22 added, 42
   removed of 54581`. The state's `refused` entry gains `since`, `problem` and `summary` (and `used_by_monitor` in
