@@ -28,6 +28,7 @@ from . import countries, exempt, ruleids
 from .choices import DEFAULT_ARGS, DEFAULT_BODY_BYTES
 from .config import HOST_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
 from .config import custom_rule_patterns as config_patterns
+from .engine_files import MULTIPART_SCRIPT, SUPPORT_FILES
 from .ruleids import BLOCKS
 from .sites import domains_for, matches, site_hosts
 from .util import esc, rx_escape
@@ -42,7 +43,8 @@ AFTER = "openwaf-after.conf"
 # reads it
 GATE = "openwaf-gate.conf"
 GATE_NO_KEY = "^no-engine-key-yet$"  # matches no SHA-1: every request is refused (also engine/waf-vhosts.conf)
-CONF_FILES = (CONFIG_FILE, BEFORE, AFTER, GATE)
+# every file OpenWAF owns in the rules dir besides the lists: the rule files and their support files (engine_files)
+CONF_FILES = (CONFIG_FILE, BEFORE, AFTER, GATE, *SUPPORT_FILES)
 DEFAULT_LISTS_PATH = "/etc/modsecurity.d/owasp-crs/plugins/" + LISTS_DIR
 CUSTOM_MARKER = "# ---- custom rules ----"  # custom rules are appended after this line, last in openwaf-before.conf
 PRIVATE_NETS = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1", "fc00::/7"]
@@ -753,6 +755,34 @@ def _deny_or_log(
     )
 
 
+MULTIPART_TAGS = "tag:'openwaf',tag:'openwaf/multipart'"
+MULTIPART_MSG = "Multipart: file part with an empty file name carries data"
+MULTIPART_FLAG = "TX:OPENWAF_MULTIPART"
+
+
+def multipart_rules(build: _Build) -> list[str]:
+    """ModSecurity treats every multipart part with a `filename` parameter as a file: its content is not a field and
+    the CRS does not inspect it. Several frameworks read a part with an EMPTY file name as an ordinary form field, and
+    browsers send such a part only for a file input left empty, without content. So a file part whose file name is
+    empty must be empty: openwaf-multipart.lua (engine_files) matches every part's Content-Disposition with its size;
+    block mode refuses (400), monitor mode logs. Phase 2, before the CRS rules; the Lua script only runs for a body
+    with file parts. engine/rules/openwaf-before.conf has the same check (block only)."""
+    return [
+        f'SecRule &FILES "@eq 0" "id:{ruleids.MULTIPART_SKIP},phase:2,t:none,pass,nolog,skip:1"',
+        f'SecRuleScript {MULTIPART_SCRIPT} "id:{ruleids.MULTIPART_CHECK},phase:2,t:none,pass,nolog"',
+        *_deny_or_log(
+            ruleids.MULTIPART_EMPTY_NAME,
+            ruleids.MULTIPART_EMPTY_NAME_MONITOR,
+            [(MULTIPART_FLAG, "@rx .", "t:none")],
+            400,
+            MULTIPART_MSG,
+            "%{MATCHED_VAR}",
+            MULTIPART_TAGS,
+            phase=2,
+        ),
+    ]
+
+
 def site_limit(cfg: Config, name: str, field_name: str) -> int:
     """A site's limit before its path rules: its own, else the global one (never a wildcard site's: _site_conds)."""
     return int(getattr(cfg.sites[name].limits, field_name) or getattr(cfg.limits, field_name))
@@ -1080,6 +1110,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         *rate_rules(build),
         *site_rules(build),
         *limit_rules(build),
+        *multipart_rules(build),
         *scoped_exclusions,
     ]
     if cfg.custom_rules.strip():  # validated: plain Sec* rule directives only
@@ -1092,6 +1123,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"
     build.files[GATE] = gate_conf(engine_key_digests(build.ctx))
+    build.files.update(SUPPORT_FILES)
     return build.files
 
 

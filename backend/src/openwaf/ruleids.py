@@ -59,6 +59,12 @@ LIMIT_NO_CL_MONITOR = 4109017
 LIMIT_PARSE_ARGS_MONITOR = 4109018  # monitor mode: over the engine's field ceiling (logged; 200002 removed)
 LIMIT_PARSE_MONITOR = 4109019  # monitor mode: any other body parse error (logged; 200002 removed)
 UI_API = 4109020  # the web UI's signed-in API requests on its public domain (generator.ui_api_rule)
+# multipart file parts with an empty file name must be empty (generator.multipart_rules; the same ids in the
+# engine-only engine/rules/openwaf-before.conf)
+MULTIPART_SKIP = 4109021  # no file parts: skip the check (no Lua run)
+MULTIPART_CHECK = 4109022  # SecRuleScript openwaf-multipart.lua -> tx.openwaf_multipart
+MULTIPART_EMPTY_NAME = 4109023  # -> 400
+MULTIPART_EMPTY_NAME_MONITOR = 4109024
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)

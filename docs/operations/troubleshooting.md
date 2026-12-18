@@ -74,7 +74,7 @@ docker compose logs --tail 50 openwaf-engine
 - **Engine on another network:** Traefik and `openwaf-engine` must share a network (`TRAEFIK_NETWORK` in `.env`).
   Re-run `./detect-network.sh <network>` and `docker compose up -d`.
 - **Engine does not start:** usually missing rule files or permissions. `ls -l data/rules` must show the three
-  `openwaf-*.conf` files owned by `999`. Fix: `sudo cp -n ../engine/rules/*.conf data/rules/ && sudo chown -R 999:999 data`
+  `openwaf-*.conf` files owned by `999`. Fix: `sudo cp -n ../engine/rules/* data/rules/ && sudo chown -R 999:999 data`
   (`-n` keeps the files the backend generated), then `docker compose up -d` and `docker exec openwaf-backend openwaf apply`.
 - **Slow engine:** the plugin waits `timeoutMillis` (2 s) and then answers `502`.
 - **While the engine is being re-created** (`--force-recreate`, an upgrade) sites answer `502` or `504` for a few

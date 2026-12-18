@@ -118,11 +118,12 @@ def _write(rules_dir: str, relative: str, data: bytes) -> None:
 
 
 def write_files(rules_dir: str, new: Files, old: Files, exact: bool = False) -> list[str]:
-    """Swap to `new`; `old` is what is there now. Lists first, conf files last, then stale lists are removed. With
-    exact=True (rollback) every managed file not in `new` is removed, conf files included, so the previous set is
-    restored exactly. Returns the changed paths."""
+    """Swap to `new`; `old` is what is there now. Lists and support files (a Lua script) first, conf files last
+    (the engine's watcher never loads a .conf before what it uses), then stale lists are removed. With exact=True
+    (rollback) every managed file not in `new` is removed, conf files included, so the previous set is restored
+    exactly. Returns the changed paths."""
     changed = []
-    for relative in sorted(new, key=lambda r: (not r.startswith(LISTS_DIR + "/"), r)):  # lists first, then confs
+    for relative in sorted(new, key=lambda r: (r.endswith(".conf"), r)):  # lists and support files, then confs
         if old.get(relative) != new[relative]:
             _write(rules_dir, relative, new[relative])
             changed.append(relative)

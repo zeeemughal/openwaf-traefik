@@ -144,9 +144,13 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
 
 - The non-file size of a multipart body is `Content-Length` minus the file parts, so it includes the multipart
   framing (about 150 bytes per part).
-- Data sent as a file part (with a `filename`, also an empty one: `filename=""`) counts as a file: it is not limited
-  by `body_bytes` and the engine does not inspect it as a field - the same as before. Some app frameworks read a
-  part with an empty filename as an ordinary field.
+- Data sent as a file part (a part with a `filename`) counts as a file: it is not limited by `body_bytes` and the
+  engine does not inspect it as a field.
+- **A file part with an empty file name must be empty** (since 0.1.4). Browsers send `filename=""` only for a file
+  input left empty, and then without content; some app frameworks read such a part as an ordinary form field. A
+  part whose `filename` or `filename*` is empty and that carries data is refused with `400` (rule `4109023`, log
+  category **Protocol violation**); monitor mode logs it (`4109024`). The engine checks it with a small Lua script
+  next to the rule files (`openwaf-multipart.lua`, written by `openwaf apply`).
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
   rule (200002) before the size check.
 - The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart

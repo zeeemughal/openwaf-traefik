@@ -62,7 +62,7 @@ stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an att
     docker run --rm -v "$PWD/run/dynamic:/d" "$HELPER_IMAGE" rm -rf /d/openwaf >/dev/null 2>&1
   fi
   rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
-  cp ../../engine/rules/*.conf run/rules/ && cp dynamic/*.yml run/dynamic/
+  cp ../../engine/rules/* run/rules/ && cp dynamic/*.yml run/dynamic/
   mkdir -p run/dynamic/openwaf run/dynamic/wrongkey
   printf '%s\n' "$ENGINE_KEY" > run/dynamic/openwaf/engine-key
   printf '%s\n' "$WRONG_KEY" > run/dynamic/wrongkey/engine-key

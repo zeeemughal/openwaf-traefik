@@ -80,6 +80,7 @@ CATEGORY_TAGS = [
     ("attack-protocol", "Protocol attack"),
     ("attack-reputation-scanner", "Scanner"),
     ("attack-disclosure", "Data leakage"),
+    ("openwaf/multipart", "Protocol violation"),
 ]
 
 # OpenWAF rules that say WHO sent a request (its network, country, a list), not WHAT it is: when a request also hit

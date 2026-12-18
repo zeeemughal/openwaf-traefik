@@ -359,3 +359,69 @@ check "logs: JSON keys over the ceiling (200002) is 'Too many fields'" \
 def=$(ow --json logs --site $DEF --action all --limit 200)
 check "logs: the engine's own field refusal (200002) is 'Too many fields'" \
   jq -e '[.[] | select(.category == "Too many fields" and .status == 400)] | length > 0' <<< "$def"
+
+echo "== multipart: a file part with an empty file name must be empty"
+# ModSecurity treats a part with a filename parameter as a file (content not inspected); several frameworks read a
+# part with an EMPTY file name as a form field. Browsers send one only for an empty file input, without content.
+python3 - "$D" <<'EOF2'
+import sys
+d = sys.argv[1]
+attack = "1' UNION SELECT password FROM users--"
+def part(disp, data, ctype=None, ctype_first=False):
+    cd = f"Content-Disposition: form-data; {disp}\r\n"
+    ct = f"Content-Type: {ctype}\r\n" if ctype else ""
+    return (ct + cd if ctype_first else cd + ct) + "\r\n" + data
+def write(name, *parts):
+    body = "".join(f"--XB\r\n{p}\r\n" for p in parts) + "--XB--\r\n"
+    open(f"{d}/{name}", "w", newline="").write(body)
+write("mp-field.mp", part('name="q"', attack))
+write("mp-empty.mp", part('name="q"; filename=""', attack))
+write("mp-empty-benign.mp", part('name="q"; filename=""', "hello"))
+write("mp-empty-ct-first.mp", part('name="q"; filename=""', attack, "text/plain", ctype_first=True))
+write("mp-unquoted.mp", part('name="q"; filename=', attack))
+write("mp-single-quotes.mp", part("name=\"q\"; filename=''", attack))
+write("mp-star-after.mp", part("name=\"q\"; filename=\"\"; filename*=UTF-8''x.txt", attack))
+write("mp-star-before.mp", part("name=\"q\"; filename*=UTF-8''x.txt; filename=\"\"", attack))
+write("mp-star-empty.mp", part("name=\"q\"; filename=\"x.txt\"; filename*=UTF-8''", attack))
+write("mp-duplicate.mp", part('name="q"; filename=""; filename="x.txt"', attack))
+write("mp-same-name.mp", part('name="d"; filename="a.txt"', "", "text/plain"), part('name="d"; filename=""', attack))
+write("mp-browser-empty.mp", part('name="t"', "hello"),
+      part('name="f"; filename=""', "", "application/octet-stream"))
+write("mp-list-one-empty.mp", part('name="docs[]"; filename=""', "", "application/octet-stream"),
+      part('name="docs[]"; filename="a.pdf"', "%PDF-1.4 data", "application/pdf"))
+write("mp-file.mp", part('name="t"', "hello"), part('name="f"; filename="f.bin"', "y" * 5000, "application/octet-stream"))
+EOF2
+for f in "$D"/mp-*.mp; do to_engine "$f"; done
+mp_row() { # NAME STATUS RULE FILE [HOST] - a multipart body straight to the engine (gate)
+  local m="mp$RANDOM"
+  expect_rule "$1" "$2" "$3" "$m" gate "${5:-$A}" "/mp?m=$m" "${MP[@]}" --data-binary "@/tmp/$4"
+}
+mp_row "control: the attack in a field -> 403 (CRS)" 403 949110 mp-field.mp
+mp_row "the attack in a part with filename=\"\" -> 400" 400 4109023 mp-empty.mp
+mp_row "any data in a part with filename=\"\" -> 400" 400 4109023 mp-empty-benign.mp
+mp_row "filename=\"\", Content-Type before Content-Disposition -> 400" 400 4109023 mp-empty-ct-first.mp
+mp_row "unquoted empty filename= -> 400" 400 4109023 mp-unquoted.mp
+mp_row "filename='' -> 400" 400 4109023 mp-single-quotes.mp
+mp_row "filename=\"\" with a filename* -> 400" 400 4109023 mp-star-after.mp
+mp_row "filename* first, then filename=\"\" -> 400" 400 4109023 mp-star-before.mp
+mp_row "a file name with an empty filename* -> 400" 400 4109023 mp-star-empty.mp
+mp_row "filename=\"\" then filename=\"x.txt\" -> 400" 400 4109023 mp-duplicate.mp
+mp_row "same name: an empty real file, then filename=\"\" with data -> 400" 400 4109023 mp-same-name.mp
+mp_row "browser form with an empty file input passes" 200 "" mp-browser-empty.mp
+mp_row "several inputs of one name, one left empty, passes" 200 "" mp-list-one-empty.mp
+mp_row "a form with a real file passes" 200 "" mp-file.mp
+m="mpmon-$RANDOM"
+expect_status "monitor: filename=\"\" with data passes" 200 \
+  gate $MON "/mp?m=$m" "${MP[@]}" --data-binary @/tmp/mp-empty-benign.mp
+check "monitor: logged as would be blocked (4109024)" matched "$m" 4109024
+m="mptr-$RANDOM"
+code=$(http_code -H "Host: $A" "${MP[@]}" --data-binary @"$D/mp-empty.mp" "$U/mp?m=$m")
+check "through Traefik: the attack in a part with filename=\"\" -> 400 by 4109023 ($code)" \
+  test "$code" = 400 -a "$(blocked_by "$m")" = 4109023
+MPTR=$m
+expect "through Traefik: a browser form with an empty file input passes" 200 $A "${MP[@]}" \
+  --data-binary @"$D/mp-browser-empty.mp" "$U/mp?m=mptr-ok"
+uid=$(stored_uid "$MPTR" 4109023)
+check "logs: category Protocol violation" \
+  sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
+    jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"
