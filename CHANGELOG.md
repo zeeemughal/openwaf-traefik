@@ -45,6 +45,9 @@ All notable changes to this project are documented here. The format is based on
   run `openwaf apply`.
 - An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
   update`" instead of being passed to the engine.
+- **Rate limits: counters and bans of rules in the `resource` collection start from zero once**, when 0.1.4's rules
+  are applied (`openwaf rate list` shows each rule's collection). The engine keeps those counters in a record with a
+  new name; the old records expire on their own. Rules in `session` and `user` keep their counters.
 
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
@@ -146,6 +149,22 @@ All notable changes to this project are documented here. The format is based on
   the "Body limit" / "Too many fields" categories are matched only at the start of the engine's text.
 - A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is compared with its
   valid entries only (every change check still applies) and rewritten without the others by the next update.
+- **Rate limits: counters could be under-counted under concurrent requests** (all releases since 0.1.0).
+  - Rules in the `resource` counter collection (the first rule you create, and every third after it) did not
+    combine the counts of requests that ran at the same time, and a ban could end early. The collection is now
+    opened so that the engine combines parallel updates, like `session` and `user`. See the upgrade note: these
+    counters start from zero once.
+  - In every collection, a request counted by one rule could undo what requests running at the same time counted
+    for another rule in the same collection. Each request now updates all counters of the collection it opens,
+    so the engine combines them.
+  - New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`, `rate_engine.py`) send concurrent requests through
+    Traefik and at the engine for each collection.
+- **Rate limits: a ban is re-armed by every refused request.** A client that keeps sending while banned stays
+  banned until `penalty` seconds after its last request (before: `penalty` seconds after the first refused one).
+  Why: a request already in progress when a ban starts can shorten the ban of a client that then stays silent,
+  down to the end of the current window (documented in the rate-limits guide).
+- **Rate limits: the "already logged" counter value now depends on the rule's limit** (limit + 100000), so that
+  many requests over the limit at the same moment can never push the stored counter past its maximum value.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

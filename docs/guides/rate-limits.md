@@ -31,7 +31,7 @@ docker exec openwaf-backend openwaf rate add --name "Search" --site shop.example
 | `--window` | Seconds: `10`, `30`, `60`, `120`, `300` or `600`. |
 | `--site`, `--path`, `--match` | Where it applies (default: everywhere). |
 | `--methods POST,PUT` | Only these methods (default: all). |
-| `--penalty 900` | A ban: blocked for 900 s from the first request over the limit (max. 3600). |
+| `--penalty 900` | A ban: blocked for 900 s from the last refused request (max. 3600). A client that keeps sending stays banned. |
 | `--action count` | Only log (`counted`), do not block - to try a rule first. |
 | `--count-static` | Also count css, js, images and fonts (not counted by default). |
 | `--replace` | Change the rule with this name. |
@@ -68,8 +68,16 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
 - A rule written into `openwaf.yml` by hand gets its `collection` on the next `openwaf apply`, which then **saves
   `openwaf.yml` again - comments in the file are lost**.
 - Counters live in the engine's memory and start from zero when the engine restarts.
-- Requests of one IP that arrive at the same moment read the same counter. A burst of parallel requests can pass
-  before it is counted (the next request is refused). This is a ModSecurity limit.
+- **Parallel requests.** Requests of one IP that arrive at the same moment are all counted, but they read the
+  counter before any of them is stored: a burst can pass before it is counted, and the next request is refused.
+  This is a ModSecurity limit.
+- **Bans and requests in progress.** A ban lasts `penalty` seconds from the last refused request. A request of the
+  same client that was already in progress when the ban started can shorten it when it ends: if the client then
+  stays silent, the ban can end when the current window ends instead. The block itself always lasts until the
+  window ends, and the client's next request is refused and sets the ban to `penalty` seconds again.
+- **Requests in progress across the end of a window.** A request of a client that started in one window and ends
+  in the next can reset that client's counters of the new window, once (it is counted from zero again). Requests
+  are inspected in milliseconds, so this needs a request at the exact moment the window ends.
 - The counted IP is the real visitor address. Check it once:
   [Verify it works](../getting-started/verify.md#5-the-real-visitor-address).
 

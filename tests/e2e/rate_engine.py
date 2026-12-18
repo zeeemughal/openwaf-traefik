@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Rate limits under concurrent requests, at the engine (40-labels-rate.sh, "rate limits: concurrent requests").
+
+Runs in a container that shares the engine's network namespace and talks to the inner ModSecurity vhost
+127.0.0.1:8081, which takes the client address from X-Real-Ip: every check uses its own client address, and a
+request can be held open (headers sent, body later) to be in progress while other requests are counted.
+
+Expects these rules per collection C (resource, session, user), all for Host rate.localhost:
+  /rlx-C/p/  limit 40, window 120          (counting)
+  /rlx-C/a/  limit 1000, window 120        (another rule in the same record)
+  /rlx-C/b/  limit 5, window 120, penalty 600
+  /rlx-C/w/  limit 5, window 10            (window boundary)
+  /rlx-C/f/  limit 1, window 120, penalty 600   (many simultaneous first hits)
+Usage: python3 rate_engine.py [collection,...]  - prints PASS/FAIL/INFO lines, then a JSON line with the
+measurements.
+"""
+
+import http.client
+import json
+import socket
+import sys
+import threading
+import time
+
+H, PORT, HOST = "127.0.0.1", 8081, "rate.localhost"
+_ip = [0]
+
+
+def new_ip(c: str) -> str:
+    _ip[0] += 1
+    return f"10.{200 + 'rsu'.index(c[0])}.{_ip[0] // 250}.{_ip[0] % 250 + 1}"
+
+
+def req(path: str, ip: str, method: str = "GET") -> tuple[int, int | None]:
+    conn = http.client.HTTPConnection(H, PORT, timeout=60)
+    conn.request(
+        method,
+        path,
+        body=b"a" if method == "POST" else None,
+        headers={"Host": HOST, "X-Real-Ip": ip, "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    r = conn.getresponse()
+    r.read()
+    conn.close()
+    ra = r.getheader("Retry-After")
+    return r.status, int(ra) if ra and ra.lstrip("-").isdigit() else None
+
+
+def held(path: str, ip: str) -> socket.socket:
+    """Headers now (phase 1 runs and loads the record), the body later: the request is stored when it ends."""
+    s = socket.create_connection((H, PORT), timeout=60)
+    s.sendall(
+        f"POST {path} HTTP/1.1\r\nHost: {HOST}\r\nX-Real-Ip: {ip}\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 1\r\nConnection: close\r\n\r\n".encode()
+    )
+    return s
+
+
+def finish(s: socket.socket) -> int:
+    s.sendall(b"a")
+    data = b""
+    while b"\r\n" not in data:
+        chunk = s.recv(200)
+        if not chunk:
+            break
+        data += chunk
+    s.close()
+    return int(data.split(b" ")[1]) if data else 0
+
+
+def parallel(n: int, fn, *args) -> list:
+    out: list = []
+    lock = threading.Lock()
+
+    def run() -> None:
+        r = fn(*args)
+        with lock:
+            out.append(r)
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return out
+
+
+def allowed_before_429(path: str, ip: str, cap: int = 60) -> int:
+    for i in range(cap):
+        if req(path, ip)[0] == 429:
+            return i
+    return cap
+
+
+results: dict[str, dict] = {}
+fails = 0
+
+
+def check(name: str, ok: bool, detail: object) -> None:
+    global fails
+    fails += not ok
+    print(f"{'PASS' if ok else 'FAIL'} {name} ({detail})", flush=True)
+
+
+def run(c: str) -> None:
+    p, a, b, w, f = (f"/rlx-{c}/{x}/" for x in "pabwf")
+    m: dict = results.setdefault(c, {})
+
+    # 1. N plain concurrent requests count N: 30 at once on a limit of 40 leave exactly 10
+    rounds = []
+    for _ in range(3):
+        ip = new_ip(c)
+        parallel(30, req, p, ip, "POST")
+        rounds.append(allowed_before_429(p, ip))
+    m["burst30_then_allowed"] = rounds
+    check(f"{c}: 30 concurrent requests count 30 (limit 40: 10 more allowed, 3 rounds)", rounds == [10] * 3, rounds)
+
+    # 2. requests in progress on another rule of the same record do not undo this rule's counting
+    ip = new_ip(c)
+    for _ in range(5):
+        req(p, ip)
+    socks = [held(a, ip) for _ in range(5)]
+    time.sleep(0.5)
+    for _ in range(20):
+        req(p, ip)
+    [finish(s) for s in socks]
+    m["other_rule_in_progress_then_allowed"] = k = allowed_before_429(p, ip)
+    check(f"{c}: requests in progress on another rule keep this rule's count (15 more allowed)", k == 15, k)
+
+    ip = new_ip(c)
+    socks = [held(a, ip) for _ in range(5)]
+    time.sleep(0.5)
+    for _ in range(20):
+        req(p, ip)
+    [finish(s) for s in socks]
+    m["other_rule_before_counter_then_allowed"] = k = allowed_before_429(p, ip)
+    check(f"{c}: requests in progress since before the counter existed keep it (20 more allowed)", k == 20, k)
+
+    # 3. another rule's burst at the same time as this rule's burst
+    ip = new_ip(c)
+    both = threading.Thread(target=parallel, args=(30, req, a, ip, "POST"))
+    both.start()
+    parallel(30, req, p, ip, "POST")
+    both.join()
+    m["burst_with_other_rule_burst_then_allowed"] = k = allowed_before_429(p, ip)
+    check(f"{c}: a burst next to another rule's burst counts 30 (10 more allowed)", k == 10, k)
+
+    # 4. a request in progress since before the counter existed ends after the limit tripped: still blocked
+    ip = new_ip(c)
+    s = held(p, ip)
+    time.sleep(0.5)
+    seq = [req(p, ip)[0] for _ in range(42)]
+    finish(s)
+    after = req(p, ip)
+    m["held_before_counter"] = {"first_429_at": seq.index(429) + 1 if 429 in seq else None, "after": after}
+    check(f"{c}: blocked after a request in progress since before the counter ends", after[0] == 429, after)
+
+    # 5. ban: a request in progress when the ban starts; the block holds at least until the window ends, and the
+    # next blocked request sets the ban's end to the penalty again (sliding)
+    ip = new_ip(c)
+    for _ in range(3):
+        req(b, ip)
+    s = held(b, ip)
+    time.sleep(0.5)
+    seq = [req(b, ip) for _ in range(4)]
+    finish(s)
+    first, second = req(b, ip), req(b, ip)
+    m["ban_in_progress"] = {"seq": seq, "after": [first, second]}
+    check(
+        f"{c}: ban + a request in progress: still blocked, until at least the window end",
+        first[0] == 429 and (first[1] or 0) >= 100,
+        first,
+    )
+    check(
+        f"{c}: the next blocked request re-arms the ban (Retry-After about the penalty)",
+        second[0] == 429 and 590 <= (second[1] or 0) <= 600,
+        second,
+    )
+
+    # 6. many simultaneous first hits (all over the limit, none saw the episode logged): the stored counter must not
+    # overflow - the client stays blocked
+    ip = new_ip(c)
+    req(f, ip)
+    got = parallel(300, req, f, ip, "POST")
+    time.sleep(0.3)
+    after = [req(f, ip) for _ in range(5)]
+    m["first_hits_300"] = {"refused": sum(1 for st, _ in got if st == 429), "after": after}
+    check(
+        f"{c}: 300 simultaneous first hits: still blocked, Retry-After about the penalty",
+        all(st == 429 and 590 <= (ra or 0) <= 600 for st, ra in after),
+        after,
+    )
+
+    # 7. a request in progress across the window boundary (window 10 s). Not a check: the request writes back the
+    # old window's expiry, so the new window's counter can expire with it (a known ModSecurity 2 limit, documented
+    # in docs/guides/rate-limits.md) - measured and printed only
+    ip = new_ip(c)
+    req(w, ip)
+    time.sleep(9.3)
+    s = held(w, ip)
+    time.sleep(1.5)  # the old window has ended
+    seq = [req(w, ip)[0] for _ in range(7)]
+    finish(s)
+    after = req(w, ip)
+    m["window_boundary"] = {"seq": seq, "after": after}
+    print(f"INFO {c}: after a request in progress since the previous window ended: {after} (documented limit)")
+
+
+for coll in (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(","):
+    run(coll)
+print(json.dumps(results))
+sys.exit(1 if fails else 0)

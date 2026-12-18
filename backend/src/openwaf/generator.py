@@ -76,7 +76,18 @@ STATIC_RX = r"\.(?:" + "|".join(STATIC_EXTENSIONS) + ")$"
 SCRIPT_SEGMENT_RX = r"\.(?:" + "|".join(SCRIPT_EXTENSIONS) + r")\.*/"  # trailing dots: Windows drops them
 # %: still encoded after decoding (encoded twice); whitespace, ':', control characters (Windows / IIS drop or read them)
 NOT_STATIC_RX = SCRIPT_SEGMENT_RX + r"|;|%|[\x00-\x20\x7f:]"
-RATE_SENTINEL = 9000000  # counter value of an episode already logged (> every limit + concurrency; 7 digits)
+# A counter at or above limit + RATE_EPISODE_GAP means "this episode is already answered and logged". The gap is larger
+# than any number of requests that can be counted at the same time, and small enough that many simultaneous first
+# hits (each one adds about the gap when the parallel updates are merged) never reach the 32-bit limit of a stored
+# value: 2^31 / 100000 = over 21000 requests at the same instant. At most 1100000 (7 digits) for a single first hit.
+RATE_EPISODE_GAP = 100000
+
+
+def rate_sentinel(limit: int) -> int:
+    """Counter value of an episode already logged for a rule with this limit (see RATE_EPISODE_GAP)."""
+    return int(limit) + RATE_EPISODE_GAP
+
+
 RETRY_ENV = "OPENWAF_RETRY"  # engine/waf-vhosts.conf: Header always set Retry-After "%{OPENWAF_RETRY}e" env=...
 RELAX_ENV = "OPENWAF_LABELS_RELAX"  # engine/waf-vhosts.conf: X-OpenWAF-Labels-Relax for the plugin
 # per-app settings from the plugin (Traefik / Docker labels); the plugin removes these headers from clients, and the
@@ -923,10 +934,13 @@ def rate_key(rule: RateLimit) -> str:
     return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:6]
 
 
-# how each collection is opened for the client IP (session / user have their own actions; the key prefix keeps the
-# records apart from anything else keyed by the address)
+# how each collection is opened for the client IP (each has its own action; the key prefix keeps the records apart
+# from anything else keyed by the address). Not `initcol:resource=...`: ModSecurity 2 records the original values of
+# a collection opened that way under another name than the collection's, so parallel updates of it were not merged
+# (the last request stored won and concurrent requests were under-counted). setrsc / setsid / setuid name the
+# collection default_RESOURCE / default_SESSION / default_USER, and parallel relative updates are merged.
 RATE_INIT = {
-    "resource": "initcol:resource=rl:%{REMOTE_ADDR}",
+    "resource": "setrsc:rl:%{REMOTE_ADDR}",
     "session": "setsid:rl:%{REMOTE_ADDR}",
     "user": "setuid:rl:%{REMOTE_ADDR}",
 }
@@ -939,11 +953,24 @@ def rate_rules(build: _Build) -> list[str]:
     audit log off. `count` rules only log. Enforced in monitor mode too (OpenWAF's own rules).
 
     One variable per rule and IP: the counter, created with the window as its expiry. It counts up to limit + 1;
-    the first request that finds it over the limit is answered and logged and sets it to RATE_SENTINEL (with a
-    penalty its expiry also moves to `penalty` seconds from now - the ban); requests that find the sentinel are
-    repeats (not logged). "Over the limit", not "exactly limit + 1": ModSecurity merges concurrent increments, so
-    parallel requests can skip a value. Rules are spread over the IP-keyed collections (at most
-    RATE_RULES_PER_COLLECTION per record); a collection is only opened when one of its rules applies."""
+    the first request that finds it over the limit is answered and logged and sets it to rate_sentinel(limit) (with
+    a penalty its expiry also moves to `penalty` seconds from now - the ban); requests that find the sentinel are
+    repeats (not logged; with a penalty each one sets the expiry to `penalty` seconds from now again - a client that
+    keeps sending stays banned). "Over the limit", not "exactly limit + 1": ModSecurity merges concurrent relative
+    updates of a counter, so parallel requests can skip a value.
+
+    What ModSecurity 2 merges and what it does not: when a request stores the record, only the variables this
+    request changed are merged (their change is added to the stored value); every other variable it loaded,
+    including the expiry variables, is written back as this request saw it, and a variable it did not load is
+    dropped. So every request that opens a collection touches all of its rules' counters (2.), and:
+    - a request that was already in progress when a ban started writes back the old expiry (the window end): the
+      ban of a client that then stays silent can end at the window end instead of after `penalty` seconds; the
+      next blocked request moves the ban's end to `penalty` seconds from then again. A separate ban variable does
+      not help (the in-progress request drops it);
+    - a request in progress across the end of a window writes back the old window's expiry: the new window's
+      counter expires with it (the client is counted from zero again, once).
+    Rules are spread over the IP-keyed collections (at most RATE_RULES_PER_COLLECTION per record); a collection is
+    only opened when one of its rules applies."""
     rules = [rule for rule in build.cfg.rate_limits if rule.enabled]
     if not rules:
         return []
@@ -983,7 +1010,13 @@ def rate_rules(build: _Build) -> list[str]:
         else:
             out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
     # 2. open the needed collections for the client IP; delete the counters of removed rules (with their expiry
-    # variables): they would stay in the record until they expire and could make it too large to be stored
+    # variables): they would stay in the record until they expire and could make it too large to be stored.
+    # Then touch every counter of the collection's rules with +0 (creating the ones that do not exist yet): when a
+    # request stores the record, ModSecurity merges only the variables this request changed and writes every other
+    # one back as this request loaded it - so a request counted by one rule would undo what parallel requests
+    # counted for the collection's other rules (or drop a counter they created). Never an expiry variable: +0 on
+    # those is merged into a sum of timestamps. A counter created here has no expiry; its window starts (3.) when
+    # a request it counts finds no expiry.
     current = {(rule.collection or "resource", rate_key(rule)) for rule in build.cfg.rate_limits}
     for collection in [c for c in ruleids.RATE_COLLECTIONS if c in collection_of]:
         deletes = "".join(
@@ -991,9 +1024,12 @@ def rate_rules(build: _Build) -> list[str]:
             for c, key in sorted(set(build.ctx.removed_rate_keys) - current)
             if c == collection and RATE_KEY_RE.fullmatch(key)
         )
+        touch = "".join(
+            f",setvar:{collection}.{k}=+0" for k, c in zip(keys, collection_of, strict=True) if c == collection
+        )
         out.append(
             f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
-            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}{deletes}"'
+            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}{deletes}{touch}"'
         )
     # 3. count, answer, log once
     for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):
@@ -1009,11 +1045,18 @@ def rate_rules(build: _Build) -> list[str]:
             if block
             else ""
         )
+        # the ban: the expiry is SET to `penalty` seconds from now (never added to: parallel relative updates of an
+        # expiry would be merged into a sum of timestamps)
         ban = f",expirevar:{var}={rule.penalty}" if block and rule.penalty else ""
+        sentinel = rate_sentinel(limit)
         out.append(f'SecRule {flag} "@eq 1" "id:{base + 1},phase:1,t:none,pass,nolog,chain"')
-        # +0, not =0: an absolute value from a request that started before a ban would overwrite the ban when the
-        # parallel requests are stored (ModSecurity merges relative updates, absolute ones win)
-        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=+0,expirevar:{var}={rule.window}"')
+        # the window starts when the counter has no expiry (2. creates counters without one; an expired counter is
+        # removed with its expiry). +0, not =0: the change of a variable a request updated is merged, an absolute
+        # value from a parallel request would overwrite what the others counted
+        out.append(
+            f'    SecRule &{collection.upper()}:__EXPIRE_{key.upper()} "@eq 0" '
+            f'"t:none,setvar:{var}=+0,expirevar:{var}={rule.window}"'
+        )
         out.append(f'SecRule {flag} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
         out.append(f'    SecRule {VAR} "@le {limit}" "t:none,setvar:{var}=+1"')
         out.append(
@@ -1023,10 +1066,10 @@ def rate_rules(build: _Build) -> list[str]:
             "tag:'openwaf',tag:'openwaf/ratelimit',severity:2,chain\""
         )
         out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
-        out.append(f'    SecRule {VAR} "@lt {RATE_SENTINEL}" "t:none,setvar:{var}={RATE_SENTINEL}{ban}{retry}"')
+        out.append(f'    SecRule {VAR} "@lt {sentinel}" "t:none,setvar:{var}={sentinel}{ban}{retry}"')
         if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
             out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule {VAR} "@ge {RATE_SENTINEL}" "t:none,ctl:auditEngine=Off{retry}"')
+            out.append(f'    SecRule {VAR} "@ge {sentinel}" "t:none,ctl:auditEngine=Off{ban}{retry}"')
     out.append("SecMarker OPENWAF_RATE_END")
     return out
 

@@ -108,14 +108,17 @@ def test_block_rule_with_penalty():
     assert init[0].startswith(f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1"') and "rl:%{REMOTE_ADDR}" in init[0]
     assert text.index(f"id:{base},") < text.index(init[0]) < text.index(f"id:{base + 1},")
     start = rule_lines(text, base + 1)
-    assert f"&{VAR}" in start[1] and f"setvar:{var}=+0,expirevar:{var}=60" in start[1]  # relative: see generator
+    # the window starts when the counter has no expiry (the collection's opening rule creates counters without one)
+    assert f'&{collection.upper()}:__EXPIRE_{key.upper()} "@eq 0"' in start[1]
+    assert f"setvar:{var}=+0,expirevar:{var}=60" in start[1]  # relative: see generator
     count = rule_lines(text, base + 2)
     assert f'{VAR} "@le 3"' in count[1] and f"setvar:{var}=+1" in count[1]  # stops at limit + 1 (bounded record)
     first = rule_lines(text, base + 3)
     assert "deny,status:429,log,auditlog" in first[0] and "openwaf/ratelimit" in first[0]
     assert "more than 3 requests in 60 s" in first[0] and "setvar" not in first[0] + first[1]
     # over the limit, not exactly limit + 1: concurrent increments are merged and can skip a value
-    sentinel = generator.RATE_SENTINEL
+    sentinel = generator.rate_sentinel(3)
+    assert sentinel == 3 + generator.RATE_EPISODE_GAP
     assert f'{VAR} "@gt 3"' in first[1] and f'{VAR} "@lt {sentinel}"' in first[2]
     assert f"setvar:{var}={sentinel},expirevar:{var}=120," in first[2]  # logged once; the ban: expiry = penalty
     retry = f"setvar:tx.openwaf_retry=%{{{collection}.__expire_{key}}},setvar:tx.openwaf_retry=-%{{TIME_EPOCH}},"
@@ -124,7 +127,28 @@ def test_block_rule_with_penalty():
     repeat = rule_lines(text, base + 4)
     assert "deny,status:429,nolog,noauditlog" in repeat[0]  # one log event per episode
     assert f'{VAR} "@ge {sentinel}"' in repeat[1] and "ctl:auditEngine=Off" in repeat[1] and retry in repeat[1]
-    assert sentinel > 1000000 + 1000 and len(str(sentinel)) == 7  # above every limit; record size as measured
+    # a blocked request SETS the ban's end to `penalty` from now again (sliding ban), before Retry-After is read
+    assert f"ctl:auditEngine=Off,expirevar:{var}=120,setvar:tx.openwaf_retry=" in repeat[1]
+    assert f"{collection}.__expire_{key}=+" not in text  # an expiry is never added to (merged into a sum)
+
+
+# concurrency: parallel requests that all find the counter over the limit each set the sentinel; ModSecurity merges
+# their changes (about the gap each) into one sum, which must stay a valid 32-bit value
+@pytest.mark.parametrize("limit", [1, 3, 1000000])
+def test_the_sentinel_is_above_any_count_and_merges_without_overflow(limit):
+    sentinel = generator.rate_sentinel(limit)
+    concurrent = 10000  # far more requests than an engine runs at the same time (Apache: 400 workers)
+    assert sentinel > limit + concurrent
+    assert limit + 21000 * (sentinel - limit - 1) < 2**31  # 21000 simultaneous first hits still fit
+    assert len(str(sentinel)) <= 7  # record size as measured (13 counters)
+    text = before(dict(LOGIN, limit=limit))
+    assert f'"@lt {sentinel}"' in text and f'"@ge {sentinel}"' in text
+
+
+def test_block_rule_without_penalty_has_no_ban():
+    text = before(dict(LOGIN, penalty=0))
+    base = ruleids.BLOCKS["rate_limits"].id(1)
+    assert "expirevar" not in "".join(rule_lines(text, base + 4))  # nothing to re-arm: blocked until the window ends
     assert f"id:{base + 5}," not in text and "_ban" not in text and "_l=" not in text  # one variable per rule
 
 
@@ -193,7 +217,8 @@ def test_rules_are_spread_over_collections_with_bounded_records():
         used = [k for k in keys if f"setvar:{collection}.{k}=+1" in text]
         assert len(used) == ruleids.RATE_RULES_PER_COLLECTION, collection
     assert "setsid:rl:%{REMOTE_ADDR}" in text and "setuid:rl:%{REMOTE_ADDR}" in text
-    assert "initcol:resource=rl:%{REMOTE_ADDR}" in text
+    # setrsc, not initcol:resource=...: parallel updates of a collection opened with initcol:resource were not merged
+    assert "setrsc:rl:%{REMOTE_ADDR}" in text and "initcol:resource" not in text
     # review of #13, M2: `ip` stays the CRS's (default collections, DoS plugins)
     assert "initcol:ip" not in text and "IP:RL" not in text
     # one variable (plus its expiry) per rule, short names, values bounded (7 digits)
@@ -295,3 +320,21 @@ def test_static_file_lists_match_the_shared_fixture():
     assert [p for p in fixture["not_static"] if static(p)] == []
     assert [p for p in fixture["static"] if not static(p)] == []
     assert not static("/api/x%2f..%2fadmin.css")  # what is left of a double encoding after one decode
+
+
+# concurrency: a request stores the whole record it loaded and merges only what it changed - so the rule that opens a
+# collection touches every counter of that collection's rules (relative +0, merged), never an expiry variable
+def test_opening_a_collection_touches_its_rules_counters():
+    rules = [dict(LOGIN, name=f"r{i}", collection=c) for i, c in enumerate(["resource", "session", "resource"])]
+    rules.append(dict(LOGIN, name="off", collection="resource", enabled=False))
+    cfg = config.parse({"rate_limits": rules})
+    keys = {r.name: generator.rate_key(r) for r in cfg.rate_limits}
+    text = before(*rules)
+    init = rule_lines(text, ruleids.RATE_COLLECTIONS["resource"])[0]
+    assert init.endswith(f'setrsc:rl:%{{REMOTE_ADDR}},setvar:resource.{keys["r0"]}=+0,setvar:resource.{keys["r2"]}=+0"')
+    assert keys["r1"] not in init and keys["off"] not in init  # other collections, disabled rules: not touched
+    assert (
+        f'setsid:rl:%{{REMOTE_ADDR}},setvar:session.{keys["r1"]}=+0"'
+        in rule_lines(text, ruleids.RATE_COLLECTIONS["session"])[0]
+    )
+    assert not re.search(r"setvar:\w+\.__expire_\w+=\+", text)  # +0 on an expiry would be merged into a sum
