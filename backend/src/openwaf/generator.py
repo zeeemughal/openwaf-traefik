@@ -105,6 +105,9 @@ class Context:
     engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
     ui_domain: str = ""  # the web UI's public domain (OPENWAF_UI_DOMAIN): its signed-in API requests (ui_api_rule)
     ui_token_sha1: str = ""  # SHA-1 (hex) of "Bearer <API token>": only requests with the real token (ui_api_rule)
+    # (collection, counter key) of rate rules removed in the last REMOVED_RATE_KEEP seconds (service: rate-removed
+    # state): their counters are deleted from a client's record when the collection is opened (rate_rules)
+    removed_rate_keys: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -795,11 +798,12 @@ def body_unparsed_rules() -> list[str]:
     reading it - after phase 1, before phase 2: ModSecurity answers 500 itself and no phase-2 rule (200002 or the
     monitor-mode 4109019) runs. engine/waf-vhosts.conf's error document turns that 500 into 400 (block mode) or 200
     (monitor mode), recognised by BODY_READ_RULE / PHASE1_DONE_RULE and OPENWAF_MONITOR; these phase-5 rules log the
-    request (the audit log would skip the 200)."""
+    request (the audit log would skip the 200). Phase 5 runs on the error document's request: it sees the markers
+    as REDIRECT_* variables, which exist only when the error document was used."""
     unparsed = [
         ("REQBODY_ERROR", "!@eq 0", "t:none"),
-        ("&ENV:OPENWAF_BODY_READ", "@eq 0", "t:none"),
-        ("&ENV:OPENWAF_PHASE1_DONE", "@eq 1", "t:none"),
+        ("&ENV:REDIRECT_OPENWAF_BODY_READ", "@eq 0", "t:none"),
+        ("&ENV:REDIRECT_OPENWAF_PHASE1_DONE", "@eq 1", "t:none"),
     ]
     logdata = "logdata:'%{REQBODY_ERROR_MSG}'"
     return chain(
@@ -876,6 +880,17 @@ def relax_rule(build: _Build) -> list[str]:
     return chain(ruleids.LABEL_RELAX, [LABEL_FLAG], "pass,nolog", f"setenv:{RELAX_ENV}=1")
 
 
+RATE_KEY_RE = re.compile(r"^rl[0-9a-f]{6}$")
+# the counters a generated openwaf-before.conf uses: "setvar:tx.<key>=1,setvar:tx.openwaf_rl_<collection>=1"
+RATE_KEY_IN_RULES_RE = re.compile(r"setvar:tx\.(rl[0-9a-f]{6})=1,setvar:tx\.openwaf_rl_(resource|session|user)=1")
+REMOVED_RATE_KEEP = 7200  # s: longer than any counter lives (window <= 600 s, penalty <= 3600 s)
+
+
+def rate_keys_in_rules(before_conf: str) -> set[tuple[str, str]]:
+    """(collection, key) of the rate rules in a generated openwaf-before.conf (the rules the engine runs now)."""
+    return {(collection, key) for key, collection in RATE_KEY_IN_RULES_RE.findall(before_conf)}
+
+
 def rate_key(rule: RateLimit) -> str:
     """Collection variable of a rate rule: stable while the name stays (counters survive edits of other rules), short
     (the per-IP record is small, see ruleids.RATE_COLLECTIONS)."""
@@ -941,11 +956,18 @@ def rate_rules(build: _Build) -> list[str]:
             out += chain(base, conds, "pass,nolog", flags)
         else:
             out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
-    # 2. open the needed collections for the client IP
+    # 2. open the needed collections for the client IP; delete the counters of removed rules (with their expiry
+    # variables): they would stay in the record until they expire and could make it too large to be stored
+    current = {(rule.collection or "resource", rate_key(rule)) for rule in build.cfg.rate_limits}
     for collection in [c for c in ruleids.RATE_COLLECTIONS if c in collection_of]:
+        deletes = "".join(
+            f",setvar:!{collection}.{key},setvar:!{collection}.__expire_{key}"
+            for c, key in sorted(set(build.ctx.removed_rate_keys) - current)
+            if c == collection and RATE_KEY_RE.match(key)
+        )
         out.append(
             f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
-            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}"'
+            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}{deletes}"'
         )
     # 3. count, answer, log once
     for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):

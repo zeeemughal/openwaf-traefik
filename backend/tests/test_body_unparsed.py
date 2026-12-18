@@ -47,8 +47,8 @@ def test_phase5_log_rules():
     chain = before[before.index(f"id:{ruleids.BODY_UNPARSED},") :].splitlines()[1:4]
     assert [c.split('"')[0].strip() for c in chain] == [
         "SecRule REQBODY_ERROR",
-        "SecRule &ENV:OPENWAF_BODY_READ",
-        "SecRule &ENV:OPENWAF_PHASE1_DONE",
+        "SecRule &ENV:REDIRECT_OPENWAF_BODY_READ",
+        "SecRule &ENV:REDIRECT_OPENWAF_PHASE1_DONE",
     ]
 
 

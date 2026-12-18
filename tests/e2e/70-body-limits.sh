@@ -499,3 +499,11 @@ check "logs: blocked, category Not fully inspected" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
     jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .action == \"blocked\" and .status == 400
       and .category == \"Not fully inspected\")] | length == 1'"
+# the error document's files are reachable only through the internal error redirect: a client asking for them (or
+# for the rule files next to them) gets the allow backend's empty answer (off.localhost: no CRS rule in the way)
+for p in /.openwaf-engine/error /etc/modsecurity.d/owasp-crs/plugins/openwaf-gate.conf \
+  /etc/modsecurity.d/owasp-crs/plugins/openwaf-body-refused.asis; do
+  out=$(dc exec -T waf curl -s -i -H "X-OpenWAF-Key: $KEY" -H "Host: $OFF" "http://127.0.0.1:8080$p")
+  check "$p: not served from the rules dir" sh -c "printf '%s' \"\$1\" | head -1 | grep -q ' 200' &&
+    ! printf '%s' \"\$1\" | grep -q 'OPENWAF_KEY_RX\|could not be parsed'" _ "$out"
+done
