@@ -438,10 +438,11 @@ body = f'--XB\r\nContent-Disposition: form-data; name="f"; filename="x.txt"\r\n{
 open(sys.argv[1] + "/mp-pad.mp", "w", newline="").write(body)
 EOF2
 to_engine "$D/mp-pad.mp"
-t=$(dc exec -T waf curl -s -o /dev/null -w '%{time_total}' -H "X-OpenWAF-Key: $KEY" -H "Host: $A" "${MP[@]}" \
-  --data-binary @/tmp/mp-pad.mp "http://127.0.0.1:8080/mp?m=mppad")
-check "padded part header lines (112 KB): answered in under 0.5 s ($t s)" \
-  python3 -c "import sys; sys.exit(float(sys.argv[1]) >= 0.5)" "$t"
+# default.localhost: the global 128 KiB limit (app.localhost's 8 KiB would refuse it before the script runs)
+r=$(dc exec -T waf curl -s -o /dev/null -w '%{http_code} %{time_total}' -H "X-OpenWAF-Key: $KEY" -H "Host: $DEF" \
+  "${MP[@]}" --data-binary @/tmp/mp-pad.mp "http://127.0.0.1:8080/mp?m=mppad")
+check "padded part header lines (112 KB): inspected and passed in under 0.5 s ($r s)" \
+  python3 -c "import sys; c, t = sys.argv[1].split(); sys.exit(not (c == '200' and float(t) < 0.5))" "$r"
 m="mpmon-$RANDOM"
 expect_status "monitor: filename=\"\" with data passes" 200 \
   gate $MON "/mp?m=$m" "${MP[@]}" --data-binary @/tmp/mp-empty-benign.mp
