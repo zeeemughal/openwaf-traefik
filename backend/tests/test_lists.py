@@ -433,8 +433,7 @@ def test_stale_baseline_applies(settings, net):
     assert "IPv6: added 6 x /24" in lists.change_problem(old, weeks, 21 * lists.DAY)  # x1 for three weeks
     assert lists.change_problem(old, weeks, 35 * lists.DAY) == ""  # x1.67
     serve_list(responses, "datacenter", weeks)
-    assert "for a list in use 1 day old" in lst.update(["datacenter"])["datacenter"]["error"]
-    set_baseline_age(lst, "datacenter", 35)  # e.g. the downloads failed for five weeks
+    set_baseline_age(lst, "datacenter", 35)  # the downloads failed for five weeks (no hold): a stale baseline
     assert lst.update(["datacenter"])["datacenter"]["updated"]
     # the age never lifts the hard cap
     assert lists.added_space_allowed(6, 2**120, 10000 * lists.DAY) == lists.HARD_ADDED_SPACE_CAP[6]
@@ -483,15 +482,46 @@ def test_a_slash_1_never_reaches_a_list(settings, net):
     assert lst.text("datacenter") == "".join(e + "\n" for e in old)
 
 
-def test_age_factor_is_calibrated_and_a_held_list_is_applied_only_after_weeks():
-    """A list in use that is weeks old is compared with weeks of churn (X4BNet datacenter, IPv4: at most 1.11 x /8 in
-    30 days, 2.15 x /8 in 90). The other side: a held update that keeps adding exactly a /8 applies by itself once the
-    list in use is more than AGE_STEP_DAYS old - visible as held in status / UI for three weeks before that."""
+def test_age_factor_is_calibrated():
+    """A list in use that is weeks old (failed or no downloads) is compared with weeks of churn (X4BNet datacenter,
+    IPv4: at most 1.11 x /8 in 30 days, 2.15 x /8 in 90)."""
     assert lists.age_factor(lists.DAY) == lists.age_factor(21 * lists.DAY) == 1.0
     for days, seen in ((30, 1.11), (60, 1.80), (90, 2.15)):
         assert lists.space_cap(4, days * lists.DAY) > seen * 2**24
-    old = [f"198.51.{i}.0/24" for i in range(100)] + [f"{n}.0.0.0/9" for n in (40, 42, 44, 46)]
-    new = [*old, "25.0.0.0/8"]
-    assert "IPv4: added /8" in lists.change_problem(old, new, 21 * lists.DAY)
-    assert lists.change_problem(old, new, 22 * lists.DAY) == ""
     assert lists.space_cap(4, 1000 * lists.DAY) == lists.HARD_ADDED_SPACE_CAP[4]  # never more than four /8s
+
+
+def test_a_persistent_abnormal_list_is_never_applied_by_itself(settings, net, monkeypatch):
+    """The age clock stops when a hold starts: a held update does not wear the hold down as time passes - only a
+    normal download, the source going back, or an admin's accept end it."""
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*old, "21.0.0.0/8"])
+    assert lst.update(["datacenter"])["datacenter"]["held"]
+    now = time.time()
+    for day in (1, 30, 90, 400):  # the same abnormal list every day for more than a year
+        monkeypatch.setattr(lists.time, "time", lambda d=day: now + d * lists.DAY)
+        result = lst.update(["datacenter"])["datacenter"]
+        assert result["held"] and "for a list in use 1 day old" in result["error"], result
+        assert "21.0.0.0" not in (lst.text("datacenter") or "")
+    assert lst.update(["datacenter"], accept_large_change=True)["datacenter"]["updated"]  # an admin can
+    assert "21.0.0.0/8" in (lst.text("datacenter") or "")
+
+
+def test_a_held_update_ends_with_a_normal_download_at_the_frozen_allowance(settings, net, monkeypatch):
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    serve_list(responses, "datacenter", [*old, "21.0.0.0/8"])
+    lst.update(["datacenter"])
+    now = time.time()
+    monkeypatch.setattr(lists.time, "time", lambda: now + 60 * lists.DAY)
+    serve_list(responses, "datacenter", [*old, *(f"3fff:{n:x}00::/24" for n in range(1, 12, 2))])  # 6 x /24
+    assert "for a list in use 1 day old" in lst.update(["datacenter"])["datacenter"]["error"]  # frozen: x1
+    serve_list(responses, "datacenter", fixture_list("refused"))  # normal against the list in use: applied
+    assert lst.update(["datacenter"])["datacenter"]["updated"]

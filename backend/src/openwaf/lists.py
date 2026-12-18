@@ -365,7 +365,8 @@ class Change:
 def age_factor(age: float) -> float:
     """How much more space an update may add to a list in use that is `age` seconds old (the time since it was last
     confirmed current): 1 for up to AGE_STEP_DAYS days, then in proportion - a list that stayed in use for weeks
-    (held updates, failed downloads) is compared with a download that holds weeks of normal churn."""
+    (failed or no downloads) is compared with a download that holds weeks of normal churn. The age stops at the start
+    of a hold (Lists._baseline_age)."""
     return max(1.0, age / (AGE_STEP_DAYS * DAY))
 
 
@@ -526,14 +527,19 @@ class Lists:
 
     def _baseline_age(self, name: str) -> float:
         """Seconds since the list in use was last confirmed current (a download applied it or was identical to it):
-        grows while updates are held or downloads fail. Missing state: the file's age."""
-        when = _number((self.state().get(name) or {}).get("updated"))
+        grows while downloads fail or are not made (a stale baseline). The clock stops when a hold starts: while an
+        update is held the age - and so the allowance - stays as it was at the hold, so a held update never applies
+        just because time passes (only a normal download, the source going back to the list in use, or an admin's
+        accept end a hold). Missing state: the file's age."""
+        item = self.state().get(name) or {}
+        when = _number(item.get("updated"))
         if not when:
             try:
                 when = os.path.getmtime(self.path(name))
             except OSError:
                 return 0.0
-        return max(0.0, time.time() - when)
+        held_since = _number((item.get("refused") or {}).get("since"))
+        return max(0.0, (held_since or time.time()) - when)
 
     def update_anon(self, name: str, accept_large_change: bool = False) -> tuple[int, bool]:
         """Download, check (`sane`, before and after merging) and merge one list. Returns (entries, changed): an

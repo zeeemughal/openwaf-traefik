@@ -110,13 +110,13 @@ only since late October 2026). A new provider's IPv6 allocation (typically a `/2
 
 - **A temporary problem resolves itself.** Every automatic round (daily) compares the new download with the list in
   use again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
-  use, the hold ends too. A lasting reorganisation of the source (for example a list that gains IPv6 for the first
-  time) stays held until you accept it.
-- **A list in use that is weeks old** (held updates, failed downloads) is compared with weeks of churn: the limit
-  for added space grows with its age - x1 for three weeks, then in proportion (x2 at six weeks), never more than
-  four `/8`s / a `/20` (the limit for accepted updates, below). The other side of this: a held update that keeps
-  adding a `/8` is applied by itself after about three weeks - `openwaf status` and the UI show it as held all that
-  time.
+  use, the hold ends too. **An abnormal list that keeps coming back is never applied by itself**: it stays held
+  until you accept it (below) - also a lasting reorganisation of the source, for example a list that gains IPv6 for
+  the first time.
+- **A list in use that is weeks old** because downloads failed or were not made is compared with weeks of churn:
+  the limit for added space grows with its age - x1 for three weeks, then in proportion (x2 at six weeks), never
+  more than four `/8`s / a `/20` (the limit for accepted updates, below). The clock stops when a hold starts: while
+  an update is held, the limit stays as it was at the hold, so waiting never wears a hold down.
 - **Tor, VPN and datacenter in `monitor` mode use the held list** (it only logs, it cannot block anyone); the UI marks
   it **held list used in monitor mode**. **`block` never uses a held list**: switching such a category to `block`
   uses the list in use (the last accepted one) - by itself, with the next apply. The crawler and relay exemptions

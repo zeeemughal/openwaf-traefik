@@ -17,10 +17,11 @@ All notable changes to this project are documented here. The format is based on
   routine IPv6 change after 2026-10-30. Still held: the source's own reorganisations (IPv6 added to both lists in
   August 2026, the datacenter IPv6 list rebuilt in October 2026).
 - **A held update is checked again with every download**: the list in use stays, and the next normal download is
-  applied by itself (also when the source goes back to the list in use). The limit for added space grows with the
-  age of the list in use (x1 for three weeks, then in proportion, at most the hard limits), so weeks of failed
-  downloads or holds do not keep a list stale for ever - a held update that keeps adding a `/8` therefore applies by
-  itself after about three weeks.
+  applied by itself (also when the source goes back to the list in use). An abnormal list that keeps coming back is
+  never applied by itself - only `--accept-large-change` (bound to its SHA-256) applies it. The limit for added
+  space grows with the age of the list in use when downloads failed or were not made (x1 for three weeks, then in
+  proportion, at most the hard limits), so a stale list is not held for normal churn; the clock stops when a hold
+  starts, so waiting never wears a hold down.
 - **Tor / VPN / datacenter in `monitor` mode use a held list** (it only logs); `block` always uses the list in use,
   the last accepted one - switching a category to `block` uses it with the next apply. Crawler and relay exemptions
   never use a held list.
