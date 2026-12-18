@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Upgrade notes
 - Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
+- IP addresses with an IPv6 zone (`fe80::1%eth0`) are no longer accepted in `ip_allow`, `ip_block` or access rules
+  (a zone means nothing to a WAF rule); remove the `%...` part. An engine list file that is not one plain IP / CIDR
+  per line now stops `openwaf apply` with "run `openwaf lists update`" instead of being passed to the engine.
 
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
@@ -111,6 +114,20 @@ All notable changes to this project are documented here. The format is based on
   only `*.conf`).
 
 ### Security
+- Input hardening for IP addresses and networks: every IP / CIDR - downloaded lists (Tor, VPN, datacenter, crawler
+  and Private Relay exemptions, the country database), `ip_allow` / `ip_block`, access rules, and values from the
+  CLI, REST API and MCP - must consist only of hex digits, `.`, `:` and `/` before it is parsed (no IPv6 zone,
+  whitespace, control characters or non-ASCII digits) and is always written in canonical form. The generator also
+  refuses any engine list file that is not one plain IP / CIDR per line.
+- Special-purpose address space refused in downloaded lists now follows the IANA IPv4 / IPv6 special-purpose
+  registries, plus the transition prefixes that embed IPv4 addresses: added the documentation ranges (192.0.2.0/24,
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32, 3fff::/20), benchmarking (198.18.0.0/15, 2001:2::/48), parts of
+  192.0.0.0/24, 192.88.99.0/24, 6to4 (2002::/16), Teredo (2001::/32), ORCHID (2001:10::/28), IPv4-compatible
+  (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
+  only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
+  lose nothing.
+- Events: the engine's own messages about a request body it could not parse (multipart, JSON, XML) or accept are
+  never read for rule metadata - they quote parts of the body as they are.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

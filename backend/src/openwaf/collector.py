@@ -142,6 +142,10 @@ SECRET_HEADERS = frozenset({SECRET_HEADER, "authorization", "proxy-authorization
 # status is the engine's, never the client's, unlike anything in the messages or the request.
 REFUSED_STATUS = ENGINE_AUTH_STATUS
 METADATA_START = ' [file "'  # where ModSecurity's rule metadata starts in a message (parse_messages)
+# The engine's own messages about a request body it could not parse or accept. They are not rule matches - they never
+# carry rule metadata - and some quote parts of the body as they are (e.g. a multipart part header, quotes not
+# escaped), so their text is never searched for metadata (parse_messages).
+ENGINE_BODY_MESSAGE_RE = re.compile(r"(?:Multipart|JSON|XML)[ :]|Request body")
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
 TARGET_RE = re.compile(
     r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
@@ -252,8 +256,10 @@ def parse_messages(messages: Any) -> list[Message]:
         # [hostname "..."], [uri "..."] - and taking the LAST ` [file "` is safe only because ModSecurity escapes the
         # quotes in those values (`\"`), so no client text there can contain ` [file "` itself (verified on the
         # engine: tests/test_collector.py, test_client_text_after_the_metadata; Apache / Traefik also refuse a raw
-        # quote in the path or Host with 400)
-        start = message.rfind(METADATA_START)
+        # quote in the path or Host with 400). The engine's body messages are the exception: they have no rule
+        # section, and the body text they quote is not escaped - no metadata is read from them at all.
+        # A message always starts with the engine's own text, never with client text.
+        start = -1 if ENGINE_BODY_MESSAGE_RE.match(message) else message.rfind(METADATA_START)
         metadata = message[start:] if start >= 0 else ""
         for key, value in MSG_FIELD_RE.findall(metadata):
             value = value.replace('\\"', '"')

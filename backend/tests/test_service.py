@@ -204,7 +204,7 @@ def test_lists_update_reapplies_when_lists_changed(basic_config, watcher, monkey
     monkeypatch.setattr(
         lists,
         "http_get",
-        lambda url, method="GET", timeout=0: ("\n".join(f"192.0.2.{i}" for i in range(1, 200)).encode(), {}),
+        lambda url, method="GET", timeout=0: ("\n".join(f"192.0.4.{i}" for i in range(1, 200)).encode(), {}),
     )
     result = svc(basic_config).lists_update()
     assert result["ok"] and result["lists"]["tor"]["updated"] and result["apply"]["result"] == "reloaded"

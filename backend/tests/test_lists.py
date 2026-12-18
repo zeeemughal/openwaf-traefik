@@ -39,32 +39,32 @@ def net(monkeypatch):
 
 def tor_list(n=150):
     return (
-        "\n".join(f"203.0.113.{i % 250}" if i < 250 else f"198.51.100.{i % 250}" for i in range(n))
+        "\n".join(f"203.0.99.{i % 250}" if i < 250 else f"198.51.102.{i % 250}" for i in range(n))
         + "\n# comment\nbad\n"
     )
 
 
 def test_parse_and_merge():
-    assert lists.parse("lines", "192.0.2.1 # x\n\nnope\n192.0.2.1\n2001:db8::/32") == [
-        "192.0.2.1",
-        "2001:db8::/32",
+    assert lists.parse("lines", "192.0.4.1 # x\n\nnope\n192.0.4.1\n2a0f:db8::/32") == [
+        "192.0.4.1",
+        "2a0f:db8::/32",
     ]
-    j = json.dumps({"prefixes": [{"ipv4Prefix": "198.51.100.64/27"}, {"ipv6Prefix": "2001:db8:4801:10::/64"}]})
-    assert lists.parse("google_json", j) == ["198.51.100.64/27", "2001:db8:4801:10::/64"]
-    assert lists.parse("first_csv_column", "203.0.113.32/27,GB,GB-EN,London,\n") == ["203.0.113.32/27"]
-    assert lists.merge(["192.0.2.0/25", "192.0.2.128/25", "192.0.2.5", "2001:db8::/33", "2001:db8:8000::/33"]) == [
-        "192.0.2.0/24",
-        "2001:db8::/32",
+    j = json.dumps({"prefixes": [{"ipv4Prefix": "198.51.102.64/27"}, {"ipv6Prefix": "2a0f:db8:4801:10::/64"}]})
+    assert lists.parse("google_json", j) == ["198.51.102.64/27", "2a0f:db8:4801:10::/64"]
+    assert lists.parse("first_csv_column", "203.0.99.32/27,GB,GB-EN,London,\n") == ["203.0.99.32/27"]
+    assert lists.merge(["192.0.4.0/25", "192.0.4.128/25", "192.0.4.5", "2a0f:db8::/33", "2a0f:db8:8000::/33"]) == [
+        "192.0.4.0/24",
+        "2a0f:db8::/32",
     ]
 
 
 def test_update_anon_and_keep_old_on_failure(settings, net):
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(f"192.0.2.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"192.0.4.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     r = lst.update(["tor"])
-    assert r["tor"]["updated"] and lst.text("tor").startswith("192.0.2.1\n")
-    responses["torbulkexitlist"] = "192.0.2.1\n"  # implausibly small -> keep the list in use
+    assert r["tor"]["updated"] and lst.text("tor").startswith("192.0.4.1\n")
+    responses["torbulkexitlist"] = "192.0.4.1\n"  # implausibly small -> keep the list in use
     r = lst.update(["tor"])
     assert "error" in r["tor"] and "keeping the previous list" in r["tor"]["error"]
     assert lst.text("tor").count("\n") > 1
@@ -74,15 +74,15 @@ def test_update_anon_and_keep_old_on_failure(settings, net):
 
 
 def user_csv(v):
-    """Documentation ranges split into /28 rows: 192.0.2.0/24 and 203.0.113.0/24 = GB, 198.51.100.0/24 = RU."""
+    """Ranges split into /28 rows: 192.0.4.0/24 and 203.0.99.0/24 = GB, 198.51.102.0/24 = RU."""
     if v == 4:
         rows = [
             f"{net}.{i * 16},{net}.{i * 16 + 15},{cc}"
-            for net, cc in (("192.0.2", "GB"), ("198.51.100", "RU"), ("203.0.113", "GB"))
+            for net, cc in (("192.0.4", "GB"), ("198.51.102", "RU"), ("203.0.99", "GB"))
             for i in range(16)
         ]
-        return "\n".join(rows) + "\n192.0.2.1,bad,ZZ\n"
-    return "2001:db8::,2001:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"
+        return "\n".join(rows) + "\n192.0.4.1,bad,ZZ\n"
+    return "2a0f:db8::,2a0f:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"
 
 
 def test_geo_user_country_build_and_lookup(settings, net, monkeypatch):
@@ -94,9 +94,9 @@ def test_geo_user_country_build_and_lookup(settings, net, monkeypatch):
     r = lst.update(["geo"], geo_source="user")
     assert r["geo"]["updated"] and r["geo"]["version"] == "2026-12-09"
     # 16 /28 rows per network are merged back into one /24 per country file
-    assert lst.geo_nets("GB") == ["192.0.2.0/24", "203.0.113.0/24", "2001:db8::/32"]
-    assert lst.lookup("192.0.2.77") == "GB" and lst.lookup("198.51.100.5") == "RU" and lst.lookup("10.0.0.1") == "LAN"
-    assert lst.lookup("2001:db8::1") == "GB" and lst.lookup("bogus") == ""
+    assert lst.geo_nets("GB") == ["192.0.4.0/24", "203.0.99.0/24", "2a0f:db8::/32"]
+    assert lst.lookup("192.0.4.77") == "GB" and lst.lookup("198.51.102.5") == "RU" and lst.lookup("10.0.0.1") == "LAN"
+    assert lst.lookup("2a0f:db8::1") == "GB" and lst.lookup("bogus") == ""
     n = len(calls)
     assert lst.update(["geo"], geo_source="user")["geo"]["updated"] is False  # same date: only a HEAD request
     assert calls[n:] == [("HEAD", lists.UC_URL.format(4))]
@@ -142,13 +142,13 @@ def test_sane_rejects_wide_and_special_networks(entry):
 
 
 def test_sane_keeps_real_world_widths():
-    ok = ["1.0.0.0/8", "203.0.113.7", "2001:db8::/20", "2a00:1450::/32"]
+    ok = ["1.0.0.0/8", "203.0.99.7", "2a0f::/20", "2a00:1450::/32"]
     assert lists.sane(ok) == (ok, [])
 
 
 def test_update_anon_drops_and_logs_bad_entries(settings, net, caplog):
     responses, _ = net
-    good = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    good = "\n".join(f"198.51.102.{i}" for i in range(1, 200))
     responses["torbulkexitlist"] = good + "\n0.0.0.0/0\n10.0.0.0/8\n172.17.0.0/16\n"
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
@@ -160,7 +160,7 @@ def test_update_anon_drops_and_logs_bad_entries(settings, net, caplog):
 def test_exemption_lists_are_checked_too(settings, net):
     """crawlers / relay exempt their networks from the VPN / datacenter rules: a wide entry would exempt everyone."""
     responses, _ = net
-    prefixes = [{"ipv4Prefix": f"203.0.113.{i}/32"} for i in range(20)] + [{"ipv4Prefix": "0.0.0.0/1"}]
+    prefixes = [{"ipv4Prefix": f"203.0.99.{i}/32"} for i in range(20)] + [{"ipv4Prefix": "0.0.0.0/1"}]
     responses["googlebot.json"] = json.dumps({"prefixes": prefixes})
     responses["bingbot.json"] = json.dumps({"prefixes": []})
     lst = lists.Lists(settings.data_dir)
@@ -170,18 +170,18 @@ def test_exemption_lists_are_checked_too(settings, net):
 
 def test_update_anon_refuses_a_list_that_changes_too_much(settings, net):
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"198.51.102.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]  # the first download has nothing to compare with
-    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 180))  # 20 of 199 gone: normal
+    responses["torbulkexitlist"] = "\n".join(f"198.51.102.{i}" for i in range(1, 180))  # 20 of 199 gone: normal
     assert lst.update(["tor"])["tor"]["updated"]
     before = lst.text("tor")
-    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))  # a different list
+    responses["torbulkexitlist"] = "\n".join(f"203.0.99.{i}" for i in range(1, 200))  # a different list
     result = lst.update(["tor"])["tor"]
     assert "update held" in result["error"] and "update tor --accept-large-change --sha256" in result["error"]
     assert lst.text("tor") == before  # the list in use is kept
     assert accept(lst, "tor")["tor"]["updated"]  # an admin can accept it
-    assert (lst.text("tor") or "").startswith("203.0.113.")
+    assert (lst.text("tor") or "").startswith("203.0.99.")
 
 
 def geo_csv_with(extra: str) -> str:
@@ -219,20 +219,20 @@ def test_geo_refuses_a_database_of_a_very_different_size(settings, net, monkeypa
 
 
 def test_too_different_counts_addresses_per_ip_version():
-    old = ["198.51.100.0/24", "2001:db8::/32"]
-    assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/25", "2001:db8::/32"])  # same coverage
-    assert not lists.too_different(old, ["198.51.100.0/25", "198.51.100.128/26", "2001:db8::/32"])  # 25% gone
-    assert lists.too_different(old, ["198.51.100.0/26", "2001:db8::/32"])  # 75% gone
-    assert not lists.too_different(old, ["198.51.100.0/24", "198.51.101.0/24", "2001:db8::/32"])  # +256: small
-    assert lists.too_different(old, ["198.51.100.0/24"])  # every IPv6 address gone
+    old = ["198.51.102.0/24", "2a0f:db8::/32"]
+    assert not lists.too_different(old, ["198.51.102.0/25", "198.51.102.128/25", "2a0f:db8::/32"])  # same coverage
+    assert not lists.too_different(old, ["198.51.102.0/25", "198.51.102.128/26", "2a0f:db8::/32"])  # 25% gone
+    assert lists.too_different(old, ["198.51.102.0/26", "2a0f:db8::/32"])  # 75% gone
+    assert not lists.too_different(old, ["198.51.102.0/24", "198.51.101.0/24", "2a0f:db8::/32"])  # +256: small
+    assert lists.too_different(old, ["198.51.102.0/24"])  # every IPv6 address gone
     assert not lists.too_different([], ["0.0.0.0/0"])  # nothing to compare with (sane() handles width)
 
 
 # review of #13, M3 / M4
 def test_change_problem_counts_entries_addresses_and_new_versions():
-    old = [f"198.51.100.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
+    old = [f"198.51.102.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
     # bypass by weight (before): keep the big prefix, swap every small entry
-    swapped = [f"192.0.2.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
+    swapped = [f"192.0.4.{i}" for i in range(1, 101)] + ["203.0.0.0/16"]
     assert "new entries" in lists.change_problem(old, swapped)
     # bypass by version (before): an IPv4-only list gains a huge IPv6 range
     assert "IPv6: added /16" in lists.change_problem(old, [*old, "2a00::/16"])
@@ -240,17 +240,17 @@ def test_change_problem_counts_entries_addresses_and_new_versions():
     wide = [*old, *(f"{n}.0.0.0/8" for n in (11, 12))]
     assert "IPv4: added 2 x /8" in lists.change_problem(old, wide)
     # the false refusal (before): 1000 IPv6 /64s plus one new /44 is a normal update
-    v6 = [f"2001:db8:{i:x}::/64" for i in range(1000)]
-    assert lists.change_problem(v6, [*v6, "2001:db8:f000::/44"]) == ""
+    v6 = [f"2a0f:db8:{i:x}::/64" for i in range(1000)]
+    assert lists.change_problem(v6, [*v6, "2a0f:db8:f000::/44"]) == ""
     assert lists.change_problem(old, old[10:]) == ""  # a few removed: fine
     assert "removed" in lists.change_problem(old, old[:20])
-    assert lists.change_problem([], ["203.0.113.0/24"]) == ""  # the first download
+    assert lists.change_problem([], ["203.0.99.0/24"]) == ""  # the first download
 
 
 def test_entries_that_merge_into_a_too_wide_range_refuse_the_update(settings, net):
     """sane() checks every entry before merging; two adjacent /8s merge into a /7, wider than MIN_PREFIX."""
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(["12.0.0.0/8", "13.0.0.0/8", *(f"198.51.100.{i}" for i in range(1, 200))])
+    responses["torbulkexitlist"] = "\n".join(["12.0.0.0/8", "13.0.0.0/8", *(f"198.51.102.{i}" for i in range(1, 200))])
     lst = lists.Lists(settings.data_dir)
     result = lst.update(["tor"])["tor"]
     assert "too wide ranges (12.0.0.0/7)" in result["error"] and lst.text("tor") is None
@@ -258,10 +258,10 @@ def test_entries_that_merge_into_a_too_wide_range_refuse_the_update(settings, ne
 
 def test_accepting_a_large_change_is_separate_from_downloading_again(settings, net):
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"198.51.102.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
-    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"203.0.99.{i}" for i in range(1, 200))
     # force: no bypass
     assert "update tor --accept-large-change --sha256" in lst.update(["tor"], force=True)["tor"]["error"]
     assert lst.state()["tor"]["refused"]["reason"].startswith("tor: update held - ")
@@ -275,7 +275,7 @@ def test_added_space_is_relative_to_the_list():
     assert "IPv4: added 2 x /12, more than the limit of /16" in lists.change_problem(
         crawlers, [*crawlers, *(f"{n}.0.0.0/12" for n in (11, 12))]
     )
-    assert lists.change_problem(crawlers, [*crawlers, "203.0.113.0/24"]) == ""  # a little growth: fine (floor /16)
+    assert lists.change_problem(crawlers, [*crawlers, "203.0.99.0/24"]) == ""  # a little growth: fine (floor /16)
     big = [f"{n}.0.0.0/8" for n in range(11, 41)]  # 30 /8s: half would be 15 /8s, the cap is one /8
     assert lists.added_space_allowed(4, lists._size(lists._intervals(big, 4))) == lists.ADDED_SPACE_CAP[4]
 
@@ -283,33 +283,33 @@ def test_added_space_is_relative_to_the_list():
 # review of #13 (2), N2: "accept" applies exactly the refused list, and never more than the hard cap
 def test_accept_applies_only_the_refused_content(settings, net):
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"198.51.102.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["tor"])["tor"]["updated"]
     assert "nothing is held to accept" in accept(lst, "tor")["tor"]["error"]  # nothing held: nothing to accept
-    responses["torbulkexitlist"] = "\n".join(f"203.0.113.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"203.0.99.{i}" for i in range(1, 200))
     lst.update(["tor"])  # refused, kept for review
     refused = lst.state()["tor"]["refused"]
     with open(lst.refused_path("tor")) as f:
-        assert f.read().startswith("203.0.113.") and len(refused["sha256"]) == 64
-    responses["torbulkexitlist"] = "\n".join(f"192.0.2.{i}" for i in range(1, 200))  # the source changed again
+        assert f.read().startswith("203.0.99.") and len(refused["sha256"]) == 64
+    responses["torbulkexitlist"] = "\n".join(f"192.0.4.{i}" for i in range(1, 200))  # the source changed again
     result = accept(lst, "tor")["tor"]
-    assert "changed since it was held" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.")
+    assert "changed since it was held" in result["error"] and (lst.text("tor") or "").startswith("198.51.102.")
     assert lst.state()["tor"]["refused"]["sha256"] != refused["sha256"]  # the new content is up for review now
     assert accept(lst, "tor")["tor"]["updated"]  # the reviewed content: applied
-    assert (lst.text("tor") or "").startswith("192.0.2.") and not os.path.exists(lst.refused_path("tor"))
+    assert (lst.text("tor") or "").startswith("192.0.4.") and not os.path.exists(lst.refused_path("tor"))
 
 
 def test_accept_keeps_a_hard_space_cap(settings, net):
     responses, _ = net
-    responses["torbulkexitlist"] = "\n".join(f"198.51.100.{i}" for i in range(1, 200))
+    responses["torbulkexitlist"] = "\n".join(f"198.51.102.{i}" for i in range(1, 200))
     lst = lists.Lists(settings.data_dir)
     lst.update(["tor"])
-    small = [f"198.51.100.{i}" for i in range(1, 200)]
+    small = [f"198.51.102.{i}" for i in range(1, 200)]
     responses["torbulkexitlist"] = "\n".join([*small, *(f"{n}.0.0.0/8" for n in (20, 22, 24, 26, 28))])
     lst.update(["tor"])  # refused
     result = accept(lst, "tor")["tor"]
-    assert "also when accepted" in result["error"] and (lst.text("tor") or "").startswith("198.51.100.1\n")
+    assert "also when accepted" in result["error"] and (lst.text("tor") or "").startswith("198.51.102.1\n")
     assert "20.0.0.0" not in (lst.text("tor") or "")  # the list in use is kept
 
 
@@ -323,7 +323,7 @@ def test_geo_refuses_countries_swapped(settings, net, monkeypatch):
     swapped = user_csv(4).replace(",GB", ",XX").replace(",RU", ",GB").replace(",XX", ",RU")  # same ranges, swapped
     with pytest.raises(lists.ChangeRefused, match="changed country") as refused:
         lst.build_geo(swapped, min_ranges=10, previous=49, version="2026-12-10")
-    assert refused.value.digest == "2026-12-10" and lst.geo_nets("RU") == ["198.51.100.0/24"]
+    assert refused.value.digest == "2026-12-10" and lst.geo_nets("RU") == ["198.51.102.0/24"]
     assert lst.build_geo(swapped, min_ranges=10, previous=49, accept_large_change=True) == (48, 2)
 
 
@@ -380,14 +380,14 @@ def test_abnormal_updates_are_held():
     slash1 = [f"{n}.0.0.0/8" for n in range(1, 127, 2)]
     assert "IPv4: added" in lists.change_problem(old, lists.merge([*old, *slash1]), lists.DAY)
     # a list that doubles (as many new entries as in use)
-    doubled = [*old, *(f"2001:db8:{i:x}::/48" for i in range(len(old)))]
+    doubled = [*old, *(f"2a0f:db8:{i:x}::/48" for i in range(len(old)))]
     assert "new entries, more than half" in lists.change_problem(old, doubled, lists.DAY)
     # a swap: a hosting /8 removed and a broadband /8 added - the net change is zero, the gross added space a /8
     hosting = [*old, "21.0.0.0/8"]  # 21/8 and 25/8: no entries of the real list in them
     swapped = [*old, "25.0.0.0/8"]
     assert "IPv4: added /8" in lists.change_problem(hosting, swapped, lists.DAY)
     # IPv6: two /24s at once (a /23 - four times the largest day seen) is more than one day of churn
-    two = ["3fff:100::/24", "3fff:300::/24"]  # documentation space
+    two = ["2c0f:100::/24", "2c0f:300::/24"]
     assert "IPv6: added 2 x /24, the limit is less than /23" in lists.change_problem(old, [*old, *two], lists.DAY)
     assert lists.change_problem(old, [*old, two[0]], lists.DAY) == ""
     # a list that empties out
@@ -400,7 +400,7 @@ def test_readable_space():
     assert lists.describe_space(2**99 + 2**97, 6, 29) == "~1.2 x /29"
     assert lists.describe_space(300 * 2**80, 6, 48) == "300 x /48"
     assert lists.describe_space(301 * 2**80 + 1, 6, 48) == "~301 x /48"
-    change = lists.Change(["198.51.100.0/24", "2001:db8::/32"], ["198.51.100.0/25", "2001:db8::/32", "2001:db9::/32"])
+    change = lists.Change(["198.51.102.0/24", "2a0f:db8::/32"], ["198.51.102.0/25", "2a0f:db8::/32", "2001:db9::/32"])
     assert change.summary() == (
         "IPv4: removed /25 (50% of the list); IPv6: added /32 (100% of the list); entries: 1 added, 1 removed of 2"
     )
@@ -491,8 +491,8 @@ def test_age_caps_are_calibrated():
 # share of the list - decide. Free /8s for additions: 25, 26, 28, 29, 30, 33, 53, 55.
 BASE = [
     *(f"{n}.0.0.0/9" for n in (40, 42, 44, 46)),
-    *(f"198.51.100.{i}" for i in range(0, 256, 2)),  # not adjacent: 256 entries after merging
-    *(f"192.0.2.{i}" for i in range(0, 256, 2)),
+    *(f"198.51.102.{i}" for i in range(0, 256, 2)),  # not adjacent: 256 entries after merging
+    *(f"192.0.4.{i}" for i in range(0, 256, 2)),
     "2a0c:8000::/21",
 ]
 D = lists.DAY
@@ -547,7 +547,7 @@ def test_a_held_change_coming_back_in_parts_stays_held(tor):
     again = lst.update(["tor"])["tor"]
     assert again["held"] and "holds /8 of the space held on" in again["error"], again
     clock.days(lists.COOLING_DAYS + 1)  # ... for COOLING_DAYS after the last hold
-    serve([*BASE, "25.0.0.0/9", "203.0.113.0/24"])
+    serve([*BASE, "25.0.0.0/9", "203.0.99.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
 
 
@@ -587,7 +587,7 @@ def test_ipv6_creep_is_bounded_by_the_rolling_budget(tor):
     done = []
     for n in range(1, 9):  # 1.5 x /24 a day (the daily cap is a /23)
         clock.days(1)
-        entries += [f"3fff:{2 * n:x}00::/24", f"3fff:{2 * n + 1:x}00::/25"]
+        entries += [f"2c0f:{2 * n:x}00::/24", f"2c0f:{2 * n + 1:x}00::/25"]
         serve(entries)
         done.append(bool(lst.update(["tor"])["tor"].get("updated")))
     assert done == [True, True] + [False] * 6  # 3 x /24 applied; 4.5 would reach the /22 budget
@@ -605,11 +605,11 @@ def test_a_stale_list_gets_at_most_the_long_gap_allowance(tor):
     serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9"])  # 2.5 x /8 (not the held space): under the 90-day bound
     assert lst.update(["tor"])["tor"]["updated"]
     clock.days(1)  # the next day a normal update: not held by the 30-day budget (the gap is part of the window)
-    serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.113.0/24"])
+    serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.99.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
     for _ in range(5):  # nor in the days after
         clock.days(1)
-        serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.113.0/24", f"203.0.{100 + _}.0/24"])
+        serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9", "203.0.99.0/24", f"203.0.{100 + _}.0/24"])
         assert lst.update(["tor"])["tor"]["updated"]
 
 
@@ -666,7 +666,7 @@ def test_a_state_of_the_wrong_shape_is_ignored(tor, shape):
     with open(lst.state_file, "w") as f:
         json.dump(shape, f)
     assert lst.held_text("tor") is None and isinstance(lst.state(), dict)
-    serve([*BASE, "203.0.113.0/24"])
+    serve([*BASE, "203.0.99.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
 
 
@@ -685,10 +685,10 @@ def test_accept_applies_a_normal_download_when_the_held_list_is_gone(tor):
     lst, serve, _clock = tor
     serve([*BASE, "25.0.0.0/8"])
     assert lst.update(["tor"])["tor"]["held"]
-    serve([*BASE, "203.0.113.0/24"])  # the source moved on: a normal update
+    serve([*BASE, "203.0.99.0/24"])  # the source moved on: a normal update
     result = accept(lst, "tor")["tor"]
     assert result["updated"] and "the held list is gone" in result["note"]
-    assert "refused" not in lst.state()["tor"] and "203.0.113.0/24" in (lst.text("tor") or "")
+    assert "refused" not in lst.state()["tor"] and "203.0.99.0/24" in (lst.text("tor") or "")
     serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])  # an abnormal one stays held, also on accept
     lst.update(["tor"])
     serve([*BASE, "25.0.0.0/8", "30.0.0.0/8"])
@@ -698,7 +698,7 @@ def test_accept_applies_a_normal_download_when_the_held_list_is_gone(tor):
 
 def test_a_held_list_that_doubles_is_not_used_by_monitor_mode(tor):
     lst, serve, _clock = tor
-    serve([*BASE, *(f"203.0.113.{i}" for i in range(0, 256, 2)), *(f"198.18.0.{i}" for i in range(0, 256, 2))])
+    serve([*BASE, *(f"203.0.99.{i}" for i in range(0, 256, 2)), *(f"198.20.0.{i}" for i in range(0, 256, 2))])
     result = lst.update(["tor"])["tor"]
     assert result["held"] and "new entries" in result["error"]
     assert lst.state()["tor"]["refused"]["monitor"] is False and lst.held_text("tor") is None
@@ -737,12 +737,12 @@ def test_a_damaged_history_holds_until_accepted(tor):
         with open(path, "wb") as f:
             f.write(b"not gzip")
     clock.days(1)
-    serve([*BASE, "203.0.113.0/24"])
+    serve([*BASE, "203.0.99.0/24"])
     result = lst.update(["tor"])["tor"]
     assert result["held"] and "not readable" in result["error"]
     assert accept(lst, "tor")["tor"]["updated"]  # accepting starts the history afresh
     clock.days(1)
-    serve([*BASE, "203.0.113.0/24", "203.0.114.0/24"])
+    serve([*BASE, "203.0.99.0/24", "203.0.114.0/24"])
     assert lst.update(["tor"])["tor"]["updated"]
 
 
@@ -759,7 +759,7 @@ def test_beyond_the_hard_cap_only_with_the_extra_flag_and_the_held_sha(tor):
     assert "also when accepted" in refused["error"] and "--beyond-hard-cap" in refused["error"]
     assert "IPv6: added 2 x /20" in refused["error"] and "2a0d" not in (lst.text("tor") or "")
     assert lst.state()["tor"]["refused"]["sha256"]  # still held
-    serve([*REBUILD, "203.0.113.0/24"])  # the source changed: not the held bytes - held again, not applied
+    serve([*REBUILD, "203.0.99.0/24"])  # the source changed: not the held bytes - held again, not applied
     changed = accept(lst, "tor", beyond_hard_cap=True)["tor"]
     assert changed["held"] and "changed since it was held" in changed["error"] and "2a0d" not in (lst.text("tor") or "")
     sha = lst.state()["tor"]["refused"]["sha256"]
@@ -768,7 +768,7 @@ def test_beyond_the_hard_cap_only_with_the_extra_flag_and_the_held_sha(tor):
     assert "IPv6: added 2 x /20" in accepted["note"] and "2a0d::/20" in (lst.text("tor") or "")
     for day in range(1, 6):  # afterwards routine updates apply by themselves (the budget starts afresh)
         clock.days(1)
-        serve([*REBUILD, "203.0.113.0/24", f"203.0.{100 + day}.0/24"])
+        serve([*REBUILD, "203.0.99.0/24", f"203.0.{100 + day}.0/24"])
         assert lst.update(["tor"])["tor"]["updated"]
 
 
