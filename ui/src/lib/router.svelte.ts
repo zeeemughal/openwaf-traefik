@@ -9,6 +9,7 @@ export interface Route {
 export const ROUTES: Route[] = [
   { path: 'overview', title: 'Overview' },
   { path: 'sites', title: 'Sites' },
+  { path: 'apps', title: 'Apps' },
   { path: 'logs', title: 'Logs' },
   { path: 'ip-lists', title: 'IP lists' },
   { path: 'exclusions', title: 'Exclusions' },

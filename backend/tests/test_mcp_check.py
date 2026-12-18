@@ -17,7 +17,7 @@ def test_stdio_server_passes_every_check(basic_config, capsys):
     lines = out.strip().splitlines()
     expected = [["OK", "server"], ["OK", "tools"], ["OK", "status"], ["OK", "sites"]]
     assert [line.split()[:2] for line in lines] == expected
-    assert "26 tools (10 read-only, 16 changing expected)" in out and "mode block" in out
+    assert "31 tools (11 read-only, 20 changing expected)" in out and "mode block" in out
     assert cli.main(["--json", "mcp-check"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
 

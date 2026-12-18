@@ -3,9 +3,11 @@
 
 Always: collect the engine's audit log into SQLite every `collect_interval` seconds (and drop the previous engine key
 once a rotation's grace period is over), and update the lists the config
-uses once a day (`lists_update_interval`, plus jitter; 0 = off). Optional (off by default, so a
-CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server over streamable HTTP
-(OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly (PID 1 in a container).
+uses once a day (`lists_update_interval`, plus jitter; 0 = off). With OPENWAF_TRAEFIK_API: refresh the apps'
+last-known membership every APPS_EVERY seconds (joins / leaves to the audit trail; read-only towards Traefik).
+Optional (off by default, so a CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server
+over streamable HTTP (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly
+(PID 1 in a container).
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ log = logging.getLogger(__name__)
 EXIT_USAGE = 2
 IDLE_WAIT = 3600.0
 LISTS_CHECK_EVERY = 60.0  # seconds between checks whether a list update is due
+APPS_EVERY = 60.0  # seconds between app membership refreshes (well inside the grace period)
 
 
 def _collector_loop(settings: Settings, stop: threading.Event) -> None:
@@ -95,6 +98,17 @@ def _servers(settings: Settings, token: str) -> list[Any]:
     return servers
 
 
+def _apps_loop(settings: Settings, stop: threading.Event) -> None:
+    """Keep the apps' last-known membership fresh (grace period, joins / leaves in the audit trail) without waiting
+    for someone to look at it. Changes nothing in openwaf.yml or the engine rules."""
+    while not stop.wait(APPS_EVERY):
+        try:
+            if Service(settings, interface="serve").load().apps:
+                Service(settings, interface="serve").apps()
+        except Exception:  # keep running: Traefik may be back next round
+            log.exception("app membership refresh failed")
+
+
 def serve(settings: Settings) -> int:
     """Run until SIGTERM / SIGINT. Returns the exit code (2 = an HTTP interface is enabled without a token)."""
     configure_logging(settings.log_level)
@@ -122,6 +136,10 @@ def serve(settings: Settings) -> int:
     collector = threading.Thread(target=_collector_loop, args=(settings, stop), daemon=True)
     collector.start()
     log.info("collector: every %g s from %s", settings.collect_interval, settings.audit_log)
+    apps_thread = None
+    if settings.traefik_api:
+        apps_thread = threading.Thread(target=_apps_loop, args=(settings, stop), daemon=True)
+        apps_thread.start()
     updater = None
     if settings.lists_update_interval > 0:
         updater = threading.Thread(target=_lists_loop, args=(settings, stop), daemon=True)
@@ -146,4 +164,6 @@ def serve(settings: Settings) -> int:
         collector.join(timeout=5)
         if updater:
             updater.join(timeout=5)
+        if apps_thread:
+            apps_thread.join(timeout=5)
     return 0

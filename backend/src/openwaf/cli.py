@@ -293,6 +293,47 @@ def render_sites(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _settings_text(settings: dict[str, Any]) -> str:
+    return " ".join(f"{key}={value}" for key, value in settings.items())
+
+
+def render_apps(result: dict[str, Any]) -> str:
+    lines = []
+    if not result.get("enforced"):
+        lines.append("NOTE: " + result.get("note", ""))
+    lines.append(f"discovery: {result['discovery']}" + (" (Dokploy detected)" if result.get("dokploy") else ""))
+    routes = {r["route"]: r for r in result["routes"]}
+    for app in result["apps"]:
+        auto = "auto_join" if app["auto_join"] else "anchors only"
+        lines.append(f"app {app['name']} ({auto}): {_settings_text(app['settings'])}")
+        for key in app["routes"]:
+            info = routes.get(key, {})
+            flags = " [stale]" if info.get("stale") else ""
+            lines.append(f"  {key:<40} {info.get('via', '')}{flags}: {'; '.join(info.get('why') or [])}")
+            if info.get("pending"):
+                lines.append(
+                    f"    pending: the app would loosen {', '.join(info['pending'])} - the route keeps its own value; "
+                    f"confirm with: openwaf app confirm {app['name']} {key}"
+                )
+        for item in app.get("possible_members") or []:
+            lines.append(f"  possible member {item['route']} (same backend {item['backend']} right now - never "
+                         f"automatic: openwaf app set {app['name']} --route {item['route']})")  # fmt: skip
+    for info in result.get("conflicts") or []:
+        lines.append(
+            f"conflict: {info['route']} claimed by {', '.join(info.get('claimants') or [])} - joins none, gets the "
+            f"strictest settings ({'; '.join(info.get('why') or [])})"
+        )
+    for item in result.get("suggestions") or []:
+        lines.append(f"suggested app {item['name']}: {', '.join(item['routes'])} ({'; '.join(item['why'])})")
+        lines.append(f"  {item['command']}")
+    for item in result.get("unsupported") or []:
+        lines.append(f"no route (rule is not Host[ || Host] [&& PathPrefix]): {item['router']} {item['rule']}")
+    others = [r["route"] for r in result["routes"] if r["status"] == "none"]
+    if others:
+        lines.append(f"routes in no app ({len(others)}): {', '.join(others)}")
+    return "\n".join(lines)
+
+
 def render_explain(event: dict[str, Any]) -> str:
     lines = [format_event(event), f"request: {event['request'].get('request_line', '')}"]
     for message in event["messages"]:
@@ -367,6 +408,45 @@ def cmd_sites(service: Service, args: argparse.Namespace) -> int:
     else:
         print(render_sites(dict(result)))
     return 0
+
+
+def cmd_app_list(service: Service, args: argparse.Namespace) -> int:
+    result = service.apps()
+    if args.json:
+        emit(result)
+    else:
+        print(render_apps(dict(result)))
+    return 0
+
+
+def cmd_app_set(service: Service, args: argparse.Namespace) -> int:
+    auto_join = None if args.auto_join is None else args.auto_join == "on"
+    if not args.route and not args.remove_route and auto_join is None:
+        print("nothing to change: give --route, --remove-route or --auto-join", file=sys.stderr)
+        return 2
+    result = service.app_set(args.name, args.route, args.remove_route, auto_join, apply_now=not args.no_apply)
+    change = result["change"]
+    return _changed(dict(result), args, f"app {change['app']}: routes {', '.join(change['routes'])}")
+
+
+def cmd_app_remove(service: Service, args: argparse.Namespace) -> int:
+    service.app_remove(args.name, apply_now=not args.no_apply)
+    if args.json:
+        emit({"ok": True, "removed": args.name})
+    else:
+        print(f"app {args.name} removed")
+    return 0
+
+
+def cmd_app_configure(service: Service, args: argparse.Namespace) -> int:
+    result = service.app_configure(args.suggestion, args.name or "", apply_now=not args.no_apply)
+    change = result["change"]
+    return _changed(dict(result), args, f"app {change['app']} created: routes {', '.join(change['routes'])}")
+
+
+def cmd_app_confirm(service: Service, args: argparse.Namespace) -> int:
+    result = service.app_confirm(args.name, args.route, apply_now=not args.no_apply)
+    return _changed(dict(result), args, f"app {args.name}: {args.route} is now an anchor (takes the app's settings)")
 
 
 def cmd_site_set(service: Service, args: argparse.Namespace) -> int:
@@ -757,6 +837,25 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(
         site, "remove", "remove a host's settings (it follows the global settings)", cmd_site_remove, True
     ).add_argument("host")
+
+    app = build.group("app", "apps: groups of routes with one configuration (membership only: not enforced yet)")
+    _sub(app, "list", "apps, their routes and why each is a member; conflicts and suggested apps", cmd_app_list)
+    app_set = _sub(app, "set", "create an app or change its routes / auto_join", cmd_app_set, no_apply=True)
+    app_set.add_argument("name")
+    app_set.add_argument("--route", action="append", default=[], help="add a route: host or host/path (repeatable)")
+    app_set.add_argument("--remove-route", action="append", default=[], help="remove a route (repeatable)")
+    app_set.add_argument("--auto-join", choices=["on", "off"], help="add routes on the same backend automatically")
+    _sub(app, "remove", "remove an app (its routes follow their own settings)", cmd_app_remove, True).add_argument(
+        "name"
+    )
+    app_configure = _sub(app, "configure", "create a suggested app (all its routes as anchors)", cmd_app_configure,
+                         no_apply=True)  # fmt: skip
+    app_configure.add_argument("suggestion", help="the suggestion id from `openwaf app list`")
+    app_configure.add_argument("--name", help="app name (default: the suggested one)")
+    app_confirm = _sub(app, "confirm", "confirm the app's settings for a route that joined automatically (written "
+                       "as an anchor)", cmd_app_confirm, no_apply=True)  # fmt: skip
+    app_confirm.add_argument("name")
+    app_confirm.add_argument("route", help="host or host/path")
 
     mode = build.group("mode", "global mode")
     _sub(mode, "set", "set the global mode", cmd_mode_set, no_apply=True).add_argument("mode", choices=GLOBAL_MODES)

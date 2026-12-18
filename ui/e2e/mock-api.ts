@@ -583,6 +583,82 @@ export async function mockApi(page: Page, variant: Variant = 'docs') {
         labels_policy: CONFIG.labels,
       });
     }
+    if (path === '/api/apps') {
+      const settings = { mode: 'block', paranoia: 1, inbound_threshold: 5, body_bytes: 131072, args: 1000 };
+      const member = (route: string, via: string, why: string, routers: string[]) => ({
+        route,
+        host: route.split('/')[0],
+        path: route.includes('/') ? route.slice(route.indexOf('/')) : '',
+        status: 'member',
+        app: 'shop',
+        via,
+        why: [why],
+        routers,
+        own: settings,
+        settings,
+        pending: [],
+      });
+      return json({
+        enforced: false,
+        note: 'Apps only group routes until app settings are enforced: the engine still applies the per-host settings of sites: (and the global settings). App settings are refused until then.',
+        discovery: 'ok',
+        dokploy: true,
+        grace_seconds: 600,
+        apps: empty
+          ? []
+          : [
+              {
+                name: 'shop',
+                auto_join: true,
+                anchors: ['shop.example.com'],
+                routes: ['api.example.com/v2', 'shop.example.com', ...(rich ? [LONG_HOST] : [])],
+                settings,
+                possible_members: rich
+                  ? [{ route: 'new.example.com', backend: '198.51.100.4:80', router: 'new@docker' }]
+                  : [],
+              },
+            ],
+        routes: empty
+          ? []
+          : [
+              member('api.example.com/v2', 'automatic', 'same Traefik service shop-websecure@docker', [
+                'shop-api@docker',
+              ]),
+              member('shop.example.com', 'anchor', 'anchor (openwaf.yml)', [
+                'shop-web@docker',
+                'shop-websecure@docker',
+              ]),
+              ...(rich
+                ? [
+                    member(LONG_HOST, 'automatic', `same Dokploy app ${LONG_HOST}`, [
+                      `${LONG_HOST}-1-web@docker`,
+                    ]),
+                  ]
+                : []),
+              {
+                route: 'blog.example.com',
+                host: 'blog.example.com',
+                path: '',
+                status: 'none',
+                why: [],
+                routers: [],
+              },
+            ],
+        conflicts: [],
+        suggestions: empty
+          ? []
+          : [
+              {
+                id: '3f2a9c1d0b7e',
+                name: 'blog',
+                routes: ['blog.example.com', 'www.blog.example.com'],
+                why: ['same backend URL http://blog:80'],
+                command: 'openwaf app configure 3f2a9c1d0b7e --name blog',
+              },
+            ],
+        unsupported: [],
+      });
+    }
     if (path === '/api/logs') {
       const limit = Number(url.searchParams.get('limit') ?? 25);
       return json({ events: empty ? [] : (rich ? RICH_EVENTS : EVENTS).slice(0, rich ? limit : 25) });

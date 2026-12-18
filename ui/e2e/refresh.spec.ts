@@ -9,6 +9,7 @@ const PAGES: [string, string[]][] = [
   ['overview', ['/api/status', '/api/stats']],
   ['logs', ['/api/logs']],
   ['sites', ['/api/sites']],
+  ['apps', ['/api/apps']],
   ['audit', ['/api/audit']],
 ];
 

@@ -61,6 +61,7 @@ READ_ONLY_TOOLS = frozenset(
         "test_protection",
         "rate_limits",
         "limits",
+        "apps",
     }
 )
 CHANGING_TOOLS = frozenset(
@@ -81,6 +82,10 @@ CHANGING_TOOLS = frozenset(
         "limits_set",
         "limit_path_add",
         "limit_path_remove",
+        "app_set",
+        "app_remove",
+        "app_configure",
+        "app_confirm",
     }
 )
 
@@ -143,6 +148,17 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         entrypoint instance)."""
         return dict(_run(make().sites))
 
+    @mcp.tool(annotations=READ_NET)
+    def apps() -> dict[str, Any]:
+        """Apps (groups of routes with one configuration) and their routes: anchors from openwaf.yml, routes that
+        joined automatically and why (same backend URL name, same Dokploy app, same Traefik service - never by IP),
+        conflicts (a route two apps claim: it joins none and gets the strictest settings), suggested apps (route
+        groups with no app yet: create one with app_configure) and possible members (same backend IP right now:
+        never automatic). `pending` lists settings an app would loosen for an automatic member (app_confirm). Also
+        keeps the last-known membership (bookkeeping: data/state/apps.json, joins / leaves in the audit trail). Apps
+        are NOT enforced yet (`enforced: false`): the engine applies the per-host settings of sites:."""
+        return dict(_run(make().apps))
+
     @mcp.tool(annotations=READ)
     def rate_limits() -> dict[str, Any]:
         """The rate limit rules (per client IP, fixed window; block with 429 + Retry-After, or count = log only)."""
@@ -201,6 +217,32 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         """Set a site's (host's) mode - monitor (log only), block, off (no WAF) or inherit - and optionally its
         paranoia level (1-4, 0 = inherit) and inbound anomaly threshold (0 = inherit). Applies immediately."""
         return dict(_run(make().site_set, host, mode, paranoia, inbound_threshold))
+
+    @mcp.tool(annotations=CHANGE)
+    def app_set(
+        name: str, add_routes: list[str] | None = None, remove_routes: list[str] | None = None,
+        auto_join: bool | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Create an app or change it: add / remove anchor routes ("host" or "host/path"), switch auto_join (routes on
+        the same backend join automatically). App settings are not accepted until they are enforced.
+        """
+        return dict(_run(make().app_set, name, add_routes, remove_routes, auto_join))
+
+    @mcp.tool(annotations=CHANGE)
+    def app_remove(name: str) -> dict[str, Any]:
+        """Remove an app; its routes follow their own (per-host) settings."""
+        return dict(_run(make().app_remove, name))
+
+    @mcp.tool(annotations=CHANGE_NET)
+    def app_configure(suggestion: str, name: str = "") -> dict[str, Any]:
+        """Create the suggested app with this id (from `apps` -> suggestions), every route of the group as an anchor."""
+        return dict(_run(make().app_configure, suggestion, name))
+
+    @mcp.tool(annotations=CHANGE_NET)
+    def app_confirm(name: str, route: str) -> dict[str, Any]:
+        """Confirm that a route which joined the app automatically takes the app's settings, also where they are
+        looser than its own: the route is written to openwaf.yml as an anchor of the app."""
+        return dict(_run(make().app_confirm, name, route))
 
     @mcp.tool(annotations=CHANGE)
     def site_remove(host: str) -> dict[str, Any]:

@@ -38,6 +38,7 @@ from typing import Any, NotRequired, TypedDict
 import yaml
 
 from . import apply as applymod
+from . import apps as appsmod
 from . import (
     audit,
     autoupdate,
@@ -1211,6 +1212,149 @@ class Service:
             return {"bytes": len(text or "")}
 
         return self._change("custom-rules set", {"rules": text}, mutate, apply_now)
+
+    # ------------------------------------------------------------------ apps (membership only until A2)
+    def apps(self) -> appsmod.Membership:
+        """Apps and their routes: anchors, members that joined automatically (and why), conflicts, suggested apps
+        and possible members. Reads Traefik's API; keeps the last-known membership (data/state/apps.json) and writes
+        joins / leaves to the audit trail (interface "discovery"). Not enforced yet (`enforced`)."""
+        cfg = self.load()
+        state_dir = self.settings.state_dir
+        if not self.settings.traefik_api:
+            return appsmod.last_known(cfg, {}, "off")
+        api, auth = self.settings.traefik_api, self.settings.traefik_api_auth
+        try:
+            routers = discovery.http_routers(api, auth)
+            services = discovery.http_services(api, auth)
+            # a partial read is no read: without the middlewares every `app:` option claim would be lost at once
+            middlewares = discovery.openwaf_middlewares(api, auth)
+        except (OSError, ValueError) as error:  # keep the last-known membership; the state is not touched
+            log.warning("apps: Traefik's API could not be read (routers, services or middlewares): %s", error)
+            return appsmod.last_known(cfg, appsmod.load_state(state_dir), f"unverified: {error}")
+        if self.dry_run:
+            result, _state = appsmod.compute(cfg, routers, services, middlewares, appsmod.load_state(state_dir))
+        else:
+            with appsmod.state_lock(state_dir):
+                previous = appsmod.load_state(state_dir)
+                result, state = appsmod.compute(cfg, routers, services, middlewares, previous)
+                try:
+                    appsmod.save_state(state_dir, state)
+                except OSError as error:  # the events are recorded once the state they lead to is saved
+                    log.error("apps: could not save the membership state (joins / leaves not recorded): %s", error)
+                    result["events"] = []
+            for event in result["events"]:
+                try:
+                    audit.record(
+                        self.settings.audit_trail,
+                        "discovery",
+                        f"app membership: {event['change']}",
+                        {"app": event["app"], "route": event["route"]},
+                        {"ok": True, "why": event["why"]},
+                    )
+                except OSError as error:
+                    log.error("could not write the audit trail %s: %s", self.settings.audit_trail, error)
+        return result
+
+    def app_set(
+        self,
+        name: str,
+        add_routes: list[str] | None = None,
+        remove_routes: list[str] | None = None,
+        auto_join: bool | None = None,
+        apply_now: bool = True,
+        command: str = "app set",
+    ) -> ChangeResult:
+        """Create an app or change it: add / remove anchor routes (`host` or `host/path`), switch auto_join. App
+        settings (mode, paranoia, ...) are not accepted until enforced (see config.APP_SETTINGS_ENFORCED)."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            app_name = config.check_app_name(name)
+            apps_ = data.setdefault("apps", {})
+            entry = apps_.get(app_name)
+            created = entry is None
+            if entry is None:
+                entry = {"routes": [], "auto_join": True}
+            routes = [config.route_key(r["host"], r["path"]) for r in entry["routes"]]
+            for route in add_routes or []:
+                key = config.route_key(**config.parse_route(route))
+                if key not in routes:
+                    routes.append(key)
+            for route in remove_routes or []:
+                key = config.route_key(**config.parse_route(route))
+                if key not in routes:
+                    raise ValueError(f"{key} is not a route of app {app_name} (routes: {', '.join(routes) or 'none'})")
+                routes.remove(key)
+            if not routes:
+                raise ValueError(f"app {app_name} needs at least one route (host or host/path) - to delete it: "
+                                 f"openwaf app remove {app_name}")  # fmt: skip
+            entry["routes"] = routes
+            if auto_join is not None:
+                entry["auto_join"] = bool(auto_join)
+            apps_[app_name] = entry
+            return {"app": app_name, "created": created, "routes": routes, "auto_join": entry["auto_join"]}
+
+        arguments = {"name": name, "add_routes": add_routes or [], "remove_routes": remove_routes or [],
+                     "auto_join": auto_join}  # fmt: skip
+        return self._change(command, arguments, mutate, apply_now)
+
+    def app_remove(self, name: str, apply_now: bool = True) -> ChangeResult:
+        """Remove an app: its routes follow their own (per-host) settings again."""
+
+        def mutate(data: dict[str, Any]) -> dict[str, Any]:
+            if name not in (data.get("apps") or {}):
+                raise ValueError(f"no app {name!r}")
+            del data["apps"][name]
+            return {"removed": name}
+
+        return self._change("app remove", {"name": name}, mutate, apply_now)
+
+    def app_configure(self, suggestion: str, name: str = "", apply_now: bool = True) -> ChangeResult:
+        """Create the app a suggestion describes (`apps` -> suggestions: groups of routes rules a/b/c put together),
+        with every route of the group as an anchor."""
+        found = next((s for s in self.apps()["suggestions"] if s["id"] == suggestion), None)
+        if found is None:
+            raise OpError(f"no suggested app {suggestion!r} (the suggestions change with Traefik's routers: list them "
+                          "again with `openwaf app list`)", status=404)  # fmt: skip
+        app_name = name or found["name"]
+        cfg = self.load()
+        if app_name in cfg.apps:
+            raise OpError(f"app {app_name} exists already - choose another name (--name)")
+        site_hosts = {host for site, entry in cfg.sites.items() for host in (site, *entry.aliases)}
+        own = [route for route in found["routes"] if "/" not in route and route in site_hosts]
+        if own:
+            rest = " ".join(f"--route {route}" for route in found["routes"] if route not in own)
+            raise OpError(
+                f"the suggested app contains {', '.join(own)}, which has its own settings under sites: - one host, "
+                f"one configuration. Create the app without it: openwaf app set {app_name} {rest} (or remove the "
+                "sites: entry first: the host then follows the global settings, because app settings are not "
+                "enforced yet)"
+            )
+        result = self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure")
+        # the preview (and the result) say why each route is in the group: configure is the admin's explicit
+        # decision to make every one of them an anchor (anchors may take looser app settings once enforced)
+        result["change"]["route_reasons"] = found["route_reasons"]
+        result["change"]["label_only"] = found["label_only"]
+        if found["label_only"]:
+            result.setdefault("warnings", []).append(
+                "only a Docker / Swarm router name (set by labels) links these routes to the group: "
+                + ", ".join(found["label_only"])
+                + " - make sure they belong to this app"
+            )
+        return result
+
+    def app_confirm(self, name: str, route: str, apply_now: bool = True) -> ChangeResult:
+        """Confirm that a route that joined an app automatically (or that the app claims in a conflict) takes the
+        app's settings, also where they are looser: the route is written to openwaf.yml as an anchor of the app."""
+        key = config.route_key(**config.parse_route(route))
+        info = next((r for r in self.apps()["routes"] if r["route"] == key), None)
+        ok = info is not None and (
+            (info["status"] == "member" and info.get("app") == name and info.get("via") != appsmod.VIA[appsmod.ANCHOR])
+            or (info["status"] == "conflict" and name in info.get("claimants", []))
+        )
+        if not ok:
+            raise OpError(f"route {key} is not an automatic member of app {name}, nor claimed by it in a conflict - "
+                          f"add it explicitly with `openwaf app set {name} --route {key}`")  # fmt: skip
+        return self.app_set(name, add_routes=[key], apply_now=apply_now, command="app confirm")
 
     # ------------------------------------------------------------------ rate limits
     def rate_list(self) -> list[dict[str, Any]]:

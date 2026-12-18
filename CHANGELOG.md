@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
+  apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
+  (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
+  own `dokploy-service-app@file` service is in Traefik's API) or the same Traefik service - **never by IP address**
+  (container IPs are reused and swapped). Two apps claiming one route, or its `web` / `websecure` routers resolving
+  to different apps: a conflict (it joins neither). Settings are compared per setting; an automatic member keeps its
+  stricter values until you confirm (`openwaf app confirm`, written as an anchor). Last-known membership in
+  `data/state/apps.json` with a 10-minute grace period for redeploys; joins / leaves in the audit trail. Suggested
+  apps (route groups without an app) and possible members (same IP right now, never automatic). CLI `openwaf app
+  list|set|remove|configure|confirm`, REST `/api/apps`, MCP tools `apps`, `app_set`, `app_remove`,
+  `app_configure`, `app_confirm`, and a read-only **Apps** page in the web UI. Guide: docs/guides/apps.md.
+- Router rules are read with Traefik's precedence (`&&` before `||`, checked against a live Traefik v3.8.1); any
+  rule that cannot be classified with certainty gives no route. An `app:` option is authoritative only on a file
+  router with a file middleware; elsewhere it is an automatic claim, never for apps with `auto_join: false`.
+  Suggested apps list why each route is in the group and flag routes linked only by Docker router names.
+- **Not enforced yet:** the generated engine rules are unchanged - requests are still inspected with the per-host
+  `sites:` settings. App settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are refused by validation
+  until the engine applies them (part 2), so no setting silently does nothing.
+
+### Upgrade notes
+- Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
+
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
   without its final boundary made the engine answer `500` before any rule ran. Now it answers `400` - **in monitor

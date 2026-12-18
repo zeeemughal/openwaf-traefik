@@ -777,6 +777,119 @@ class Labels(Strict):
         return out
 
 
+# ------------------------------------------------------------------ apps (membership only until A2)
+# An app is a group of routes (host [+ path prefix]) with one configuration. For now an app only GROUPS
+# routes: the generated engine rules do not read `apps:` yet (that is part A2), so its settings (mode, paranoia,
+# inbound_threshold, limits) would silently do nothing. They are refused until the engine enforces them; A2 sets
+# APP_SETTINGS_ENFORCED = True. Per-host settings stay under `sites:`.
+APP_SETTINGS_ENFORCED = False
+APP_NAME_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\Z", re.ASCII)
+APP_LIMITS = {"apps": 200, "routes_per_app": 100, "routes": 1000}
+APP_SETTING_FIELDS = ("mode", "paranoia", "inbound_threshold", "limits")
+
+
+def check_app_name(value: Any) -> str:
+    name = str(value).strip()
+    if not APP_NAME_RE.match(name):
+        raise ValueError(
+            f"invalid app name {name!r}: 1-63 lower-case letters, digits, - and _, starting and ending with a letter "
+            "or digit (e.g. shop)"
+        )
+    return name
+
+
+def check_route_path(value: Any) -> str:
+    """An app route's path prefix as Traefik's PathPrefix compares it (plain string prefix, case-sensitive): "" or "/"
+    = the whole host."""
+    path = str(value or "").strip()
+    if path in ("", "/"):
+        return ""
+    if not PATH_SAFE_RE.match(path):
+        raise ValueError(f"invalid path {path!r}: must start with / and contain only URL-safe characters")
+    return path
+
+
+def parse_route(value: Any) -> dict[str, str]:
+    """`shop.example.com`, `api.example.com/v2` or {host, path} -> {host, path} (validated; path "" = whole host)."""
+    if isinstance(value, dict):
+        host, path = value.get("host", ""), value.get("path", "")
+        unknown = set(value) - {"host", "path"}
+        if unknown:
+            raise ValueError(f"unknown route key(s): {', '.join(sorted(map(str, unknown)))} (expected host, path)")
+    else:
+        text = str(value or "").strip()
+        slash = text.find("/")
+        host, path = (text, "") if slash < 0 else (text[:slash], text[slash:])
+    host = check_host(str(host))
+    if host.startswith("*."):
+        raise ValueError(f"invalid route host {host!r}: an app route is one exact host (Traefik's Host() has no "
+                         "wildcards)")  # fmt: skip
+    return {"host": host, "path": check_route_path(path)}
+
+
+def route_key(host: str, path: str) -> str:
+    """The display form and identity of a route: `host` or `host/path`."""
+    return f"{host}{path}"
+
+
+class AppRoute(Strict):
+    """An anchor: a route (one host, optionally a path prefix) the admin put into the app."""
+
+    host: str
+    path: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse(cls, value: Any) -> Any:
+        if isinstance(value, BaseModel):
+            return value.model_dump()
+        return parse_route(value)
+
+    @property
+    def key(self) -> str:
+        return route_key(self.host, self.path)
+
+
+class AppLimits(Strict):
+    body_bytes: BodyBytes = 0
+    args: ArgsCount = 0
+
+
+class AppConfig(Strict):
+    """One app: its anchor routes, whether more routes join automatically, and its settings (refused while
+    APP_SETTINGS_ENFORCED is False)."""
+
+    routes: list[AppRoute]
+    auto_join: bool = True
+    mode: SiteMode = "inherit"
+    paranoia: int = Field(0, ge=0, le=4, description="0 = inherit")
+    inbound_threshold: int = Field(0, ge=0, le=10000, description="0 = inherit")
+    limits: AppLimits = Field(default_factory=AppLimits)
+
+    @field_validator("routes")
+    @classmethod
+    def _routes(cls, value: list[AppRoute]) -> list[AppRoute]:
+        if not value:
+            raise ValueError("an app needs at least one route (host or host/path)")
+        out: list[AppRoute] = []
+        for route in value:
+            if all(route.key != seen.key for seen in out):
+                out.append(route)
+        if len(out) > APP_LIMITS["routes_per_app"]:
+            raise ValueError(f"at most {APP_LIMITS['routes_per_app']} routes per app, got {len(out)}")
+        return out
+
+    def settings_set(self) -> list[str]:
+        """The settings this app sets (not inherited)."""
+        out = [name for name in ("mode", "paranoia", "inbound_threshold") if getattr(self, name) != _APP_DEFAULTS[name]]
+        if self.limits.body_bytes or self.limits.args:
+            out.append("limits")
+        return out
+
+
+_APP_DEFAULTS = {"mode": "inherit", "paranoia": 0, "inbound_threshold": 0}
+
+
 class Logs(Strict):
     days: int = Field(30, ge=1, le=3650)
     max_mb: int = Field(1024, ge=10, le=1024 * 1024)
@@ -804,6 +917,18 @@ class Config(Strict):
     labels: Labels = Field(default_factory=Labels)
     limits: Limits = Field(default_factory=Limits)
     logs: Logs = Field(default_factory=Logs)
+    apps: dict[str, AppConfig] = Field(default_factory=dict)
+
+    @field_validator("apps", mode="before")
+    @classmethod
+    def _apps(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("apps: expected a mapping name -> {routes: [...]}")
+        if len(value) > APP_LIMITS["apps"]:
+            raise ValueError(f"apps: at most {APP_LIMITS['apps']} apps, got {len(value)}")
+        return {check_app_name(k): (a if a is not None else {}) for k, a in value.items()}
 
     @field_validator("sites", mode="before")
     @classmethod
@@ -876,7 +1001,38 @@ class Config(Strict):
                 hosts.add(host)
         if self.countries.mode != "off" and not self.countries.list:
             raise ValueError("countries: mode is block/allow but the country list is empty")
+        _check_apps(self, hosts)
         return self
+
+
+def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
+    """Cross-checks of `apps:`: every route is an anchor of one app only; a whole-host anchor and a `sites:` entry
+    (name or alias) for the same host would both configure that host; app settings are refused until the engine
+    enforces them (APP_SETTINGS_ENFORCED)."""
+    owner: dict[str, str] = {}
+    total = 0
+    for name, app in cfg.apps.items():
+        if not APP_SETTINGS_ENFORCED and app.settings_set():
+            raise ValueError(
+                f"apps.{name}: {', '.join(app.settings_set())} - app settings are not enforced yet: an app only "
+                "groups routes, and the engine applies the per-host settings of sites: and the global settings. "
+                "Remove them from the app; a host that is not a whole-host route of an app can have its own settings "
+                "under sites: (openwaf site set <host> ...)"
+            )
+        for route in app.routes:
+            total += 1
+            if route.key in owner and owner[route.key] != name:
+                raise ValueError(f"route {route.key} is an anchor of two apps: {owner[route.key]} and {name}")
+            owner[route.key] = name
+            if not route.path and route.host in site_hosts:
+                raise ValueError(
+                    f"apps.{name}: route {route.host} also has its own settings under sites: - one host, one "
+                    f"configuration. Leave the host out of the app (or add only a path of it), or remove its sites: "
+                    f"entry (openwaf site remove {route.host}) - the host then follows the global settings, because "
+                    "app settings are not enforced yet"
+                )
+    if total > APP_LIMITS["routes"]:
+        raise ValueError(f"apps: at most {APP_LIMITS['routes']} routes in all apps, got {total}")
 
 
 def _assign_rate_collections(rules: list[RateLimit]) -> None:
@@ -952,10 +1108,33 @@ def to_dict(cfg: Config) -> dict[str, Any]:
     return cfg.model_dump(mode="json")
 
 
+def _compact_apps(apps: dict[str, Any]) -> dict[str, Any]:
+    """`apps:` as written to openwaf.yml: routes as `host` / `host/path` strings, inherited settings left out."""
+    out: dict[str, Any] = {}
+    for name, app in apps.items():
+        entry: dict[str, Any] = {"routes": [route_key(r["host"], r["path"]) for r in app["routes"]]}
+        if not app["auto_join"]:
+            entry["auto_join"] = False
+        for key, default in _APP_DEFAULTS.items():
+            if app[key] != default:
+                entry[key] = app[key]
+        limits = {k: v for k, v in app["limits"].items() if v}
+        if limits:
+            entry["limits"] = limits
+        out[name] = entry
+    return out
+
+
 def dumps(cfg: Config) -> str:
-    """YAML text of the config with all defaults filled in."""
+    """YAML text of the config with all defaults filled in. `apps:` is left out when there are none (a file written
+    by this version then still loads in 0.1.3, which refuses the unknown key) and written compactly otherwise."""
     head = "# OpenWAF for Traefik configuration. Docs: https://github.com/zeeemughal/openwaf-traefik\n"
-    return head + yaml.safe_dump(to_dict(cfg), sort_keys=False, allow_unicode=True, default_flow_style=False)
+    data = to_dict(cfg)
+    if data.get("apps"):
+        data["apps"] = _compact_apps(data["apps"])
+    else:
+        data.pop("apps", None)
+    return head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 
 def save(cfg: Config, path: str) -> None:

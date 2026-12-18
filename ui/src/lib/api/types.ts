@@ -295,6 +295,63 @@ export interface Sites {
   labels_policy: LabelsPolicy;
 }
 
+// ---------------------------------------------------------------- apps (membership only: not enforced yet)
+export interface AppRouteSettings {
+  mode: string;
+  paranoia: number;
+  inbound_threshold: number;
+  body_bytes: number;
+  args: number;
+}
+
+export interface AppRoute {
+  route: string; // host or host/path
+  host: string;
+  path: string;
+  status: 'member' | 'conflict' | 'none';
+  app?: string;
+  via?: string; // anchor | file option | automatic
+  why: string[];
+  claimants?: string[];
+  routers: string[];
+  stale?: boolean;
+  own?: AppRouteSettings;
+  settings?: AppRouteSettings;
+  pending?: string[];
+}
+
+export interface AppEntry {
+  name: string;
+  auto_join: boolean;
+  anchors: string[];
+  routes: string[];
+  settings: AppRouteSettings;
+  possible_members: { route: string; backend: string; router: string }[];
+}
+
+export interface AppSuggestion {
+  id: string;
+  name: string;
+  routes: string[];
+  why: string[];
+  route_reasons?: Record<string, string[]>;
+  label_only?: string[];
+  command: string;
+}
+
+export interface Apps {
+  enforced: boolean;
+  note: string;
+  discovery: string;
+  dokploy: boolean;
+  grace_seconds: number;
+  apps: AppEntry[];
+  routes: AppRoute[];
+  conflicts: AppRoute[];
+  suggestions: AppSuggestion[];
+  unsupported: { router: string; rule: string }[];
+}
+
 export interface LogEvent {
   id: number;
   time: string;

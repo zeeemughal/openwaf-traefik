@@ -61,6 +61,8 @@ def test_every_config_option_is_documented():
         config.Exclusion,
         config.CountrySite,
         config.RateLimit,
+        config.AppConfig,
+        config.AppRoute,
     ):
         keys |= set(_keys(item))
     missing = sorted(k for k in keys if f"`{k.split('.')[-1]}`" not in CONFIG_DOC)

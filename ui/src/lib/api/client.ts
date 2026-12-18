@@ -3,6 +3,7 @@
 // nginx), bearer token from the session, never cached, never logged. A 401 ends the session.
 import type {
   ApplyOutcome,
+  Apps,
   ApplyPreview,
   AuditEntry,
   CanaryResult,
@@ -179,6 +180,7 @@ export function createApi(options: ApiOptions) {
     status: () => get<Status>('/api/status'),
     config: () => get<Config>('/api/config'),
     sites: () => get<Sites>('/api/sites'),
+    apps: () => get<Apps>('/api/apps'),
     logs: async (filter: LogFilter = {}) =>
       (await get<{ events: LogEvent[] }>('/api/logs', { ...filter })).events,
     explain: (key: string) => get<Explain>(apiPath('explain', key)),
