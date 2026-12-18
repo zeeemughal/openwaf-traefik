@@ -49,6 +49,9 @@ SEVERITY_NUM = {
     "0": "EMERGENCY", "1": "ALERT", "2": "CRITICAL", "3": "ERROR",
     "4": "WARNING", "5": "NOTICE", "6": "INFO", "7": "DEBUG",
 }  # fmt: skip
+# engine/waf-vhosts.conf answered 400 for these (a body the engine could not finish parsing, an engine error before
+# phase 2), in block and monitor mode; phase-5 rules logged it (generator.body_unparsed_rules)
+REFUSED_BEFORE_PHASE2 = {str(ruleids.BODY_UNPARSED), str(ruleids.BODY_UNPARSED_MONITOR), str(ruleids.BODY_ENGINE_ERROR)}
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
@@ -361,7 +364,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     # the engine's own 413 above its ceilings: no rule, no action - only its message and the status
     native = status == 413 and any(NATIVE_BODY_LIMIT_RE.search(m["msg"]) for m in messages)
     # a body the engine could not finish parsing: refused by engine/waf-vhosts.conf (400), logged by a phase-5 rule
-    unparsed = any(m["id"] == str(ruleids.BODY_UNPARSED) for m in messages)
+    unparsed = any(m["id"] in REFUSED_BEFORE_PHASE2 for m in messages)
     intercepted = bool(action.get("intercepted")) or native or unparsed
     real = [m for m in messages if m["id"] and m["id"] not in SUMMARY_IDS]
     own_hit = any(m["id"].startswith("41") for m in real)

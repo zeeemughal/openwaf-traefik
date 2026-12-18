@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -53,34 +54,58 @@ def _pair(item: Any) -> tuple[str, str] | None:
         and len(item) == 2
         and item[0] in COLLECTIONS
         and isinstance(item[1], str)
-        and RATE_KEY_RE.match(item[1])
+        and RATE_KEY_RE.fullmatch(item[1])
     ):
         return (item[0], item[1])
     return None
 
 
+def _epoch(value: Any) -> int | None:
+    """A whole, finite, non-negative number of seconds (JSON allows NaN / Infinity; bool is an int in Python)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        return None
+    return int(value) if 0 <= value < 2**63 else None
+
+
+def _parse(data: Any) -> State:
+    """Raises ValueError for anything but the documented shape; entries with bad values are an error too."""
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    raw_removed, raw_keys = data.get("removed", []), data.get("keys", [])
+    if not isinstance(raw_removed, list) or not isinstance(raw_keys, list):
+        raise ValueError("removed / keys must be lists")
+    removed: list[Entry] = []
+    for item in raw_removed:
+        pair = _pair([item.get("collection"), item.get("key")]) if isinstance(item, dict) else None
+        when = _epoch(item.get("removed")) if isinstance(item, dict) else None
+        if pair is None or when is None:
+            raise ValueError(f"bad removed entry {item!r:.80}")
+        removed.append({"collection": pair[0], "key": pair[1], "removed": when})
+    keys = set()
+    for item in raw_keys:
+        pair = _pair(item)
+        if pair is None:
+            raise ValueError(f"bad key {item!r:.80}")
+        keys.add(pair)
+    applied_at = _epoch(data.get("applied_at", 0))
+    if applied_at is None:
+        raise ValueError("bad applied_at")
+    return State(applied_at, keys, removed)
+
+
 def load(state_dir: str) -> State:
-    """The stored state; empty when there is none or the file is unreadable (logged)."""
+    """The stored state; an empty state (with a warning) when the file is unreadable or not exactly what save()
+    writes - a hand-edited or damaged file never stops apply or status."""
     try:
         with open(_path(state_dir), encoding="utf-8") as f:
-            data = json.load(f)
+            return _parse(json.load(f))
     except FileNotFoundError:
         return State()
-    except (OSError, ValueError) as error:
-        log.warning("rate limits: %s is unreadable (%s) - counters of removed rules are not deleted", STATE_FILE, error)
+    except Exception as error:  # any problem with the file: start empty, as documented
+        log.warning("rate limits: %s is unreadable (%s) - starting without it", STATE_FILE, error)
         return State()
-    if not isinstance(data, dict):
-        return State()
-    raw_removed = data.get("removed")
-    raw_keys = data.get("keys")
-    removed: list[Entry] = []
-    for item in raw_removed if isinstance(raw_removed, list) else []:
-        pair = _pair([item.get("collection"), item.get("key")]) if isinstance(item, dict) else None
-        if pair and isinstance(item.get("removed"), int | float):
-            removed.append({"collection": pair[0], "key": pair[1], "removed": int(item["removed"])})
-    keys = {p for p in map(_pair, raw_keys if isinstance(raw_keys, list) else []) if p}
-    applied_at = data.get("applied_at")
-    return State(int(applied_at) if isinstance(applied_at, int | float) else 0, keys, removed)
 
 
 def update(entries: list[Entry], live: set[tuple[str, str]], current: set[tuple[str, str]], now: float) -> list[Entry]:

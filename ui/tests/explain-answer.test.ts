@@ -22,4 +22,12 @@ describe('explain: the answer', () => {
     expect(container.textContent).toContain('passed to the app');
     expect(container.textContent).not.toContain('HTTP 200');
   });
+
+  it('a non-blocked 4xx keeps its number (the request never reached the app)', async () => {
+    fakeBackend({ 'GET /api/explain/uid-1': { ...hostileExplain(), action: 'logged', status: 408 } });
+    const { container } = render(Explain, { props: { key: 'uid-1' } });
+    await waitFor(() => expect(screen.getByTestId('explain-ua')).toBeTruthy());
+    expect(container.textContent).toContain('HTTP 408');
+    expect(container.textContent).not.toContain('passed to the app');
+  });
 });

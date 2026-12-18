@@ -52,9 +52,11 @@ def emit(value: Any) -> None:
 
 
 def event_answer(event: dict[str, Any]) -> str:
-    """The status column: the engine's answer when it blocked the request, else "pass" - the request went on to the
-    app, whose own answer the engine never sees (the stored status is then the engine's "allowed", 200)."""
-    return str(event["status"]) if event["action"] == "blocked" else "pass"
+    """The status column: the engine's answer, except "pass" for a request the engine let through to the app (not
+    blocked, status below 400) - the app's own answer is never seen by the engine (the stored status is then the
+    engine's "allowed", 200). A non-blocked 4xx (e.g. 408: the body never arrived) keeps its number."""
+    passed = event["action"] != "blocked" and int(event["status"] or 0) < 400
+    return "pass" if passed else str(event["status"])
 
 
 def format_event(event: dict[str, Any]) -> str:

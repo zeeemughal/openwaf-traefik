@@ -460,22 +460,24 @@ check "logs: category Protocol violation" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
     jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"
 
-echo "== a body the engine cannot finish parsing: 400 in block mode, logged and passed in monitor mode"
+echo "== a body the engine cannot finish parsing: refused with 400 in block AND monitor mode, logged"
+# The phase-2 rules (custom deny rules among them) never run for such a body: it is never passed on, in any mode.
 printf '%s\r\n%s\r\n\r\n%s\r\n' '--XB' 'Content-Disposition: form-data; name="a"' 'x' > "$D/trunc.mp"   # no final boundary
 to_engine "$D/trunc.mp"
 X=(-H "Content-Type: text/xml")
-unparsed_row() { # NAME CURL_ARGS... - block site -> 400 + 4109025, monitor site -> 200 + 4109026
+unparsed_row() { # NAME CURL_ARGS... - block site -> 400 + 4109025, monitor site -> 400 + 4109026
   local name=$1 m
   shift
   m="up$RANDOM"
   expect_status "block: $name -> 400" 400 gate $A "/up?m=$m" "$@"
   check "block: $name: logged (4109025)" matched "$m" 4109025
   m="up$RANDOM"
-  expect_status "monitor: $name passes" 200 gate $MON "/up?m=$m" "$@"
-  check "monitor: $name: logged as would be blocked (4109026)" matched "$m" 4109026
+  expect_status "monitor: $name -> 400 too" 400 gate $MON "/up?m=$m" "$@"
+  check "monitor: $name: logged as refused in monitor mode too (4109026)" matched "$m" 4109026
 }
 unparsed_row 'JSON cut off ({"a":)' "${J[@]}" --data-binary '{"a":'
 unparsed_row 'JSON cut off ({"a":1)' "${J[@]}" --data-binary '{"a":1'
+unparsed_row 'chunked JSON cut off' "${J[@]}" -H "Transfer-Encoding: chunked" --data-binary '{"a":'
 unparsed_row 'XML cut off' "${X[@]}" --data-binary '<a><b>'
 unparsed_row 'multipart without the final boundary' "${MP[@]}" --data-binary @/tmp/trunc.mp
 m="upok-$RANDOM"
@@ -486,14 +488,19 @@ for site in $A $MON; do
     gate "$site" "/custom500p1?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":'
   expect_status "$site: a rule's own status:500 in phase 2 stays 500" 500 \
     gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":1}'
+  # a phase-2 custom deny rule cannot be skipped with a cut-off body (review of #60, M1): never passed on
+  expect_status "$site: phase-2 custom deny rule, cut-off body -> 400, not passed on" 400 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":'
+  expect_status "$site: phase-2 custom deny rule, chunked cut-off body -> 400, not passed on" 400 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" -H "Transfer-Encoding: chunked" --data-binary '{"a":'
 done
 expect_status "a site that is off: JSON cut off" 200 gate $OFF "/up?m=upoff" "${J[@]}" --data-binary '{"a":'
 m="uptr-$RANDOM"
 code=$(http_code -H "Host: $A" "${J[@]}" --data-binary '{"a":' "$U/up?m=$m")
 check "through Traefik: block mode, JSON cut off -> 400 ($code)" test "$code" = 400
 UPTR=$m
-expect "through Traefik: monitor mode, JSON cut off reaches the app" 200 $MON "${J[@]}" --data-binary '{"a":' \
-  "$U/up?m=uptr-mon"
+expect "through Traefik: monitor mode, JSON cut off -> 400 (not passed to the app)" 400 $MON "${J[@]}" \
+  --data-binary '{"a":' "$U/up?m=uptr-mon"
 uid=$(stored_uid "$UPTR" 4109025)
 check "logs: blocked, category Not fully inspected" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
@@ -507,3 +514,20 @@ for p in /.openwaf-engine/error /etc/modsecurity.d/owasp-crs/plugins/openwaf-gat
   check "$p: not served from the rules dir" sh -c "printf '%s' \"\$1\" | head -1 | grep -q ' 200' &&
     ! printf '%s' \"\$1\" | grep -q 'OPENWAF_KEY_RX\|could not be parsed'" _ "$out"
 done
+
+echo "== a body the engine cannot finish parsing: the per-app relax header survives the 400 (review of #60, L1)"
+{ cat limits.yml; echo "labels: {allowed: true, stricter_only: false}"; } > run/relax.yml
+backend_config run/relax.yml
+check "apply (labels may relax protection)" ow apply
+relax() { # PATH CURL_ARGS... - the X-OpenWAF-Labels-Relax header of the engine's answer ("" = none)
+  local path=$1
+  shift
+  dc exec -T waf curl -s -D - -o /dev/null -H "X-OpenWAF-Key: $KEY" -H "Host: $A" "$@" "http://127.0.0.1:8080$path" |
+    tr -d '\r' | sed -n 's/^[Xx]-[Oo]pen[Ww][Aa][Ff]-[Ll]abels-[Rr]elax: *//p'
+}
+check "control: a normal answer carries X-OpenWAF-Labels-Relax: 1" \
+  test "$(relax "/rx?m=rx1" "${J[@]}" --data-binary '{"a":1}')" = 1
+check "the 400 for a cut-off body carries it too" test "$(relax "/rx?m=rx2" "${J[@]}" --data-binary '{"a":')" = 1
+backend_config limits.yml
+check "back to limits.yml" ow apply
+

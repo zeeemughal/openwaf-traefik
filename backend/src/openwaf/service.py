@@ -310,6 +310,12 @@ class Service:
         removed = ratestate.update(state.removed, live | state.keys, current, now)
         return ratestate.State(int(now), current, removed)
 
+    def _rate_clock(self) -> float | None:
+        """The time removed rate counters are aged against for status and preview: the last apply's (ratestate), so
+        a delete ending 2 h later is no change of the config - status, preview and the preview check agree; the next
+        apply drops it. None (the current time) before the first apply."""
+        return ratestate.load(self.settings.state_dir).applied_at or None
+
     def generate(self, cfg: Config, now: float | None = None) -> dict[str, str]:
         """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError. `now`: the time the
         removed rate counters are aged against (ratestate) - the current time unless given."""
@@ -593,9 +599,7 @@ class Service:
         if acme:
             out["warnings"].append(acme)
         try:
-            # removed rate counters aged as of the last apply: their deletes ending later is no change of the config
-            applied_at = ratestate.load(self.settings.state_dir).applied_at or None
-            expected = {k: v.encode() for k, v in self.generate(cfg, now=applied_at).items()}
+            expected = {k: v.encode() for k, v in self.generate(cfg, now=self._rate_clock()).items()}
             out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected
         except (ConfigError, generator.GenerateError, OSError) as error:
             log.info("rules_in_sync unknown: %s", error)
@@ -1009,8 +1013,9 @@ class Service:
                 text = self._read_config_text()
                 cfg = config.loads(text) if text is not None else Config()
                 self._prepare_key()
+                if self.expect is not None:  # what was previewed - generated the way the preview did
+                    self._check_expected(text, self.generate(cfg, now=self._rate_clock()))
                 files = self.generate(cfg)
-                self._check_expected(text, files)  # what was previewed
                 self._save_collections(text, cfg)  # see _load_for_apply
                 outcome = self._apply_files(files)
             result = outcome.as_dict()
@@ -1031,7 +1036,7 @@ class Service:
         text = self._read_config_text()
         try:
             cfg = config.loads(text) if text is not None else Config()
-            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
+            expected = {k: v.encode() for k, v in self.generate(cfg, now=self._rate_clock()).items()}
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
         except generator.GenerateError as error:

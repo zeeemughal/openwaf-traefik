@@ -68,7 +68,7 @@
       <dt>Action</dt>
       <dd>
         <ActionBadge action={ev.action} />
-        {#if ev.action === 'blocked'}HTTP {ev.status}{:else}<span
+        {#if ev.action === 'blocked' || ev.status >= 400}HTTP {ev.status}{:else}<span
             title="The engine let the request through to the app. The app's own answer is not logged."
           >
             passed to the app

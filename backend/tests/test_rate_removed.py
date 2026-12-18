@@ -2,10 +2,11 @@
 """#20: counters of removed rate rules are deleted from clients' records (ratestate + generator.rate_rules), so
 replacing rules can never make a record too large to be stored. The engine side: tests/e2e/40-labels-rate.sh."""
 
-import json
 import logging
 import os
 import re
+
+import pytest
 
 from openwaf import generator, ratestate
 from openwaf.config import Config
@@ -84,22 +85,47 @@ def test_update_is_bounded(caplog):
     assert len(out) == ratestate.MAX_ENTRIES and "no longer deleted" in caplog.text
 
 
-def test_state_round_trip_and_bad_entries(tmp_path):
+def test_state_round_trip(tmp_path):
     state = ratestate.State(5, {("user", "rl000009")}, [{"collection": "user", "key": "rl000002", "removed": 5}])
     ratestate.save(str(tmp_path), state)
     assert ratestate.load(str(tmp_path)) == state
-    (tmp_path / ratestate.STATE_FILE).write_text(
-        json.dumps({"applied_at": "x", "keys": [["ip", "rl000001"], ["user", "rl00000a"], "junk"],
-                    "removed": [{"collection": "ip", "key": "rl000001", "removed": 1},
-                                {"collection": "user", "key": "x;y", "removed": 1},
-                                {"collection": "user", "key": "rl000002", "removed": 5}, "junk"]})
-    )  # fmt: skip
-    assert ratestate.load(str(tmp_path)) == ratestate.State(
-        0, {("user", "rl00000a")}, [{"collection": "user", "key": "rl000002", "removed": 5}]
-    )
-    for text in ("{not json", "[]"):
-        (tmp_path / ratestate.STATE_FILE).write_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '"x"',
+        '{"applied_at": NaN, "keys": [], "removed": []}',
+        '{"applied_at": Infinity, "keys": [], "removed": []}',
+        '{"applied_at": 1.5, "keys": [], "removed": []}',
+        '{"applied_at": true, "keys": [], "removed": []}',
+        '{"applied_at": 1, "keys": [], "removed": [{"collection": "user", "key": "rl000002", "removed": NaN}]}',
+        '{"applied_at": 1, "keys": [], "removed": [{"collection": "user", "key": "rl000002", "removed": -Infinity}]}',
+        '{"applied_at": 1, "keys": [["user", "rl000002\\n"]], "removed": []}',
+        '{"applied_at": 1, "keys": [], "removed": [{"collection": "user", "key": "rl000002\\n", "removed": 1}]}',
+        '{"applied_at": 1, "keys": [["ip", "rl000002"]], "removed": []}',
+        '{"applied_at": 1, "keys": {}, "removed": []}',
+        '{"applied_at": 1, "keys": [], "removed": ["junk"]}',
+    ],
+)
+def test_a_bad_state_file_is_an_empty_state(tmp_path, caplog, text):
+    """Hand-edited or damaged: never stops apply or status (review of #60, L3)."""
+    (tmp_path / ratestate.STATE_FILE).write_text(text)
+    with caplog.at_level(logging.WARNING):
         assert ratestate.load(str(tmp_path)) == ratestate.State()
+    assert "unreadable" in caplog.text
+
+
+def test_a_bad_state_file_does_not_stop_apply_or_status(settings, watcher):
+    write_config(settings, RULES)
+    os.makedirs(settings.state_dir, exist_ok=True)
+    with open(os.path.join(settings.state_dir, ratestate.STATE_FILE), "w") as f:
+        f.write('{"applied_at": NaN, "keys": [["user", "rl000002\\n"]], "removed": []}')
+    s = Service(settings, interface="cli", actor="t")
+    assert s.apply()["ok"] and s.status()["rules_in_sync"] is True
+    assert ratestate.load(settings.state_dir).applied_at > 0  # rewritten by the apply
 
 
 # ---------------------------------------------------------------- service: apply, restart, 2 h
@@ -146,7 +172,11 @@ def test_service_deletes_removed_counters_for_two_hours(settings, watcher, monke
     # the deletes ending after REMOVED_RATE_KEEP is no config change: the rules stay "in sync" until the next apply
     clock[0] = removed_at + generator.REMOVED_RATE_KEEP + 60
     assert Service(settings, interface="cli", actor="t").status()["rules_in_sync"] is True
-    # ... which no longer generates the delete
+    # preview agrees with status (same clock), and applying that preview is not refused as stale
+    preview = Service(settings, interface="cli", actor="t").apply_preview()
+    assert preview["changed"] == []
+    assert Service(settings, interface="cli", actor="t", expect=preview["config_hash"]).apply()["ok"]
+    assert deleted({generator.BEFORE: before(settings)}) == set()  # that apply aged it out
     write_config(settings, RULES.replace("  - {name: a,", "  - {name: z,") + "custom_rules: '# x'\n")
     Service(settings, interface="cli", actor="t").apply()
     assert deleted({generator.BEFORE: before(settings)}) == set()

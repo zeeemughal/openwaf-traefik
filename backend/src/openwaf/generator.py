@@ -684,10 +684,9 @@ def limit_rules(build: _Build) -> list[str]:
         f"{NOT_INSPECTED_TAGS},severity:2",
         "ctl:requestBodyAccess=Off",
     )
-    # OPENWAF_MONITOR (Apache env): engine/waf-vhosts.conf lets a body the engine could not finish parsing pass
     out.append(
         f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.LIMIT_MONITOR_NO_200002},phase:1,t:none,pass,nolog,'
-        'ctl:ruleRemoveById=200002,setenv:OPENWAF_MONITOR=1"'
+        'ctl:ruleRemoveById=200002"'
     )
     # phase 2, before the CRS rules: the authoritative checks
     out.append(
@@ -787,7 +786,9 @@ def multipart_rules(build: _Build) -> list[str]:
     ]
 
 
-BODY_UNPARSED_MSG = "Not fully inspected: request body could not be parsed (incomplete)"
+BODY_UNPARSED_MSG = "Not fully inspected: request body could not be parsed (incomplete) - refused"
+BODY_UNPARSED_MONITOR_NOTE = " (malformed body: refused in monitor mode too)"
+BODY_ENGINE_ERROR_MSG = "Not fully inspected: engine error before inspection - refused"
 # first phase-2 rule (openwaf-before.conf) / last phase-1 rule (openwaf-after.conf); engine/rules/ has the same
 BODY_READ_RULE = f'SecAction "id:{ruleids.BODY_READ_ENV},phase:2,t:none,pass,nolog,setenv:OPENWAF_BODY_READ=1"'
 PHASE1_DONE_RULE = f'SecAction "id:{ruleids.PHASE1_DONE_ENV},phase:1,t:none,pass,nolog,setenv:OPENWAF_PHASE1_DONE=1"'
@@ -795,27 +796,39 @@ PHASE1_DONE_RULE = f'SecAction "id:{ruleids.PHASE1_DONE_ENV},phase:1,t:none,pass
 
 def body_unparsed_rules() -> list[str]:
     """A JSON / XML body cut off early or a multipart body without its final boundary fails when the engine finishes
-    reading it - after phase 1, before phase 2: ModSecurity answers 500 itself and no phase-2 rule (200002 or the
-    monitor-mode 4109019) runs. engine/waf-vhosts.conf's error document turns that 500 into 400 (block mode) or 200
-    (monitor mode), recognised by BODY_READ_RULE / PHASE1_DONE_RULE and OPENWAF_MONITOR; these phase-5 rules log the
-    request (the audit log would skip the 200). Phase 5 runs on the error document's request: it sees the markers
-    as REDIRECT_* variables, which exist only when the error document was used."""
-    unparsed = [
-        ("REQBODY_ERROR", "!@eq 0", "t:none"),
+    reading it - after phase 1, before phase 2: ModSecurity answers 500 itself and no phase-2 rule (200002, the
+    monitor-mode 4109019, custom rules) runs. engine/waf-vhosts.conf's error document turns that 500 into 400 - in
+    monitor mode too: the phase-2 rules never ran, so the request must not be passed on. It recognises the case by
+    BODY_READ_RULE / PHASE1_DONE_RULE. These phase-5 rules log every such answer (refused, both modes); an engine error
+    in the same place without a body parse error (e.g. no temporary file) is logged too, so nothing is silent. Phase
+    5 runs on the error document's request: it sees the markers as REDIRECT_* variables, which exist only when the
+    error document was used."""
+    markers = [
         ("&ENV:REDIRECT_OPENWAF_BODY_READ", "@eq 0", "t:none"),
         ("&ENV:REDIRECT_OPENWAF_PHASE1_DONE", "@eq 1", "t:none"),
     ]
+    parse_error = ("REQBODY_ERROR", "!@eq 0", "t:none")
     logdata = "logdata:'%{REQBODY_ERROR_MSG}'"
-    return chain(
-        ruleids.BODY_UNPARSED,
-        [MONITOR_OFF, *unparsed],
-        f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
-        phase=5,
-    ) + chain(
-        ruleids.BODY_UNPARSED_MONITOR,
-        [MONITOR_ON, *unparsed],
-        f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}{WOULD_BLOCK}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
-        phase=5,
+    return (
+        chain(
+            ruleids.BODY_UNPARSED,
+            [MONITOR_OFF, parse_error, *markers],
+            f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
+            phase=5,
+        )
+        + chain(
+            ruleids.BODY_UNPARSED_MONITOR,
+            [MONITOR_ON, parse_error, *markers],
+            f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}{BODY_UNPARSED_MONITOR_NOTE}',{logdata},{NOT_INSPECTED_TAGS},"
+            "severity:2",
+            phase=5,
+        )
+        + chain(
+            ruleids.BODY_ENGINE_ERROR,
+            [("REQBODY_ERROR", "@eq 0", "t:none"), *markers],
+            f"pass,log,auditlog,msg:'{BODY_ENGINE_ERROR_MSG}',{NOT_INSPECTED_TAGS},severity:2",
+            phase=5,
+        )
     )
 
 
@@ -880,7 +893,7 @@ def relax_rule(build: _Build) -> list[str]:
     return chain(ruleids.LABEL_RELAX, [LABEL_FLAG], "pass,nolog", f"setenv:{RELAX_ENV}=1")
 
 
-RATE_KEY_RE = re.compile(r"^rl[0-9a-f]{6}$")
+RATE_KEY_RE = re.compile(r"rl[0-9a-f]{6}")  # use fullmatch
 # the counters a generated openwaf-before.conf uses: "setvar:tx.<key>=1,setvar:tx.openwaf_rl_<collection>=1"
 RATE_KEY_IN_RULES_RE = re.compile(r"setvar:tx\.(rl[0-9a-f]{6})=1,setvar:tx\.openwaf_rl_(resource|session|user)=1")
 REMOVED_RATE_KEEP = 7200  # s: longer than any counter lives (window <= 600 s, penalty <= 3600 s)
@@ -963,7 +976,7 @@ def rate_rules(build: _Build) -> list[str]:
         deletes = "".join(
             f",setvar:!{collection}.{key},setvar:!{collection}.__expire_{key}"
             for c, key in sorted(set(build.ctx.removed_rate_keys) - current)
-            if c == collection and RATE_KEY_RE.match(key)
+            if c == collection and RATE_KEY_RE.fullmatch(key)
         )
         out.append(
             f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
