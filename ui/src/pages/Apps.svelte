@@ -85,9 +85,8 @@
     <section class="card">
       <h2>{app.name}</h2>
       <p class="muted">
-        {app.auto_join ? 'Routes on the same backend join automatically' : 'Anchors only'} · settings: {settingsText(
-          app.settings,
-        )}
+        {app.auto_join ? 'Routes on the same backend join automatically' : 'Anchors only'} ·
+        {data.enforced ? 'settings' : 'settings once enforced'}: {settingsText(app.settings)}
       </p>
       <div class="table-scroll">
         <table>
