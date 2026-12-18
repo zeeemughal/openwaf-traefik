@@ -110,6 +110,8 @@ export interface ListsAuto {
 export interface UpdateStatus {
   /** openwaf.yml `update_check` (false: no request is made, nothing else is reported) */
   enabled: boolean;
+  /** why it is not checking although not switched off: "config_invalid" (openwaf.yml could not be read) */
+  reason?: string;
   /** the running version ("0+unknown" for a development build) */
   current: string;
   latest?: string;

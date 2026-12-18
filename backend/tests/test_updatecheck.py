@@ -5,8 +5,10 @@ reaches GitHub: the checks get a fake fetcher, the real one is only run against 
 
 import http.server
 import json
+import os
 import ssl
 import threading
+import time
 import urllib.error
 from pathlib import Path
 from typing import ClassVar
@@ -113,6 +115,8 @@ def test_parse_answer_keeps_only_the_version_and_a_plain_date():
         release(["v0.2.0"]),
         release("v0.2.0", draft=True),
         release("v0.2.0", prerelease=True),
+        release("v0.2.0", draft=1),  # any truthy flag (review F7)
+        release("v0.2.0", prerelease="true"),
     ],
 )
 def test_parse_answer_refuses_malformed_answers(body):
@@ -136,27 +140,20 @@ def test_request_is_generic():
     assert headers == {"User-Agent": "openwaf-update-check", "Accept": "application/vnd.github+json"}
 
 
-def test_200_then_304_with_etag():
-    fake = FakeGitHub(ok(etag='W/"v1"'), updatecheck.Response(304))
+def test_no_etag_is_kept_or_sent_back():
+    """Review F5: no server-chosen token is echoed back (no ETag cookie); every request is the same."""
+    fake = FakeGitHub(ok(etag='W/"v1"'), ok(etag='W/"v2"'))
     first = updatecheck.check({}, fake, NOW)
-    assert first["ok"] and first["latest"] == "0.1.5" and first["etag"] == 'W/"v1"' and first["last_ok_at"] == NOW
-    second = updatecheck.check(first, fake, NOW + DAY)
-    assert fake.calls[1][1]["If-None-Match"] == 'W/"v1"'
-    assert second["ok"] and second["latest"] == "0.1.5" and second["published_at"] == "2026-12-20T10:00:00Z"
-    assert second["checked_at"] == NOW + DAY
+    assert first["ok"] and first["latest"] == "0.1.5" and first["last_ok_at"] == NOW and "etag" not in first
+    second = updatecheck.check({**first, "etag": '"planted"'}, fake, NOW + DAY)
+    assert second["ok"] and second["checked_at"] == NOW + DAY
+    assert fake.calls[0][1] == fake.calls[1][1] == updatecheck.request_headers()
+    assert not any(k.lower() == "if-none-match" for _, headers in fake.calls for k in headers)
 
 
-def test_unsafe_etag_is_neither_stored_nor_sent():
-    fake = FakeGitHub(ok(etag='"a"\r\nX-Injected: 1'))
-    state = updatecheck.check({}, fake, NOW)
-    assert state["etag"] == ""
-    assert "If-None-Match" not in updatecheck.request_headers({"latest": "0.1.5", "etag": '"a"\nX: 1'})
-    assert "If-None-Match" not in updatecheck.request_headers({"latest": "bogus", "etag": '"a"'})  # nothing to keep
-
-
-def test_304_without_a_known_version_is_an_error():
-    state = updatecheck.check({}, FakeGitHub(updatecheck.Response(304)), NOW)
-    assert not state["ok"] and "HTTP 304" in state["error"] and state["latest"] == ""
+def test_304_is_an_error():
+    state = updatecheck.check({"latest": "0.1.5"}, FakeGitHub(updatecheck.Response(304)), NOW)
+    assert not state["ok"] and "HTTP 304" in state["error"] and state["latest"] == "0.1.5"
 
 
 @pytest.mark.parametrize(
@@ -178,7 +175,7 @@ def test_304_without_a_known_version_is_an_error():
     ],
 )
 def test_could_not_check_keeps_the_last_version(answer, error):
-    before = {"latest": "0.1.5", "published_at": "2026-12-20T10:00:00Z", "etag": '"e"', "last_ok_at": 5}
+    before = {"latest": "0.1.5", "published_at": "2026-12-20T10:00:00Z", "last_ok_at": 5}
     state = updatecheck.check(before, FakeGitHub(answer), NOW)
     assert not state["ok"] and error in state["error"]
     assert state["latest"] == "0.1.5" and state["last_ok_at"] == 5 and state["checked_at"] == NOW
@@ -206,12 +203,52 @@ def test_status_compares_with_the_running_version(tmp_path, current, latest, ava
     assert ("note" in st) is (current == "0+unknown")
 
 
-def test_status_ignores_a_tampered_state_file(tmp_path):
-    updatecheck.save_state(str(tmp_path), {"latest": "9.9.9/../x", "checked_at": "x", "published_at": 3})
+TAMPERED = [
+    '{"checked_at": Infinity, "latest": "9.9.9"}',  # Python's json accepts these three (review F1)
+    '{"checked_at": 1e400}',
+    '{"next_check": NaN}',
+    '{"checked_at": -Infinity, "next_check": 1e400}',
+    '{"checked_at": 99999999999999999999999}',
+    '{"checked_at": -5, "next_check": true}',
+    '{"checked_at": [1], "next_check": {"a": 1}}',
+    '{"latest": 5, "published_at": "<script>"}',
+    '{"latest": "9.9.9/../x", "checked_at": "x", "published_at": 3}',
+    "[1, 2]",
+    "[" * 50000,
+    "not json",
+]
+
+
+@pytest.mark.parametrize("raw", TAMPERED)
+def test_status_ignores_a_tampered_state_file(tmp_path, raw):
+    (tmp_path / updatecheck.STATE_FILE).write_text(raw)
     st = updatecheck.status(str(tmp_path), True, "0.1.4")
-    assert st["latest"] == "" and st["update_available"] is False and st["checked_at"] == 0
-    (tmp_path / updatecheck.STATE_FILE).write_text("[" * 50000)
-    assert updatecheck.status(str(tmp_path), True, "0.1.4")["latest"] == ""
+    assert st["update_available"] is False and st["release_url"] == ""
+    assert st["checked_at"] == 0 and st["next_check"] == 0 and st["published_at"] == ""
+    json.dumps(st, allow_nan=False)  # what REST / MCP send
+    check = updatecheck.UpdateCheck(
+        str(tmp_path), lambda: True, fetcher=FakeGitHub(), clock=Clock(), jitter_fn=lambda a, b: b, monotonic=Clock()
+    )
+    assert NOW < check.next_run <= NOW + updatecheck.FIRST_RUN[1]  # damage = never checked: checks soon, not never
+
+
+def test_service_status_survives_a_damaged_state_file(basic_config):
+    """review F1 (repro2.py): the whole status (CLI, REST, MCP, Overview) must not fail because of this feature."""
+    os.makedirs(basic_config.state_dir, exist_ok=True)
+    for raw in TAMPERED:
+        Path(basic_config.state_dir, updatecheck.STATE_FILE).write_text(raw)
+        st = Service(basic_config).status()
+        assert st["mode"] == "block" and st["update"]["enabled"] is True
+
+
+def test_service_status_survives_any_update_state_error(basic_config, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OverflowError("cannot convert float infinity to integer")
+
+    monkeypatch.setattr(updatecheck, "status", broken)
+    st = Service(basic_config).status()
+    assert st["mode"] == "block"
+    assert st["update"]["error"] == "update state unreadable" and st["update"]["ok"] is False
 
 
 def test_status_when_off_shows_nothing_but_that(tmp_path):
@@ -228,9 +265,10 @@ class Clock:
         return self.now
 
 
-def make(tmp_path, fake, enabled=lambda: True, clock=None):
+def make(tmp_path, fake, enabled=lambda: True, clock=None, monotonic=None):
+    clock = clock or Clock()
     return updatecheck.UpdateCheck(
-        str(tmp_path), enabled, fetcher=fake, clock=clock or Clock(), jitter_fn=lambda a, b: b
+        str(tmp_path), enabled, fetcher=fake, clock=clock, jitter_fn=lambda a, b: b, monotonic=monotonic or clock
     )
 
 
@@ -269,16 +307,47 @@ def test_restart_keeps_the_rhythm(tmp_path):
     assert check.tick() is None and not fake.calls
 
 
+def test_future_checked_at_does_not_silence_the_checks(tmp_path):
+    """review F2: the clock was ahead at the last check (bad RTC, NTP not synced yet) - a checked_at a year in the
+    future counts as now, so the next check is at most a day away."""
+    updatecheck.save_state(str(tmp_path), {"checked_at": int(NOW + 365 * DAY), "ok": True, "latest": "0.1.5"})
+    check = make(tmp_path, FakeGitHub())
+    assert check.next_run == NOW + DAY + updatecheck.JITTER
+
+
+def test_wall_clock_jumps_do_not_move_the_schedule(tmp_path):
+    """review F2: the schedule runs on the monotonic clock; a wall-clock jump back after a check changes nothing."""
+    wall, mono, fake = Clock(), Clock(1000.0), FakeGitHub()
+    check = make(tmp_path, fake, clock=wall, monotonic=mono)
+    mono.now = check.next_run
+    assert check.tick() and len(fake.calls) == 1
+    wall.now -= 30 * DAY  # the wall clock is set back a month
+    mono.now += DAY + updatecheck.JITTER
+    assert check.tick() and len(fake.calls) == 2
+
+
+class Counting:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, 0
+
+    def __call__(self):
+        self.calls += 1
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
 def test_disabled_makes_no_request_at_all(tmp_path):
-    clock, fake = Clock(), FakeGitHub()
-    check = make(tmp_path, fake, enabled=lambda: False, clock=clock)
+    clock, fake, enabled = Clock(), FakeGitHub(), Counting(False)
+    check = make(tmp_path, fake, enabled=enabled, clock=clock)
     for _ in range(3 * 24 * 60):  # three days of serve-loop ticks
         clock.now += 60
         assert check.tick() is None
     assert not fake.calls and not (tmp_path / updatecheck.STATE_FILE).exists()
+    assert enabled.calls <= 3 * 24 * 6 + 1  # openwaf.yml read at most every 10 minutes while off
 
 
-def test_switching_it_back_on_checks_at_the_next_tick(tmp_path):
+def test_switching_it_back_on_checks_within_ten_minutes(tmp_path):
     allowed = {"on": False}
     clock, fake = Clock(), FakeGitHub()
     check = make(tmp_path, fake, enabled=lambda: allowed["on"], clock=clock)
@@ -286,17 +355,29 @@ def test_switching_it_back_on_checks_at_the_next_tick(tmp_path):
     assert check.tick() is None
     allowed["on"] = True
     clock.now += 60
+    assert check.tick() is None  # the setting is read again after RECHECK_CONFIG
+    clock.now += updatecheck.RECHECK_CONFIG
     assert check.tick() and len(fake.calls) == 1
 
 
-def test_unreadable_config_makes_no_request(tmp_path):
-    def broken():
-        raise config.ConfigError(["mode: invalid"])
-
+def test_unreadable_config_makes_no_request_and_is_logged_once(tmp_path, caplog):
     clock, fake = Clock(), FakeGitHub()
-    check = make(tmp_path, fake, enabled=broken, clock=clock)
+    enabled = Counting(config.ConfigError(["mode: invalid"]))
+    check = make(tmp_path, fake, enabled=enabled, clock=clock)
     clock.now = check.next_run
-    assert check.tick() is None and not fake.calls
+    with caplog.at_level("INFO", logger="openwaf.updatecheck"):
+        for _ in range(24 * 60):  # a day of ticks
+            assert check.tick() is None
+            clock.now += 60
+        enabled.answer = False  # a change of reason is logged again
+        clock.now += updatecheck.RECHECK_CONFIG
+        check.tick()
+    skipped = [r.getMessage() for r in caplog.records if "skipped" in r.getMessage()]
+    assert skipped == [
+        "update check skipped: openwaf.yml is invalid (ConfigError)",
+        "update check skipped: update_check: false",
+    ]
+    assert not fake.calls and enabled.calls <= 24 * 6 + 2
 
 
 def test_serve_reads_update_check_from_openwaf_yml(settings):
@@ -371,17 +452,22 @@ def test_status_rest_mcp_and_cli_show_it(basic_config, monkeypatch, capsys):
     assert "https://github.com/zeeemughal/openwaf-traefik/releases/tag/v0.1.5" in line
 
 
-def test_status_with_an_invalid_config_counts_as_off(basic_config):
+def test_status_with_an_invalid_config_says_skipped(basic_config, capsys):
+    """review F6: not "update_check: false" - the admin did not switch it off."""
     _found(basic_config)
     Path(basic_config.config_file).write_text("mode: sometimes\n")
     st = Service(basic_config).status()
-    assert st["config_error"] and st["update"] == {"enabled": False, "current": st["update"]["current"]}
+    assert st["config_error"]
+    assert st["update"] == {"enabled": False, "current": st["update"]["current"], "reason": "config_invalid"}
+    assert cli.main(["status"]) == 1
+    assert "update:     check skipped: openwaf.yml invalid" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     ("update", "text"),
     [
         ({"enabled": False, "current": "0.1.4"}, "check off (update_check: false in openwaf.yml)"),
+        ({"enabled": False, "current": "0.1.4", "reason": "config_invalid"}, "check skipped: openwaf.yml invalid"),
         ({"enabled": True, "current": "0.1.4", "checked_at": 0}, "not checked yet (you run 0.1.4"),
         ({"enabled": True, "current": "0.1.4", "checked_at": 1, "ok": True, "latest": "0.1.4"}, "up to date"),
         (
@@ -421,6 +507,17 @@ class Stub(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/target")
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == "/trickle":
+            self.send_response(200)
+            self.send_header("Content-Length", "40")
+            self.end_headers()
+            try:
+                for _ in range(40):  # one byte every 0.2 s: each read is quick, the whole answer is not
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:  # the client gave up (the point of the test)
+                pass
         elif self.path == "/not-modified":
             self.send_response(304)
             self.end_headers()
@@ -448,7 +545,7 @@ def stub():
 
 
 def test_real_fetcher_against_a_local_stub(stub):
-    headers = updatecheck.request_headers({})
+    headers = updatecheck.request_headers()
     response = REAL_HTTPS_GET(stub + "/release", headers, timeout=5)
     assert response.status == 200 and updatecheck.parse_answer(response.body)["latest"] == "0.1.5"
     assert response.headers["ETag"] == '"stub"'
@@ -462,6 +559,14 @@ def test_real_fetcher_caps_the_answer(stub):
     for path in ("/huge", "/huge-declared"):
         with pytest.raises(updatecheck.CheckError, match="too large"):
             REAL_HTTPS_GET(stub + path, {}, timeout=5)
+
+
+def test_real_fetcher_has_one_deadline_for_the_whole_answer(stub):
+    """review F3: the timeout is not per read - a server sending one byte at a time is cut off at the deadline."""
+    started = time.monotonic()
+    with pytest.raises(updatecheck.CheckError, match="timed out"):
+        REAL_HTTPS_GET(stub + "/trickle", {}, timeout=1.0)
+    assert time.monotonic() - started < 2.5  # 40 bytes x 0.2 s = 8 s without the deadline
 
 
 def test_real_fetcher_does_not_follow_redirects(stub):

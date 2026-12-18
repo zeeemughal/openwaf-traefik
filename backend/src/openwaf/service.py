@@ -687,8 +687,16 @@ class Service:
 
     def update_status(self, cfg: Config | None) -> dict[str, Any]:
         """The update notice: the last check by `openwaf serve` against the running version - no request is made
-        here. An invalid openwaf.yml counts as off (`openwaf serve` makes no request then either)."""
-        return updatecheck.status(self.settings.state_dir, bool(cfg and cfg.update_check), __version__)
+        here. An invalid openwaf.yml: skipped (`openwaf serve` makes no request then either). Never raises: the status
+        must not depend on this optional feature."""
+        enabled = bool(cfg and cfg.update_check)
+        try:
+            return updatecheck.status(
+                self.settings.state_dir, enabled, __version__, "" if cfg else updatecheck.CONFIG_INVALID
+            )
+        except Exception as error:  # a damaged state file the checks above did not foresee
+            log.warning("update notice state unreadable: %s", error)
+            return {"enabled": enabled, "current": __version__, "error": "update state unreadable", "ok": False}
 
     def _label_warnings(self, cfg: Config) -> list[str]:
         """Engine key problems seen in the Traefik API, and apps with per-app settings the engine ignores (needs the

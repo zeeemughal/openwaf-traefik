@@ -8,9 +8,8 @@
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import { pretty, splitList } from '../lib/format';
+  import { fmtAgo, pretty, splitList } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { fmtAgo } from '../lib/format';
   import { releaseLink, updateNotice } from '../lib/update';
 
   const config = new Resource(() => api.config());
@@ -199,7 +198,11 @@
 {#if update}
   <section class="card stack" data-testid="update-settings">
     <h2>Updates</h2>
-    {#if !update.enabled}
+    {#if update.reason === 'config_invalid'}
+      <p class="muted">
+        Update check skipped: openwaf.yml is invalid (no request is made until it is fixed).
+      </p>
+    {:else if !update.enabled}
       <p class="muted">
         Update check is off (<code>update_check: false</code> in openwaf.yml): no request is made.
       </p>

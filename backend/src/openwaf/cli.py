@@ -74,7 +74,8 @@ def render_status(status: dict[str, Any]) -> str:
     lines = [f"engine:     {engine.get('result')} ({str(engine.get('message', ''))[:120]})"]
     if status.get("config_error"):
         warnings = [f"WARNING:    {warning}" for warning in status.get("warnings") or []]
-        return "\n".join([*lines, "config:     INVALID", status["config_error"], *warnings])
+        update = ["update:     " + render_update(status["update"])] if status.get("update") else []
+        return "\n".join([*lines, "config:     INVALID", status["config_error"], *update, *warnings])
     lines.append(
         f"config:     {status['config_file']}  mode={status['mode']} paranoia={status['paranoia']} "
         f"threshold={status['inbound_threshold']}"
@@ -177,6 +178,8 @@ def render_lists_auto(auto: dict[str, Any]) -> str:
 
 def render_update(update: dict[str, Any]) -> str:
     """The update notice line: off, not checked yet, a newer release, up to date, or could not check."""
+    if update.get("reason") == "config_invalid":
+        return "check skipped: openwaf.yml invalid"
     if not update.get("enabled"):
         return "check off (update_check: false in openwaf.yml)"
     current = update.get("current") or "unknown"

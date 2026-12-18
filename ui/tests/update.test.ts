@@ -152,6 +152,14 @@ describe('update notice: Settings', () => {
     expect(card.textContent).not.toContain('You run');
   });
 
+  it('invalid openwaf.yml: skipped, not "off"', async () => {
+    backend({ enabled: false, reason: 'config_invalid' });
+    render(Settings);
+    const card = await screen.findByTestId('update-settings');
+    expect(card.textContent).toContain('Update check skipped: openwaf.yml is invalid');
+    expect(card.textContent).not.toContain('Update check is off');
+  });
+
   it('available: the same UI-built link', async () => {
     backend({ ...AVAILABLE, release_url: 'https://evil.example/' });
     render(Settings);

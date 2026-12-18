@@ -18,8 +18,10 @@ configuration come from the Git repository: use the release tag, so they match t
 
 It only tells you: nothing is downloaded or installed - upgrade with the steps below. The release-notes link is
 always `https://github.com/zeeemughal/openwaf-traefik/releases/tag/v<version>`, built from the version number
-(nothing else from GitHub's answer is used or shown). What is sent: one HTTPS request a day to GitHub's API (`api.github.com`, TLS verified) with the generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees your server's IP address. Turn it off with `update_check: false` in
-`openwaf.yml` - then no request is made. No internet access, blocked egress or GitHub's rate limit for
+(nothing else from GitHub's answer is used or shown). What is sent: one HTTPS request a day to GitHub's API
+(`api.github.com`, TLS verified) with the generic User-Agent `openwaf-update-check` - no install id, host name,
+version or configuration. GitHub sees your server's IP address. Turn it off with `update_check: false` in
+`openwaf.yml` - then no request is made. An invalid `openwaf.yml` pauses it too ("check skipped"). No internet access, blocked egress or GitHub's rate limit for
 unauthenticated requests (shared by everybody behind the same IP address) only show "could not check"; it tries
 again the next day.
 
