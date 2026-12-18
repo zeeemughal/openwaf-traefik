@@ -260,7 +260,7 @@ class Service:
         self._previous_override: str | None = None  # digest of the previous key to accept ("" = none; None = state)
         self._dropping_previous = False  # _prepare_key(): this apply drops the previous key (rotation finished)
         self.lists = lists.Lists(self.settings.data_dir)
-        self._pending_removed: list[ratestate.Entry] | None = None  # generate(): removed rate counters (ratestate)
+        self._pending_rate: ratestate.State | None = None  # generate(): the rate state to save (ratestate)
 
     # ------------------------------------------------------------------ helpers
     def load(self) -> Config:
@@ -294,23 +294,29 @@ class Service:
             return ""
         return hashlib.sha1(f"Bearer {token}".encode(), usedforsecurity=False).hexdigest()
 
-    def _removed_rate_keys(self, cfg: Config) -> list[ratestate.Entry]:
-        """Counters of rate rules removed in the last REMOVED_RATE_KEEP seconds (ratestate): the stored ones plus the
-        rules the engine runs now (the rule files on disk) that this config no longer has."""
+    def _removed_rate_keys(self, cfg: Config, now: float) -> ratestate.State:
+        """The rate state after applying `cfg` at `now` (ratestate): the counters removed in the last
+        REMOVED_RATE_KEEP seconds - the stored ones plus the rules the engine runs now (the rule files on disk) or the
+        last applied config had (disabled rules are not in the rule files) that `cfg` no longer has."""
+        state = ratestate.load(self.settings.state_dir)
         try:
             with open(os.path.join(self.settings.rules_dir, generator.BEFORE), encoding="utf-8") as f:
                 live = generator.rate_keys_in_rules(f.read())
         except OSError:
             live = set()
         current = {(rule.collection or "resource", generator.rate_key(rule)) for rule in cfg.rate_limits}
-        return ratestate.update(ratestate.load(self.settings.state_dir), live, current, time.time())
+        removed = ratestate.update(state.removed, live | state.keys, current, now)
+        return ratestate.State(int(now), current, removed)
 
-    def generate(self, cfg: Config) -> dict[str, str]:
-        """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError."""
-        removed = self._removed_rate_keys(cfg)
-        ctx = dataclasses.replace(self.context(), removed_rate_keys=tuple((e["collection"], e["key"]) for e in removed))
+    def generate(self, cfg: Config, now: float | None = None) -> dict[str, str]:
+        """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError. `now`: the time the
+        removed rate counters are aged against (ratestate) - the current time unless given."""
+        rate = self._removed_rate_keys(cfg, time.time() if now is None else now)
+        ctx = dataclasses.replace(
+            self.context(), removed_rate_keys=tuple((e["collection"], e["key"]) for e in rate.removed)
+        )
         files = generator.generate(cfg, ctx)
-        self._pending_removed = removed  # saved by _apply_files once the engine loaded these rules
+        self._pending_rate = rate  # saved by _apply_files once the engine loaded these rules
         # custom rules are the user's own text: `httpd -t` checks them; the linter checks what OpenWAF generates
         problems = lint(generator.without_custom_rules(files))
         if problems:
@@ -375,9 +381,9 @@ class Service:
         )
         with _stats_lock:
             _auth_cache.clear()  # the next status checks the rules now loaded
-        if outcome.ok and self._pending_removed is not None:
+        if outcome.ok and self._pending_rate is not None:
             try:
-                ratestate.save(self.settings.state_dir, self._pending_removed)
+                ratestate.save(self.settings.state_dir, self._pending_rate)
             except OSError as error:
                 log.warning("rate limits: could not save %s: %s", ratestate.STATE_FILE, error)
         if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
@@ -585,7 +591,9 @@ class Service:
         if acme:
             out["warnings"].append(acme)
         try:
-            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
+            # removed rate counters aged as of the last apply: their deletes ending later is no change of the config
+            applied_at = ratestate.load(self.settings.state_dir).applied_at or None
+            expected = {k: v.encode() for k, v in self.generate(cfg, now=applied_at).items()}
             out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected
         except (ConfigError, generator.GenerateError, OSError) as error:
             log.info("rules_in_sync unknown: %s", error)

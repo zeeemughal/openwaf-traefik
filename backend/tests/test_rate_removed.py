@@ -84,14 +84,22 @@ def test_update_is_bounded(caplog):
     assert len(out) == ratestate.MAX_ENTRIES and "no longer deleted" in caplog.text
 
 
-def test_load_ignores_bad_entries(tmp_path):
+def test_state_round_trip_and_bad_entries(tmp_path):
+    state = ratestate.State(5, {("user", "rl000009")}, [{"collection": "user", "key": "rl000002", "removed": 5}])
+    ratestate.save(str(tmp_path), state)
+    assert ratestate.load(str(tmp_path)) == state
     (tmp_path / ratestate.STATE_FILE).write_text(
-        json.dumps([{"collection": "ip", "key": "rl000001", "removed": 1}, {"collection": "user", "key": "x;y",
-                    "removed": 1}, {"collection": "user", "key": "rl000002", "removed": 5}, "junk"])
+        json.dumps({"applied_at": "x", "keys": [["ip", "rl000001"], ["user", "rl00000a"], "junk"],
+                    "removed": [{"collection": "ip", "key": "rl000001", "removed": 1},
+                                {"collection": "user", "key": "x;y", "removed": 1},
+                                {"collection": "user", "key": "rl000002", "removed": 5}, "junk"]})
     )  # fmt: skip
-    assert ratestate.load(str(tmp_path)) == [{"collection": "user", "key": "rl000002", "removed": 5}]
-    (tmp_path / ratestate.STATE_FILE).write_text("{not json")
-    assert ratestate.load(str(tmp_path)) == []
+    assert ratestate.load(str(tmp_path)) == ratestate.State(
+        0, {("user", "rl00000a")}, [{"collection": "user", "key": "rl000002", "removed": 5}]
+    )
+    for text in ("{not json", "[]"):
+        (tmp_path / ratestate.STATE_FILE).write_text(text)
+        assert ratestate.load(str(tmp_path)) == ratestate.State()
 
 
 # ---------------------------------------------------------------- service: apply, restart, 2 h
@@ -127,19 +135,22 @@ def test_service_deletes_removed_counters_for_two_hours(settings, watcher, monke
     Service(settings, interface="cli", actor="t").apply()
     assert deleted({generator.BEFORE: before(settings)}) == {("resource", key("a"))}
     # survives a restart (a new Service reads the state) and a later unrelated apply
+    removed_at = int(clock[0])
     state = ratestate.load(settings.state_dir)
-    assert [(e["collection"], e["key"], e["removed"]) for e in state] == [("resource", key("a"), int(clock[0]))]
+    assert [(e["collection"], e["key"], e["removed"]) for e in state.removed] == [("resource", key("a"), removed_at)]
     clock[0] += 3600
     s = Service(settings, interface="cli", actor="t")
     assert s.status()["rules_in_sync"] is True
     s.apply()
     assert deleted({generator.BEFORE: before(settings)}) == {("resource", key("a"))}
-    # after REMOVED_RATE_KEEP no delete is generated any more
-    clock[0] += generator.REMOVED_RATE_KEEP - 3600
+    # the deletes ending after REMOVED_RATE_KEEP is no config change: the rules stay "in sync" until the next apply
+    clock[0] = removed_at + generator.REMOVED_RATE_KEEP + 60
+    assert Service(settings, interface="cli", actor="t").status()["rules_in_sync"] is True
+    # ... which no longer generates the delete
     write_config(settings, RULES.replace("  - {name: a,", "  - {name: z,") + "custom_rules: '# x'\n")
     Service(settings, interface="cli", actor="t").apply()
     assert deleted({generator.BEFORE: before(settings)}) == set()
-    assert ratestate.load(settings.state_dir) == []
+    assert ratestate.load(settings.state_dir).removed == []
 
 
 def test_readding_a_removed_rule_keeps_its_counter(settings, watcher):
@@ -151,3 +162,15 @@ def test_readding_a_removed_rule_keeps_its_counter(settings, watcher):
     write_config(settings, RULES)  # "a" is back
     Service(settings, interface="cli", actor="t").apply()
     assert ("resource", key("a")) not in deleted({generator.BEFORE: before(settings)})
+
+
+def test_a_rule_disabled_first_then_removed_is_still_deleted(settings, watcher):
+    """A disabled rule is not in the rule files: the last applied config's keys (state) remember it."""
+    write_config(settings, RULES)
+    Service(settings, interface="cli", actor="t").apply()
+    write_config(settings, RULES.replace("  - {name: a,", "  - {enabled: false, name: a,"))
+    Service(settings, interface="cli", actor="t").apply()
+    assert deleted({generator.BEFORE: before(settings)}) == set()  # disabled: its counter is kept for re-enabling
+    write_config(settings, RULES.replace("  - {name: a,", "  - {name: z,"))
+    Service(settings, interface="cli", actor="t").apply()
+    assert deleted({generator.BEFORE: before(settings)}) == {("resource", key("a"))}
