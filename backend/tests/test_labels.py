@@ -2,6 +2,8 @@
 """Per-app settings from Traefik / Docker labels: the plugin sends X-OpenWAF-* headers with the engine key, the
 generated engine rules apply them within openwaf.yml `labels:` (admin locks) - and only with the key."""
 
+import re
+
 import pytest
 
 from openwaf import config, enginekey, generator, ruleids
@@ -173,4 +175,7 @@ def test_the_engines_initial_rules_mask_the_key_like_the_generated_ones():
 
     initial = (Path(__file__).resolve().parents[2] / "engine" / "rules" / "openwaf-before.conf").read_text()
     rules = [line for line in initial.splitlines() if line.startswith(("SecRule", "SecAction"))]
-    assert rules == [generator.engine_auth_rules([DIGEST])[0]]
+    assert rules[0] == generator.engine_auth_rules([DIGEST])[0]
+    # the rest: exactly the multipart check (tests/test_multipart.py)
+    rest = sorted(int(m) for r in rules[1:] for m in re.findall(r"\bid:(\d+)", r))
+    assert rest == [ruleids.MULTIPART_SKIP, ruleids.MULTIPART_CHECK, ruleids.MULTIPART_EMPTY_NAME]

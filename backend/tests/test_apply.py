@@ -14,6 +14,7 @@ GOOD = {
     "openwaf-before.conf": 'SecRule ARGS "@rx x" "id:4100500,phase:1,deny"\n',
     "openwaf-after.conf": "# a\n",
     "openwaf-gate.conf": "# g\n",
+    "openwaf-multipart.lua": "-- l\n",
     "openwaf-lists/ip_block.txt": "203.0.113.9\n",
 }
 
@@ -140,3 +141,25 @@ def test_write_failure_rolls_back(settings, watcher, monkeypatch):
     r = applymod.apply_files(GOOD, settings.rules_dir, settings.engine_rules_dir, settings.status_file, 3, 0.02)
     assert not r.ok and r.result == "error" and "No space left" in r.message and r.rolled_back
     assert snapshot(settings.rules_dir) == before
+
+
+def test_support_files_are_written_before_the_conf_files(tmp_path, monkeypatch):
+    """The engine's watcher may load the rules between two writes: a .conf must never refer to a support file (the
+    Lua script) that is not there yet."""
+    order: list[str] = []
+    real = applymod._write
+    monkeypatch.setattr(applymod, "_write", lambda d, rel, data: (order.append(rel), real(d, rel, data)))
+    applymod.write_files(str(tmp_path), {k: v.encode() for k, v in GOOD.items()}, {})
+    confs = [i for i, rel in enumerate(order) if rel.endswith(".conf")]
+    others = [i for i, rel in enumerate(order) if not rel.endswith(".conf")]
+    assert others and confs and max(others) < min(confs)
+    assert "openwaf-multipart.lua" in order
+
+
+def test_lint_checks_script_rule_ids():
+    from openwaf.lint import lint
+
+    text = 'SecRuleScript x.lua "phase:2,pass"\nSecRule ARGS "@rx a" "id:5,phase:1,pass"\n'
+    assert any("rule without id" in p for p in lint({"a.conf": text}))
+    dup = 'SecRuleScript x.lua "id:5,phase:2,pass"\nSecRule ARGS "@rx a" "id:5,phase:1,pass"\n'
+    assert any("duplicate id 5" in p for p in lint({"a.conf": dup}))

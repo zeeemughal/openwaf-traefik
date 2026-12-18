@@ -27,6 +27,7 @@ dev = [
     "mypy>=1.10,<3",
     "types-PyYAML>=6,<7",
     "ruff==0.17.7",
+    "lupa>=2.4,<3",         # runs engine/rules/openwaf-multipart.lua (Lua 5.3, as in the engine) in the tests
 ]
 
 [project.scripts]

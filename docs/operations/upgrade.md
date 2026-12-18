@@ -62,7 +62,7 @@ if it did (`...openwaf-engine-1 Recreated`), skip it - each re-create means a fe
 answer `502` or `504`, or pass uninspected with `failOpen`).
 
 `openwaf apply` rewrites the rule files in `data/rules` with the new backend. Running the engine **without** the
-backend (rule files written by hand)? Compare your files with `engine/rules/*.conf`, and run
+backend (rule files written by hand)? Compare your files with `engine/rules/` (copy new support files such as `openwaf-multipart.lua` too), and run
 `deploy/engine-key.sh` ([Engine key](../guides/engine-key.md#engine-without-the-backend)).
 
 Then update the plugin in Traefik - **only if the changelog names a new plugin release** (or, with the local

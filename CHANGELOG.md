@@ -9,6 +9,12 @@ All notable changes to this project are documented here. The format is based on
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
   and 3.15.
+- **Multipart: a file part with an empty file name must be empty.** A part whose `filename` (or `filename*`) is
+  empty and that carries data is now refused with `400` (rule `4109023`, log category "Protocol violation"; monitor
+  mode logs it as `4109024`). Browsers send an empty file name only for a file input left empty, without content, so
+  ordinary forms are not affected. The check is a Lua script next to the rule files, `openwaf-multipart.lua`:
+  `openwaf apply` writes it; an engine without the backend needs it from `engine/rules/` (copy all files there, not
+  only `*.conf`).
 
 ### Security
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
