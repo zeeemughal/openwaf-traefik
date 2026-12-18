@@ -37,9 +37,8 @@ from typing import Any, NotRequired, TypedDict
 
 import yaml
 
-from . import apply as applymod
-from . import apps as appsmod
 from . import (
+    __version__,
     audit,
     autoupdate,
     collector,
@@ -57,7 +56,10 @@ from . import (
     ruleids,
     sites,
     suggest,
+    updatecheck,
 )
+from . import apply as applymod
+from . import apps as appsmod
 from .choices import (
     DEFAULT_AUDIT_ENTRIES,
     DEFAULT_LOG_LIMIT,
@@ -132,6 +134,7 @@ class StatusResult(TypedDict, total=False):
     collector: collector.CollectorStatus
     lists: dict[str, Any]
     lists_auto: dict[str, Any]
+    update: dict[str, Any]  # update notice (updatecheck.status): only the last check, nothing is fetched for it
     mode: str
     paranoia: int
     inbound_threshold: int
@@ -578,7 +581,9 @@ class Service:
             cfg = self.load()
         except ConfigError as error:
             out["config_error"] = str(error)
+            out["update"] = self.update_status(None)
             return out
+        out["update"] = self.update_status(cfg)
         out.update(
             {
                 "mode": cfg.mode,
@@ -679,6 +684,11 @@ class Service:
         """Automatic list updates by `openwaf serve`: schedule, last round, its error."""
         settings = self.settings
         return autoupdate.status(settings.state_dir, settings.lists_update_interval, settings.lists_update_jitter)
+
+    def update_status(self, cfg: Config | None) -> dict[str, Any]:
+        """The update notice: the last check by `openwaf serve` against the running version - no request is made
+        here. An invalid openwaf.yml counts as off (`openwaf serve` makes no request then either)."""
+        return updatecheck.status(self.settings.state_dir, bool(cfg and cfg.update_check), __version__)
 
     def _label_warnings(self, cfg: Config) -> list[str]:
         """Engine key problems seen in the Traefik API, and apps with per-app settings the engine ignores (needs the

@@ -336,6 +336,12 @@ Made while building the backend (simplest secure option where the spec left a ch
     section 30 caught it). The inner rule needs `clean`, so a missing header raises nothing. A lowering matches loosely (case-folded, normalised, no raw check). Raises are emitted before
     lowerings, so a lowering wins.
   - **Not done here:** per-upload-path "pass uninspected" (later PR), app presets, the UI.
+- **Update notice** (`updatecheck.py`): in `openwaf serve`, at most one request a day (plus up to 1 h jitter; the
+  first 5-60 min after the start; a restart keeps the rhythm) to `api.github.com/repos/zeeemughal/openwaf-traefik/
+  releases/latest` - verified TLS, 10 s timeout, no redirects, answer capped at 64 KB, generic User-Agent,
+  If-None-Match with the stored ETag. Only a strict `vX.Y.Z` tag is kept (state `data/state/update-check.json`);
+  "newer" is decided when the status is read; the link is built from the version. 403 / 429 / offline = "could
+  not check". `update_check: false` (or an invalid openwaf.yml) = no request. Never installs anything.
 - **Automatic list updates**: in `openwaf serve`, every `OPENWAF_LISTS_UPDATE_INTERVAL` s (default 24 h) plus a random
   `OPENWAF_LISTS_UPDATE_JITTER` (default 1 h; the first round on a new install within 5 minutes; after a restart
   the rhythm continues from the last round). Only the lists the config uses; a failed list keeps its data; an

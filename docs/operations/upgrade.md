@@ -6,6 +6,23 @@ engine is the official ModSecurity image, pinned by digest in the same file. The
 configuration come from the Git repository: use the release tag, so they match the images. Read the
 [changelog](../changelog.md) first - it marks breaking changes.
 
+## Update notice
+
+`openwaf serve` asks GitHub's API at most once a day whether a newer release exists. When there is one:
+
+- `openwaf status`: `update:     OpenWAF 0.1.5 is available (you run 0.1.4) - release notes https://github.com/...`
+- the REST API / MCP `status`: `update` (`enabled`, `current`, `latest`, `update_available`, `release_url`,
+  `checked_at`, `ok`, `error`),
+- the web UI: a banner on the Overview. **Dismiss** hides it in that browser until a newer release appears;
+  Settings → Updates shows the last check.
+
+It only tells you: nothing is downloaded or installed - upgrade with the steps below. The release-notes link is
+always `https://github.com/zeeemughal/openwaf-traefik/releases/tag/v<version>`, built from the version number
+(nothing else from GitHub's answer is used or shown). What is sent: one HTTPS request a day to GitHub's API (`api.github.com`, TLS verified) with the generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees your server's IP address. Turn it off with `update_check: false` in
+`openwaf.yml` - then no request is made. No internet access, blocked egress or GitHub's rate limit for
+unauthenticated requests (shared by everybody behind the same IP address) only show "could not check"; it tries
+again the next day.
+
 ## Use the same compose files and profiles every time
 
 Every `docker compose` command below must name the **same files and profiles as your running install**. Define a

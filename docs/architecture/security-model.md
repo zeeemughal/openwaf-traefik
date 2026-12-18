@@ -62,6 +62,9 @@ flowchart LR
   environment variables and mounted files.
 - **Audit trail** of every change from every interface (CLI, MCP, REST, UI), including failed changes and rollbacks.
 - **Downloaded lists are checked** (no private ranges, no huge prefixes, no sudden large changes) before use.
+- **The update notice only reads** one value from GitHub's answer: a version that must match `vX.Y.Z` exactly
+  (64 KB cap, verified TLS, no redirects). The UI and CLI build the release link from it; GitHub's URLs and text
+  are never shown. It never downloads or runs anything. `update_check: false` = no request.
 
 ## Why a new plugin
 

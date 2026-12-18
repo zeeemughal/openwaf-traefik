@@ -10,6 +10,8 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
   import { pretty, splitList } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
+  import { fmtAgo } from '../lib/format';
+  import { releaseLink, updateNotice } from '../lib/update';
 
   const config = new Resource(() => api.config());
   const status = new Resource(() => api.status());
@@ -23,6 +25,8 @@
   let canary = $state<CanaryResult | null>(null);
   let canaryError = $state('');
   let busy = $state('');
+  const update = $derived(status.data?.update);
+  const notice = $derived(updateNotice(update));
 
   async function load() {
     void status.reload();
@@ -191,6 +195,40 @@
     {/if}
   </section>
 </div>
+
+{#if update}
+  <section class="card stack" data-testid="update-settings">
+    <h2>Updates</h2>
+    {#if !update.enabled}
+      <p class="muted">
+        Update check is off (<code>update_check: false</code> in openwaf.yml): no request is made.
+      </p>
+    {:else}
+      <p class="muted">
+        Once a day the backend asks GitHub's API for the latest release (GitHub sees this server's IP
+        address). It only tells you - nothing is downloaded or installed. Turn it off with <code>
+          update_check: false
+        </code>.
+      </p>
+      <p class="muted">
+        You run {update.current}.
+        {#if notice}
+          OpenWAF {notice.latest} is available -
+          <a href={releaseLink(notice.latest)} target="_blank" rel="noopener noreferrer">release notes</a>.
+        {:else if update.latest && releaseLink(update.latest)}
+          Latest release: {update.latest}.
+        {/if}
+        {#if !update.checked_at}
+          Not checked yet.
+        {:else if update.ok}
+          Checked {fmtAgo(update.checked_at)}.
+        {:else}
+          Could not check {fmtAgo(update.checked_at)}: {update.error}
+        {/if}
+      </p>
+    {/if}
+  </section>
+{/if}
 
 <section class="card stack">
   <h2>Check YAML</h2>
