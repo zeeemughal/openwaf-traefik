@@ -562,6 +562,8 @@ def load_state(state_dir: str) -> dict[str, dict[str, Any]]:
                 "since": float(entry.get("since") or entry["last_seen"]),
                 "last_seen": float(entry["last_seen"]),
             }
+            if isinstance(entry.get("missing_since"), (int, float)):
+                out[key]["missing_since"] = float(entry["missing_since"])
     return out
 
 
@@ -596,8 +598,9 @@ def apply_grace(
 ) -> tuple[dict[str, RouteInfo], dict[str, dict[str, Any]], list[dict[str, str]]]:
     """Combine the live membership with the last-known one: (routes, new state, events). A route that was a member
     of an app (that still exists) and is not one now - its routers are gone, or it is no longer claimed - stays a
-    member (`stale`) until `grace` seconds after it was last seen as one. Moving to another app or into a conflict is
-    immediate (a conflict gets the strictest settings)."""
+    member (`stale`) until `grace` seconds after it was first SEEN missing (`missing_since`, a successful read of
+    Traefik): a Traefik outage or a long gap between reads never shortens the grace period. Moving to another app or
+    into a conflict is immediate (a conflict gets the strictest settings)."""
     routes = dict(live)
     state: dict[str, dict[str, Any]] = {}
     events: list[dict[str, str]] = []
@@ -631,8 +634,9 @@ def apply_grace(
         if before["app"] not in cfg.apps:
             events.append({"route": key, "app": before["app"], "change": "left", "why": "the app was removed"})
             continue
-        if now - before["last_seen"] < grace:
-            state[key] = before
+        missing = before.get("missing_since") or now
+        if now - missing < grace:
+            state[key] = {**before, "missing_since": missing}
             host, _, rest = key.partition("/")
             kept: RouteInfo = {
                 "route": key,
@@ -642,8 +646,8 @@ def apply_grace(
                 "app": before["app"],
                 "via": before["via"],
                 "why": [
-                    f"last seen as a member {int(now - before['last_seen'])} s ago (kept for {int(grace)} s: "
-                    "a redeploy, or Traefik's service briefly missing)"
+                    f"missing for {int(now - missing)} s, last seen as a member {int(now - before['last_seen'])} s "
+                    f"ago (kept for {int(grace)} s: a redeploy, or Traefik's service briefly missing)"
                 ],
                 "routers": current["routers"] if current else [],
                 "stale": True,
@@ -652,7 +656,7 @@ def apply_grace(
             }
             routes[key] = kept
         else:
-            why = "not seen as a member for longer than the grace period"
+            why = "missing for longer than the grace period"
             events.append({"route": key, "app": before["app"], "change": "left", "why": why})
     return routes, state, events
 

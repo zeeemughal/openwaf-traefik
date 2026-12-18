@@ -489,11 +489,26 @@ def test_grace_period_when_the_routers_disappear():
     kept = routes_of(during)["api.example.com/v2"]
     assert kept["status"] == "member" and kept["stale"] is True and kept["routers"] == []
     assert during["events"] == []
-    after, state = compute(cfg, gone, FILE_SERVICES, previous=state, now=1000 + apps.GRACE_SECONDS + 1)
+    still, state = compute(cfg, gone, FILE_SERVICES, previous=state, now=1000 + apps.GRACE_SECONDS + 1)
+    assert routes_of(still)["api.example.com/v2"]["stale"]  # the grace period runs from when it was seen missing
+    after, state = compute(cfg, gone, FILE_SERVICES, previous=state, now=1300 + apps.GRACE_SECONDS)
     assert "api.example.com/v2" not in routes_of(after)
     assert after["events"] == [{"route": "api.example.com/v2", "app": "shop", "change": "left",
-                                "why": "not seen as a member for longer than the grace period"}]  # fmt: skip
+                                "why": "missing for longer than the grace period"}]  # fmt: skip
     assert "api.example.com/v2" not in state
+
+
+def test_a_traefik_outage_does_not_shorten_the_grace_period():
+    """Traefik unreadable for an hour (nothing computed), then the first read sees the router gone: the route is
+    kept for the full grace period from then on."""
+    cfg = cfg_of("apps: {shop: {routes: [shop.example.com]}}")
+    _, state = compute(cfg, FILES, FILE_SERVICES, now=1000)
+    gone = [r for r in FILES if r["name"] != "api@file"]
+    first, state = compute(cfg, gone, FILE_SERVICES, previous=state, now=4600)
+    assert routes_of(first)["api.example.com/v2"]["stale"] and first["events"] == []
+    assert state["api.example.com/v2"]["missing_since"] == 4600
+    back, state = compute(cfg, FILES, FILE_SERVICES, previous=state, now=4700)
+    assert back["events"] == [] and "missing_since" not in state["api.example.com/v2"]
 
 
 def test_grace_period_when_the_service_is_briefly_missing():

@@ -67,8 +67,8 @@ openwaf app confirm shop api.example.com/v2
 
 The last-known membership is kept in `data/state/apps.json`. While an app is redeployed its routers or services
 can disappear from Traefik for a moment; a route that was a member stays one (marked *stale*) for **10 minutes**
-after it was last seen as one, then leaves. When Traefik's API cannot be read at all, the last-known membership is
-shown unchanged. Joins and leaves are written to the audit trail (`openwaf audit`, interface `discovery`). The
+from the first time OpenWAF sees it missing, then leaves. When Traefik's API cannot be read at all, the last-known
+membership is shown unchanged (an outage does not count towards the 10 minutes). Joins and leaves are written to the audit trail (`openwaf audit`, interface `discovery`). The
 backend service refreshes the membership every minute.
 
 ## Set up apps
