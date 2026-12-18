@@ -163,8 +163,8 @@ def check(state: dict[str, Any], fetcher: Fetcher, now: float) -> dict[str, Any]
     except CheckError as error:
         new["error"] = str(error)
     except (OSError, ValueError) as error:  # URLError, timeouts, TLS errors, http.client errors
-        reason = getattr(error, "reason", None) or error
-        new["error"] = f"network error: {type(reason).__name__}: {str(reason)[:120]}"
+        reason = getattr(error, "reason", None) or error  # only the class: a proxy's reason text is not ours
+        new["error"] = f"network error ({type(reason).__name__})"
     except Exception as error:  # keep the serve loop alive, whatever the fetcher did
         new["error"] = f"check failed: {type(error).__name__}"
     else:

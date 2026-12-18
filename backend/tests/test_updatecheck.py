@@ -7,6 +7,7 @@ import http.server
 import json
 import ssl
 import threading
+import urllib.error
 from pathlib import Path
 from typing import ClassVar
 
@@ -168,9 +169,10 @@ def test_304_without_a_known_version_is_an_error():
         (updatecheck.Response(301, {"Location": "https://evil.example/"}), "unexpected answer (HTTP 301)"),
         (ok(b"not json"), "not JSON"),
         (ok(release("v9.9.9-beta")), "not vX.Y.Z"),
-        (OSError("Name or service not known"), "network error: OSError: Name or service not known"),
-        (TimeoutError("timed out"), "network error: TimeoutError"),
-        (ssl.SSLCertVerificationError("certificate verify failed"), "network error: SSLCertVerificationError"),
+        (OSError("Name or service not known"), "network error (OSError)"),
+        (TimeoutError("timed out"), "network error (TimeoutError)"),
+        (ssl.SSLCertVerificationError("certificate verify failed"), "network error (SSLCertVerificationError)"),
+        (urllib.error.URLError(OSError("407 Proxy says <b>hi</b>")), "network error (OSError)"),
         (updatecheck.CheckError("answer too large"), "answer too large"),
         (RuntimeError("anything"), "check failed: RuntimeError"),
     ],
@@ -180,7 +182,7 @@ def test_could_not_check_keeps_the_last_version(answer, error):
     state = updatecheck.check(before, FakeGitHub(answer), NOW)
     assert not state["ok"] and error in state["error"]
     assert state["latest"] == "0.1.5" and state["last_ok_at"] == 5 and state["checked_at"] == NOW
-    assert "GitHub says" not in state["error"]
+    assert "GitHub says" not in state["error"] and "Proxy says" not in state["error"] and "<" not in state["error"]
 
 
 # ----------------------------------------------------------------------------------------------- status
