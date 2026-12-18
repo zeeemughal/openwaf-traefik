@@ -50,12 +50,6 @@ All notable changes to this project are documented here. The format is based on
   1.30.9). The 1.29 mainline line gets no more releases. Same port (80), user and config; pull the new image with
   `docker compose pull openwaf-allow && docker compose up -d openwaf-allow`.
 
-### Tests
-- **Rate limits at the maximum** (#20): the e2e suite now gives one client a ban from each of the 30 rules
-  (10 per counter collection) and checks that every rule bans and every record is still stored. The record limit
-  behind the 10-per-collection cap was measured again on the pinned engine: 13 counters at their ban value with a
-  one-day expiry fit in one record for an IPv6 client, 14 do not (the record is then silently not stored).
-
 ## [0.1.3] - 2026-12-16
 
 ### Release
