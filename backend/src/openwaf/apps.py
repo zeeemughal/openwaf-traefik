@@ -43,6 +43,8 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import logging
+import math
 import os
 import re
 import time
@@ -58,10 +60,10 @@ from .config import (
     check_app_name,
     route_key,
 )
-from .discovery import ARG_RE
-from .hostgroups import _balanced, branches
 from .sites import matches
 from .util import norm_host
+
+log = logging.getLogger(__name__)
 
 GRACE_SECONDS = 600.0
 STATE_FILE = "apps.json"
@@ -118,6 +120,8 @@ class Suggestion(TypedDict):
     name: str
     routes: list[str]
     why: list[str]
+    route_reasons: dict[str, list[str]]  # route -> why it is in the group (and through which router)
+    label_only: list[str]  # routes whose only evidence is a Docker / Swarm router named like a Dokploy app (labels)
     command: str
 
 
@@ -136,89 +140,162 @@ class Membership(TypedDict):
 
 
 # ------------------------------------------------------------------ rules -> routes
-def _split_and(text: str) -> list[str] | None:
-    """Top-level `&&` parts of a rule (None: cannot be read)."""
-    out, depth, start, quote = [], 0, 0, ""
-    for i, char in enumerate(text):
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in '`"':
-            quote = char
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                return None
-        elif char == "&" and depth == 0 and text[i : i + 2] == "&&":
-            out.append(text[start:i])
-            start = i + 2
-    if depth or quote:
-        return None
-    out.append(text[start:])
-    parts = []
-    for part in out:
-        part = part.strip().lstrip("&").strip()
-        while part.startswith("(") and part.endswith(")") and _balanced(part[1:-1]):
-            part = part[1:-1].strip()
-        parts.append(part)
-    return parts
+# A router rule is parsed like Traefik v3 does (vulcand/predicate on Go's expression parser): `!` binds tightest,
+# then `&&`, then `||`; parentheses group. `Host(a) || Host(b) && PathPrefix(/x)` is a (every path) OR b under /x -
+# checked against a live Traefik (tests/fixtures/traefik_rule_precedence.json). The rule is brought into a
+# disjunction of conjunctions; every conjunction must be exactly one Host() (one or more hosts) and at most one
+# PathPrefix(). Anything the parser cannot classify with certainty - negations, other matchers, two Host() or two
+# PathPrefix() in one conjunction, escapes in quoted strings, a nesting deeper than MAX_RULE_DEPTH, a rule longer
+# than MAX_RULE_LENGTH, more than MAX_RULE_TERMS conjunctions - is ambiguous: no route (never a guess).
+MAX_RULE_LENGTH = 4096
+MAX_RULE_DEPTH = 32
+MAX_RULE_TERMS = 256
+MAX_HOST_LENGTH = 253
+HOST_PORT_NEVER_MATCHES = True  # set from the live Traefik run (fixture)
+TOKEN_RE = re.compile(r"\s*(?:(\|\|)|(&&)|(!)|(\()|(\))|(,)|([A-Za-z][A-Za-z0-9]*)|`([^`]*)`|\"([^\"\\]*)\")")
 
 
-CALL_RE = re.compile(r"\A(Host|PathPrefix)\(\s*((?:`[^`]*`|\"[^\"]*\")(?:\s*,\s*(?:`[^`]*`|\"[^\"]*\"))*)\s*\)\Z")
+class Ambiguous(ValueError):
+    """The rule cannot be classified with certainty."""
 
 
-def _call(text: str, name: str) -> list[str] | None:
-    found = CALL_RE.match(text.strip())
-    if not found or found.group(1) != name:
-        return None
-    return [backtick or quoted for backtick, quoted in ARG_RE.findall(found.group(2))]
-
-
-def _hosts(text: str) -> list[str] | None:
-    """`Host(a)`, `Host(a) || Host(b)`, `Host(a, b)` -> [a, b]; anything else None."""
-    parts = branches(text)
-    if not parts:
-        return None
-    out: list[str] = []
-    for part in parts:
-        args = _call(part, "Host")
-        if not args:
-            return None
-        for arg in args:
-            host = norm_host(arg)
-            if not HOST_RE.match(host) or host.startswith("*."):
-                return None
-            if host not in out:
-                out.append(host)
+def _tokens(rule: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    pos, text = 0, rule.rstrip()
+    while pos < len(text):
+        found = TOKEN_RE.match(text, pos)
+        if not found or found.end() == pos:
+            raise Ambiguous(f"cannot read the rule at {pos}")
+        kinds = ("or", "and", "not", "(", ")", ",", "name", "str", "str")
+        index = next(i for i, g in enumerate(found.groups()) if g is not None)
+        out.append((kinds[index], found.group(index + 1)))
+        pos = found.end()
     return out
 
 
-def expand_rule(rule: str) -> list[tuple[str, str]] | None:
-    """The routes (host, path) of a rule that is a pure OR of hosts, optionally AND one PathPrefix; None for any other
-    rule. PathPrefix(`/`) is the whole host (path "")."""
-    parts = _split_and((rule or "").strip())
-    if not parts or len(parts) > 2:
-        return None
+class _Parser:
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens, self.pos = tokens, 0
+
+    def peek(self) -> str:
+        return self.tokens[self.pos][0] if self.pos < len(self.tokens) else ""
+
+    def take(self, kind: str) -> str:
+        if self.peek() != kind:
+            raise Ambiguous(f"expected {kind}")
+        self.pos += 1
+        return self.tokens[self.pos - 1][1]
+
+    def expr(self, depth: int) -> Any:
+        if depth > MAX_RULE_DEPTH:
+            raise Ambiguous("nested too deeply")
+        parts = [self.conj(depth)]
+        while self.peek() == "or":
+            self.pos += 1
+            parts.append(self.conj(depth))
+        return ("or", parts) if len(parts) > 1 else parts[0]
+
+    def conj(self, depth: int) -> Any:
+        parts = [self.unary(depth)]
+        while self.peek() == "and":
+            self.pos += 1
+            parts.append(self.unary(depth))
+        return ("and", parts) if len(parts) > 1 else parts[0]
+
+    def unary(self, depth: int) -> Any:
+        if self.peek() == "not":
+            self.pos += 1
+            return ("not", self.unary(depth + 1))
+        if self.peek() == "(":
+            self.pos += 1
+            inner = self.expr(depth + 1)
+            self.take(")")
+            return inner
+        name = self.take("name")
+        self.take("(")
+        args: list[str] = []
+        if self.peek() != ")":
+            args.append(self.take("str"))
+            while self.peek() == ",":
+                self.pos += 1
+                args.append(self.take("str"))
+        self.take(")")
+        return ("call", name, args)
+
+
+def parse_rule(rule: str) -> Any:
+    """The rule's expression tree. Raises Ambiguous."""
+    if not rule or len(rule) > MAX_RULE_LENGTH:
+        raise Ambiguous("empty or too long")
+    parser = _Parser(_tokens(rule))
+    tree = parser.expr(0)
+    if parser.pos != len(parser.tokens):
+        raise Ambiguous("unexpected text after the rule")
+    return tree
+
+
+def _dnf(node: Any) -> list[list[Any]]:
+    """Disjunction of conjunctions of calls. Raises Ambiguous (negations, too many terms)."""
+    kind = node[0]
+    if kind == "call":
+        return [[node]]
+    if kind == "not":
+        raise Ambiguous("negation")
+    if kind == "or":
+        out = [conj for part in node[1] for conj in _dnf(part)]
+    else:
+        out = [[]]
+        for part in node[1]:
+            out = [a + b for a in out for b in _dnf(part)]
+            if len(out) > MAX_RULE_TERMS:
+                raise Ambiguous("too many terms")
+    if len(out) > MAX_RULE_TERMS:
+        raise Ambiguous("too many terms")
+    return out
+
+
+def _rule_host(value: str) -> str:
+    """A Host() value as a route host. Traefik compares the request's host (port and trailing dot removed,
+    case-insensitive) with the rule's value lower-cased; see tests/fixtures/traefik_rule_precedence.json."""
+    host = value.strip().lower()
+    if HOST_PORT_NEVER_MATCHES and ":" in host:
+        raise Ambiguous("a Host() with a port never matches")
+    host = norm_host(host)
+    if not HOST_RE.match(host) or host.startswith("*.") or len(host) > MAX_HOST_LENGTH:
+        raise Ambiguous(f"not a plain host: {value!r}")
+    return host
+
+
+def _conjunction(calls: list[Any]) -> list[tuple[str, str]]:
+    hosts = [c for c in calls if c[1] == "Host"]
+    prefixes = [c for c in calls if c[1] == "PathPrefix"]
+    if len(hosts) != 1 or len(prefixes) > 1 or len(hosts) + len(prefixes) != len(calls) or not hosts[0][2]:
+        raise Ambiguous("not Host() [&& PathPrefix()]")
     path = ""
-    host_part = parts[0]
-    if len(parts) == 2:
-        prefixes = [p for p in parts if _call(p, "PathPrefix") is not None]
-        if len(prefixes) != 1:
-            return None
-        args = _call(prefixes[0], "PathPrefix") or []
-        if len(args) != 1:
-            return None
-        path = args[0]
+    if prefixes:
+        if len(prefixes[0][2]) != 1:
+            raise Ambiguous("PathPrefix() takes one path")
+        path = prefixes[0][2][0]
         if path == "/":
             path = ""
         elif not PATH_SAFE_RE.match(path):
-            return None
-        host_part = parts[1] if prefixes[0] is parts[0] else parts[0]
-    hosts = _hosts(host_part)
-    if not hosts:
+            raise Ambiguous("not a plain path")
+    return [(_rule_host(value), path) for value in hosts[0][2]]
+
+
+def expand_rule(rule: str) -> list[tuple[str, str]] | None:
+    """The routes (host, path) a rule matches: a disjunction of `Host(...)` [&& one `PathPrefix(...)`] terms, with
+    Traefik's precedence; None when the rule is anything else or cannot be classified with certainty. PathPrefix(`/`)
+    is the whole host (path "")."""
+    try:
+        out: list[tuple[str, str]] = []
+        for conj in _dnf(parse_rule((rule or "").strip())):
+            for route in _conjunction(conj):
+                if route not in out:
+                    out.append(route)
+        return out or None
+    except (Ambiguous, RecursionError):
         return None
-    return [(host, path) for host in hosts]
 
 
 # ------------------------------------------------------------------ Traefik facts
@@ -237,7 +314,9 @@ def server_urls(service: dict[str, Any]) -> list[str]:
     return [str(s.get("url", "")) for s in balancer.get("servers") or [] if isinstance(s, dict) and s.get("url")]
 
 
-IP_LIKE_RE = re.compile(r"\A(?:[0-9.]+|0x[0-9a-f.x]+|\[.*\])\Z", re.I)
+# digits, hex digits, x and dots starting with a digit (10.1, 0x0a000001, 127.0x0.0.1, 0177.1), or [v6]: read as an
+# IP by some resolvers - treated as IPs (never a name for rule a)
+IP_LIKE_RE = re.compile(r"\A(?:[0-9][0-9a-fx.]*|\[.*\])\Z", re.I)
 
 
 def url_host(url: str) -> str:
@@ -304,6 +383,7 @@ def dokploy_detected(services: list[dict[str, Any]]) -> bool:
 
 class _Router(TypedDict):
     name: str
+    provider: str
     routes: list[tuple[str, str]]
     service: str
     name_urls: frozenset[str] | None
@@ -348,6 +428,7 @@ def _routers(
         out.append(
             {
                 "name": str(item.get("name", "")),
+                "provider": str(item.get("provider", "")),
                 "routes": routes,
                 "service": service,
                 "name_urls": name_urls(urls),
@@ -440,29 +521,51 @@ def resolve_settings(
 
 
 # ------------------------------------------------------------------ membership
-def _claims(cfg: Config, routers: list[_Router], dokploy: bool) -> dict[str, list[Claim]]:
-    """Claims per router name (anchors are handled per route)."""
-    anchors = {name: {r.key for r in app.routes} for name, app in cfg.apps.items()}
+def anchor_routers(cfg: Config, routers: list[_Router], name: str) -> list[_Router]:
+    """The routers of an app's anchors: a router whose rule is exactly one of the anchors (`Host(a)` or
+    `Host(a) && PathPrefix(p)`, spec v3 #4). A rule that also names other hosts (`Host(a) || Host(evil)`) is not
+    an anchor router: its service would otherwise pull unrelated routes into the app."""
+    anchors = {r.key for r in cfg.apps[name].routes}
+    return [r for r in routers if len(r["routes"]) == 1 and route_key(*r["routes"][0]) in anchors]
+
+
+def _claims(cfg: Config, routers: list[_Router], dokploy: bool) -> tuple[dict[str, list[Claim]], dict[str, list[str]]]:
+    """(claims per router name, notes about ignored claims per router name); anchors are handled per route.
+
+    An `app:` option is authoritative (FILE_OPTION) only on a middleware of the file provider AND a router of the
+    file provider - both written by the admin. A Docker / Swarm router that chains an admin's file middleware, or an
+    option from labels, is an automatic claim: tighten-only, only for apps with auto_join, and (labels) only while
+    `labels: allowed` is on."""
     facts: dict[str, dict[str, set[Any]]] = {}
     for name in cfg.apps:
-        mine = [r for r in routers if any(route_key(*route) in anchors[name] for route in r["routes"])]
+        mine = anchor_routers(cfg, routers, name)
         facts[name] = {
             "services": {r["service"] for r in mine if r["service"]},
             "urls": {r["name_urls"] for r in mine if r["name_urls"]},
             "dokploy": {r["dokploy"] for r in mine if r["dokploy"]},
         }
     out: dict[str, list[Claim]] = {}
+    notes: dict[str, list[str]] = {}
     for router in routers:
         claims: list[Claim] = []
+        mine_notes: list[str] = []
         for option, from_file in router["options"]:
             if option not in cfg.apps:
+                mine_notes.append(f"app option {option} ignored: no such app")
                 continue
-            if from_file:
+            if from_file and router["provider"] == "file":
                 claims.append(
                     {"app": option, "level": FILE_OPTION, "why": f"app option on a file middleware ({option})"}
                 )
+            elif not cfg.apps[option].auto_join:
+                mine_notes.append(f"app option {option} on {router['name']} ignored: {option} has auto_join off")
+            elif from_file:
+                why = f"app option on a file middleware ({option}) of a {router['provider']} router (automatic)"
+                claims.append({"app": option, "level": AUTO, "why": why})
             elif cfg.labels.allowed:
                 claims.append({"app": option, "level": AUTO, "why": f"app option from labels ({option})"})
+            else:
+                mine_notes.append(f"app option {option} from labels ignored: labels are not allowed")
         for name, app in cfg.apps.items():
             if not app.auto_join:
                 continue
@@ -475,7 +578,8 @@ def _claims(cfg: Config, routers: list[_Router], dokploy: bool) -> dict[str, lis
             if dokploy and router["dokploy"] and router["dokploy"] in known["dokploy"]:
                 claims.append({"app": name, "level": AUTO, "why": f"same Dokploy app {router['dokploy']}"})
         out[router["name"]] = claims
-    return out
+        notes[router["name"]] = mine_notes
+    return out, notes
 
 
 def _resolve_router(claims: list[Claim]) -> tuple[set[str], int]:
@@ -488,7 +592,7 @@ def _resolve_router(claims: list[Claim]) -> tuple[set[str], int]:
 
 def _live(cfg: Config, routers: list[_Router], dokploy: bool) -> dict[str, RouteInfo]:
     """Membership from what Traefik reports now (before the grace period is applied)."""
-    claims = _claims(cfg, routers, dokploy)
+    claims, notes = _claims(cfg, routers, dokploy)
     anchor_of = {r.key: name for name, app in cfg.apps.items() for r in app.routes}
     by_route: dict[str, list[_Router]] = {}
     places: dict[str, tuple[str, str]] = {}
@@ -515,6 +619,7 @@ def _live(cfg: Config, routers: list[_Router], dokploy: bool) -> dict[str, Route
                 info["why"].append(f"also claimed by {', '.join(others)} (ignored: an anchor wins)")
             if not mine:
                 info["why"].append("no Traefik router has this rule right now")
+            info["why"] += sorted({n for r in mine for n in notes[r["name"]]})
             out[key] = info
             continue
         resolved: list[tuple[set[str], int]] = [_resolve_router(claims[r["name"]]) for r in mine]
@@ -528,6 +633,9 @@ def _live(cfg: Config, routers: list[_Router], dokploy: bool) -> dict[str, Route
             info.update({"status": "member", "app": next(iter(every)), "via": VIA[level], "why": whys})
         else:
             info.update({"status": "conflict", "claimants": sorted(every), "why": whys})
+        ignored = sorted({n for r in mine for n in notes[r["name"]]})
+        if ignored:
+            info["why"] = [*info["why"], *ignored]
         out[key] = info
     return out
 
@@ -548,22 +656,44 @@ def load_state(state_dir: str) -> dict[str, dict[str, Any]]:
     routes = data.get("routes") if isinstance(data, dict) else None
     if not isinstance(routes, dict):
         return {}
-    out = {}
+    out: dict[str, dict[str, Any]] = {}
+    dropped = 0
     for key, entry in list(routes.items())[:MAX_STATE_ROUTES]:
-        if (
-            isinstance(key, str)
-            and isinstance(entry, dict)
-            and isinstance(entry.get("app"), str)
-            and isinstance(entry.get("last_seen"), (int, float))
-        ):
-            out[key] = {
-                "app": entry["app"],
-                "via": str(entry.get("via", "")),
-                "since": float(entry.get("since") or entry["last_seen"]),
-                "last_seen": float(entry["last_seen"]),
-            }
-            if isinstance(entry.get("missing_since"), (int, float)):
-                out[key]["missing_since"] = float(entry["missing_since"])
+        clean = _state_entry(key, entry)
+        if clean is None:
+            dropped += 1
+        else:
+            out[key] = clean
+    if dropped:
+        log.warning("apps: %d damaged entries in %s ignored (rewritten on the next save)", dropped,
+                    state_path(state_dir))  # fmt: skip
+    return out
+
+
+def _number(value: Any) -> float | None:
+    """A finite number (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _state_entry(key: Any, entry: Any) -> dict[str, Any] | None:
+    """One validated state entry, or None (dropped): every field of the right type, numbers finite."""
+    if not isinstance(key, str) or not isinstance(entry, dict) or not isinstance(entry.get("app"), str):
+        return None
+    last_seen = _number(entry.get("last_seen"))
+    via = entry.get("via", "")
+    if last_seen is None or not isinstance(via, str):
+        return None
+    since = _number(entry["since"]) if "since" in entry else last_seen
+    if since is None:
+        return None
+    out: dict[str, Any] = {"app": entry["app"], "via": via, "since": since, "last_seen": last_seen}
+    if "missing_since" in entry:
+        missing = _number(entry["missing_since"])
+        if missing is None:
+            return None
+        out["missing_since"] = missing
     return out
 
 
@@ -693,19 +823,22 @@ def suggestions(cfg: Config, routers: list[_Router], routes: dict[str, RouteInfo
         return i
 
     whys: dict[int, set[str]] = {}
+    kinds: dict[int, set[str]] = {}
     for i, a in enumerate(candidates):
         for j in range(i + 1, len(candidates)):
             b = candidates[j]
-            why = ""
+            why, kind = "", ""
             if a["service"] and a["service"] == b["service"]:
-                why = f"same Traefik service {a['service']}"
+                why, kind = f"same Traefik service {a['service']}", "service"
             elif a["name_urls"] and a["name_urls"] == b["name_urls"]:
-                why = "same backend URL " + ", ".join(sorted(a["name_urls"]))
+                why, kind = "same backend URL " + ", ".join(sorted(a["name_urls"])), "url"
             elif dokploy and a["dokploy"] and a["dokploy"] == b["dokploy"]:
-                why = f"same Dokploy app {a['dokploy']}"
+                why, kind = f"same Dokploy app {a['dokploy']}", "dokploy"
             if why:
                 parent[find(i)] = find(j)
-                whys.setdefault(j, set()).add(why)
+                for k in (i, j):
+                    whys.setdefault(k, set()).add(why)
+                    kinds.setdefault(k, set()).add(kind)
     groups: dict[int, list[int]] = {}
     for i in range(len(candidates)):
         groups.setdefault(find(i), []).append(i)
@@ -717,6 +850,21 @@ def suggestions(cfg: Config, routers: list[_Router], routes: dict[str, RouteInfo
         if len(keys) < 2:
             continue
         reasons = sorted({w for i in members for w in whys.get(i, set())})
+        per_route: dict[str, list[str]] = {}
+        trusted: set[str] = set()  # routes with evidence that labels cannot forge alone
+        for i in members:
+            router = candidates[i]
+            for route in router["routes"]:
+                key = route_key(*route)
+                if key not in free:
+                    continue
+                per_route.setdefault(key, [])
+                for why in sorted(whys.get(i, set())):
+                    text = f"{why} ({router['name']})"
+                    if text not in per_route[key]:
+                        per_route[key].append(text)
+                if router["provider"] == "file" or kinds.get(i, set()) - {"dokploy"}:
+                    trusted.add(key)
         name = _suggestion_name(cfg, group, keys, taken)
         taken.add(name)
         digest = hashlib.sha256("\n".join(keys).encode()).hexdigest()[:12]
@@ -726,6 +874,8 @@ def suggestions(cfg: Config, routers: list[_Router], routes: dict[str, RouteInfo
                 "name": name,
                 "routes": keys,
                 "why": reasons,
+                "route_reasons": per_route,
+                "label_only": sorted(k for k in keys if k not in trusted),
                 "command": f"openwaf app configure {digest} --name {name}",
             }
         )

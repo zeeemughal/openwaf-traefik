@@ -154,8 +154,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         joined automatically and why (same backend URL name, same Dokploy app, same Traefik service - never by IP),
         conflicts (a route two apps claim: it joins none and gets the strictest settings), suggested apps (route
         groups with no app yet: create one with app_configure) and possible members (same backend IP right now:
-        never automatic). `pending` lists settings an app would loosen for an automatic member (app_confirm). In this
-        version apps are NOT enforced (`enforced: false`): the engine applies the per-host settings of sites:."""
+        never automatic). `pending` lists settings an app would loosen for an automatic member (app_confirm). Also
+        keeps the last-known membership (bookkeeping: data/state/apps.json, joins / leaves in the audit trail). Apps
+        are NOT enforced yet (`enforced: false`): the engine applies the per-host settings of sites:."""
         return dict(_run(make().apps))
 
     @mcp.tool(annotations=READ)
@@ -232,12 +233,12 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         """Remove an app; its routes follow their own (per-host) settings."""
         return dict(_run(make().app_remove, name))
 
-    @mcp.tool(annotations=CHANGE)
+    @mcp.tool(annotations=CHANGE_NET)
     def app_configure(suggestion: str, name: str = "") -> dict[str, Any]:
         """Create the suggested app with this id (from `apps` -> suggestions), every route of the group as an anchor."""
         return dict(_run(make().app_configure, suggestion, name))
 
-    @mcp.tool(annotations=CHANGE)
+    @mcp.tool(annotations=CHANGE_NET)
     def app_confirm(name: str, route: str) -> dict[str, Any]:
         """Confirm that a route which joined the app automatically takes the app's settings, also where they are
         looser than its own: the route is written to openwaf.yml as an anchor of the app."""

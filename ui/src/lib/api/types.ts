@@ -312,6 +312,8 @@ export interface AppSuggestion {
   name: string;
   routes: string[];
   why: string[];
+  route_reasons?: Record<string, string[]>;
+  label_only?: string[];
   command: string;
 }
 

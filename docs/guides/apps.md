@@ -21,11 +21,11 @@ never changes Traefik. For each route, the strongest claim wins:
 | Claim | Where it comes from | May loosen the route's settings |
 |---|---|---|
 | **Anchor** | The route is listed under the app's `routes:` in `openwaf.yml` | yes |
-| **File option** | An OpenWAF middleware of Traefik's **file provider** in the route's router chain has the option `app: <name>` | yes |
+| **File option** | A router of Traefik's **file provider** has an OpenWAF middleware of the file provider with the option `app: <name>` in its chain (both written by the admin) | yes |
 | **Automatic** (`auto_join: true`, the default) | See below | no - see [pending](#pending-a-looser-app-needs-your-confirmation) |
 
-A route joins an app **automatically** when one of its routers, compared with the routers of the app's anchors,
-has
+A route joins an app **automatically** when one of its routers, compared with the app's anchor routers (routers
+whose rule is exactly one anchor: `Host(a)` or `Host(a) && PathPrefix(/p)`), has
 
 - **the same backend URL name**: every server URL of its service is a host *name* (never an IP address) and the
   URL list is the same - e.g. a Dokploy *Application*, whose domains all point to `http://<appName>:<port>`;
@@ -38,13 +38,20 @@ has
 unclaimed route on the same IP:port as an app's member right now is only listed as a **possible member** - you add
 it yourself if it belongs.
 
-An `app:` option on a middleware from Docker labels counts as an automatic claim (and is ignored when
-[`labels: allowed`](../reference/configuration.md#labels-per-app-settings-from-traefik-docker-labels) is off).
-The plugin does not use the `app` option itself; the backend reads it from Traefik's API.
+An `app:` option counts as an automatic claim (tighten-only) when it comes from Docker labels, or when a Docker /
+Swarm router chains a file middleware that has it - a label router can name any `@file` middleware, so only the
+admin's own file routers make the option authoritative. Automatic option claims are ignored for an app with
+`auto_join: false` and, from labels, when
+[`labels: allowed`](../reference/configuration.md#labels-per-app-settings-from-traefik-docker-labels) is off; the
+route then shows why. The plugin does not use the `app` option itself; the backend reads it from Traefik's API.
 
-Rules: `Host(a)`, `Host(a) || Host(b)` (one route per host) and either of them `&& PathPrefix(/p)`. Any other rule
-(`HostRegexp`, `Path`, `PathRegexp`, headers, methods, negations, more than one `PathPrefix`) gives no route and is
-listed under "Rules that give no route". `PathPrefix(/)` is the whole host.
+Rules are read with Traefik's precedence: `!` binds tightest, then `&&`, then `||`, so
+`Host(a) || Host(b) && PathPrefix(/x)` is all of `a` plus `b` under `/x` (checked against a live Traefik). A rule
+gives routes when every `||` term is one `Host(...)` (one or more hosts), optionally `&&` one `PathPrefix(...)`. Any
+other rule - `HostRegexp`, `Path`, `PathRegexp`, headers, methods, negations, two `Host()` or two `PathPrefix()` in
+one term, nesting deeper than 32, longer than 4 KiB - gives no route ("Rules that give no route"); OpenWAF never
+guesses. `PathPrefix(/)` is the whole host. Hosts match case-insensitively and without a trailing dot, like Traefik;
+a `Host()` value with a port (`Host(a.example.com:80)`) never matches a request in Traefik, so it gives no route.
 
 ### Conflicts
 
@@ -67,8 +74,9 @@ openwaf app confirm shop api.example.com/v2
 
 The last-known membership is kept in `data/state/apps.json`. While an app is redeployed its routers or services
 can disappear from Traefik for a moment; a route that was a member stays one (marked *stale*) for **10 minutes**
-from the first time OpenWAF sees it missing, then leaves. When Traefik's API cannot be read at all, the last-known
-membership is shown unchanged (an outage does not count towards the 10 minutes). Joins and leaves are written to the audit trail (`openwaf audit`, interface `discovery`). The
+from the first time OpenWAF sees it missing, then leaves. When any part of Traefik's API (routers, services or the
+OpenWAF middlewares) cannot be read, the last-known membership is shown unchanged and nothing is saved (an outage
+does not count towards the 10 minutes). A damaged entry in `apps.json` is dropped with a warning. Joins and leaves are written to the audit trail (`openwaf audit`, interface `discovery`). The
 backend service refreshes the membership every minute.
 
 ## Set up apps
@@ -83,7 +91,11 @@ suggested app shop: shop.example.com, shop.example.com/api, www.shop.example.com
   openwaf app configure 4f0c2b9e7a13 --name shop
 ```
 
-`openwaf app configure <id>` creates the app with every route of the group as an anchor. Or write it yourself:
+`openwaf app configure <id>` creates the app with every route of the group as an anchor; its preview lists why
+each route is in the group. **Trust note:** anchors may take the app's settings even where they are looser (once
+app settings are enforced), so check the list before you confirm. Docker / Swarm router names, service names and
+`app:` labels are set by whoever deploys the app; routes that only a Docker / Swarm router *named like a Dokploy
+app* links to the group are listed separately (`label_only`) and warned about. Or write the app yourself:
 
 ```sh
 openwaf app set shop --route shop.example.com --route api.example.com/v2

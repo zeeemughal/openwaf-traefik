@@ -56,7 +56,10 @@ function data(extra: Partial<AppsData> = {}): AppsData {
         claimants: ['blog', 'shop'],
         why: ['same backend URL x'],
       }),
-      route('free.example.com', { status: 'none' }),
+      route('free.example.com', {
+        status: 'none',
+        why: ['app option blog on l@docker ignored: blog has auto_join off'],
+      }),
     ],
     conflicts: [
       route('both.example.com', {
@@ -71,6 +74,7 @@ function data(extra: Partial<AppsData> = {}): AppsData {
         name: 'blog',
         routes: ['blog.example.com', 'www.blog.example.com'],
         why: ['same Dokploy app blog'],
+        label_only: ['www.blog.example.com'],
         command: 'openwaf app configure abcdef012345 --name blog',
       },
     ],
@@ -91,6 +95,8 @@ describe('Apps', () => {
     expect(screen.getByText('openwaf app set shop --route ip.example.com')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Conflicts' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Routes in no app' })).toBeTruthy();
+    expect(screen.getByText(/blog has auto_join off/)).toBeTruthy();
+    expect(screen.getByText(/Linked only by a Docker \/ Swarm router name/)).toBeTruthy();
     // read-only: the only button is Refresh
     expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Refresh']);
   });

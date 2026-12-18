@@ -339,9 +339,12 @@ def test_rule_c_same_service_and_pure_or_expansion():
     got = routes_of(result)
     assert got["api.example.com/v2"]["app"] == "shop"
     assert "same Traefik service shop-svc@file" in got["api.example.com/v2"]["why"]
-    # Host(a) || Host(b) with a = anchor: the router is an anchor router; b shares its service
-    assert got["www.shop.example.com"]["app"] == "shop"
-    assert "same Traefik service multi-svc@file" in got["www.shop.example.com"]["why"]
+    # Host(a) || Host(b) with a = anchor is NOT an anchor router (spec v3 #4: its rule must equal the anchor), so
+    # its service brings nothing; b joins through rule c of the router itself (shop-svc is shared below)
+    assert got["www.shop.example.com"]["status"] == "none"
+    routers.append(router("www@file", "Host(`www.shop.example.com`)", "shop-svc"))
+    joined = routes_of(compute(cfg, routers, services)[0])["www.shop.example.com"]
+    assert joined["app"] == "shop" and "same Traefik service shop-svc@file" in joined["why"]
 
 
 def test_auto_join_off_takes_anchors_only():
@@ -773,3 +776,208 @@ def test_mcp_app_tools(traefik, watcher):
     assert bad.is_error and "wildcards" in bad.content[0].text
     commands = [t["command"] for t in audit.tail(traefik.audit_trail, 100) if t["interface"] == "mcp"]
     assert commands == ["app configure", "app set", "app set", "app confirm", "app remove"]
+
+
+# ------------------------------------------------------------------ review of PR #61 (regressions)
+with open(os.path.join(os.path.dirname(__file__), "fixtures", "traefik_rule_precedence.json")) as _f:
+    PRECEDENCE = json.load(_f)
+
+
+def _predicted(routes, host, path):
+    """Does a route list (expand_rule) match this request the way Traefik routes it: host compared without port /
+    trailing dot, case-insensitive; PathPrefix a plain string prefix."""
+    request_host = host.lower().split(":")[0].rstrip(".")
+    return any(h == request_host and path.startswith(p or "/") for h, p in routes)
+
+
+@pytest.mark.parametrize("case", PRECEDENCE["results"], ids=lambda c: c["rule"])
+def test_expand_rule_matches_a_live_traefik(case):
+    """M-1: table recorded from a live traefik:v3.8.1 (one entrypoint per rule, the rule's router -> whoami A, a
+    priority-1 catch-all -> whoami B). Either the parser gives the exact routes Traefik matches, or the rule is
+    ambiguous (None) - never a guess."""
+    routes = apps.expand_rule(case["rule"])
+    if case["expect"] == "ambiguous":
+        assert routes is None
+        return
+    assert routes is not None
+    for request in case["requests"]:
+        assert _predicted(routes, request["host"], request["path"]) == request["matched"], request
+
+
+def test_precedence_both_orders():
+    a, b = "Host(`a.example.com`)", "Host(`b.example.com`)"
+    assert apps.expand_rule(f"{a} || {b} && PathPrefix(`/x`)") == [("a.example.com", ""), ("b.example.com", "/x")]
+    assert apps.expand_rule(f"PathPrefix(`/x`) && {a} || {b}") == [("a.example.com", "/x"), ("b.example.com", "")]
+    assert apps.expand_rule(f"({a} || {b}) && PathPrefix(`/x`)") == [("a.example.com", "/x"), ("b.example.com", "/x")]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "(" * 33 + "Host(`a.example.com`)" + ")" * 33,  # deeper than MAX_RULE_DEPTH
+        "Host(`a.example.com`) || " * 400 + "Host(`b.example.com`)",  # longer than MAX_RULE_LENGTH
+        "Host(`" + "a" * 60 + "." + ".".join(["b" * 60] * 4) + "`)",  # a host over 253 characters
+        'Host("a\\.example.com")',  # an escape in a quoted string
+        "Host(`a.example.com`) && PathPrefix(`/x`) && PathPrefix(`/y`)",
+        "Host(`a.example.com`) && Host(`b.example.com`)",
+        "Host(`a.example.com`) && Method(`GET`)",
+        "Host(`a.example.com`) && !PathPrefix(`/x`)",
+    ],
+)
+def test_ambiguous_rules_give_no_route(rule):
+    assert apps.expand_rule(rule) is None
+
+
+def test_deep_nesting_is_cheap():
+    """L-4: 10 000 nested parentheses are refused quickly (depth / length limits, linear tokenizer)."""
+    import time
+
+    start = time.monotonic()
+    assert apps.expand_rule("(" * 10000 + "Host(`a.example.com`)" + ")" * 10000) is None
+    assert time.monotonic() - start < 0.5
+
+
+def test_mixed_ip_forms_are_ips():
+    for host in ("127.0x0.0.1", "0177.0.0.1", "10.1", "0x7f.1"):
+        assert apps.is_ip_host(host), host
+    assert not apps.is_ip_host("app-1") and not apps.is_ip_host("cafe")
+
+
+OPTION_MW = {"waf@file": {"wafUrl": "http://engine:8080"}, "to-blog@file": {"settingsOnly": "true", "app": "blog"}}
+
+
+def test_a_file_option_is_authoritative_only_on_a_file_router():
+    """L-0: a Docker router that chains the admin's file middleware gets an automatic (tighten-only) claim."""
+    cfg = cfg_of("apps: {shop: {routes: [shop.example.com]}, blog: {routes: [blog.example.com]}}")
+    routers = [
+        router("blog@file", "Host(`blog.example.com`)", "blog-svc"),
+        router("f@file", "Host(`f.example.com`)", "f", middlewares=["to-blog@file"]),
+        router("d@docker", "Host(`d.example.com`)", "d", middlewares=["to-blog@file"]),
+    ]
+    got = routes_of(compute(cfg, routers, [], OPTION_MW)[0])
+    assert (got["f.example.com"]["app"], got["f.example.com"]["via"]) == ("blog", "file option")
+    assert (got["d.example.com"]["app"], got["d.example.com"]["via"]) == ("blog", "automatic")
+
+
+def test_an_option_never_joins_an_app_without_auto_join():
+    """L-1: with auto_join off only anchors and authoritative (file router + file middleware) options join; the
+    ignored option is shown on the route."""
+    cfg = cfg_of("apps: {blog: {routes: [blog.example.com], auto_join: false}}")
+    middlewares = {**OPTION_MW, "lbl@docker": {"settingsOnly": "true", "app": "blog"}}
+    routers = [
+        router("l@docker", "Host(`l.example.com`)", "l", middlewares=["lbl@docker"]),
+        router("d@docker", "Host(`d.example.com`)", "d", middlewares=["to-blog@file"]),
+        router("f@file", "Host(`f.example.com`)", "f", middlewares=["to-blog@file"]),
+    ]
+    got = routes_of(compute(cfg, routers, [], middlewares)[0])
+    for key in ("l.example.com", "d.example.com"):
+        assert got[key]["status"] == "none"
+        assert any("ignored: blog has auto_join off" in w for w in got[key]["why"]), got[key]
+    assert got["f.example.com"]["via"] == "file option"
+
+
+def test_anchor_routers_have_exactly_the_anchor_rule():
+    """L-2b (spec v3 #4): `Host(anchor) || Host(evil)` on a label router does not make its service the app's."""
+    cfg = cfg_of("apps: {strict: {routes: [a.example.com]}}")
+    routers = [
+        router("a@file", "Host(`a.example.com`)", "sa"),
+        router("hij@docker", "Host(`a.example.com`) || Host(`evil.example.com`)", "victim-b-svc"),
+        router("vb@docker", "Host(`victimb.example.com`)", "victim-b-svc"),
+    ]
+    got = routes_of(compute(cfg, routers, [])[0])
+    assert got["evil.example.com"]["status"] == "none" and got["victimb.example.com"]["status"] == "none"
+
+
+def test_suggestions_say_why_and_flag_label_only_routes():
+    """L-2: a Docker router named like a Dokploy app (labels can do that) is listed as label-only evidence."""
+    services = [
+        MARKER,
+        service("app-x-service-3@file", "http://app-x:80"),
+        service("app-x-service-4@file", "http://app-x:80"),
+    ]
+    routers = [
+        router("app-x-router-3@file", "Host(`shop.example.com`)", "app-x-service-3"),
+        router("app-x-router-4@file", "Host(`www.shop.example.com`)", "app-x-service-4"),
+        router("app-x-77-web@docker", "Host(`evil.example.com`)", "z"),
+    ]
+    result, _ = compute(config.Config(), routers, services)
+    (suggestion,) = result["suggestions"]
+    assert suggestion["routes"] == ["evil.example.com", "shop.example.com", "www.shop.example.com"]
+    assert suggestion["label_only"] == ["evil.example.com"]
+    assert suggestion["route_reasons"]["evil.example.com"] == ["same Dokploy app app-x (app-x-77-web@docker)"]
+    assert any("same backend URL http://app-x:80" in w for w in suggestion["route_reasons"]["shop.example.com"])
+
+
+def test_configure_preview_lists_the_reasons(traefik, watcher):
+    svc = Service(traefik, dry_run=True)
+    suggestion = next(s for s in svc.apps()["suggestions"] if s["name"] == COMPOSE)
+    preview = svc.app_configure(suggestion["id"], "comp")
+    assert preview["change"]["route_reasons"] == suggestion["route_reasons"]
+    # Dokploy Compose routes are linked only by Docker router names: listed and warned about
+    assert preview["change"]["label_only"] == suggestion["routes"]
+    assert "set by labels" in preview["warnings"][0]
+
+
+def test_a_failed_middlewares_read_keeps_the_last_known_membership(traefik, watcher, monkeypatch):
+    """M-2: routers and services read, the middlewares not: no read at all (file-option claims never drop)."""
+    with open(traefik.config_file, "a") as f:
+        f.write(DOKPLOY_APPS)
+    svc = Service(traefik)
+    svc.apps()
+    saved = Path(apps.state_path(traefik.state_dir)).read_text()
+
+    def broken(*_args, **_kwargs):
+        raise OSError("middlewares: timed out")
+
+    monkeypatch.setattr(discovery, "openwaf_middlewares", broken)
+    result = svc.apps()
+    assert result["discovery"].startswith("unverified: ") and "timed out" in result["discovery"]
+    assert membership(result) == EXPECTED
+    assert Path(apps.state_path(traefik.state_dir)).read_text() == saved
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"app": "web", "via": "automatic", "last_seen": 1, "since": "x"},
+        {"app": "web", "via": "automatic", "last_seen": 1, "since": [1]},
+        {"app": "web", "via": "automatic", "last_seen": 1, "missing_since": float("inf")},
+        {"app": "web", "via": "automatic", "last_seen": float("nan")},
+        {"app": "web", "via": "automatic", "last_seen": True},
+        {"app": "web", "via": 3, "last_seen": 1},
+    ],
+)
+def test_damaged_state_entries_are_dropped(traefik, watcher, entry):
+    """M-3: one damaged entry is dropped with a warning; everything keeps working and the file is rewritten."""
+    good = {"app": "web", "via": "automatic", "since": 1.0, "last_seen": 1.0}
+    os.makedirs(traefik.state_dir, exist_ok=True)
+    with open(apps.state_path(traefik.state_dir), "w") as f:
+        json.dump({"routes": {"bad.example.com": entry, "ok.example.com": good}}, f)
+    assert apps.load_state(traefik.state_dir) == {"ok.example.com": good}
+    with open(traefik.config_file, "a") as f:
+        f.write(DOKPLOY_APPS)
+    assert Service(traefik).apps()["discovery"] == "ok"
+    assert "bad.example.com" not in Path(apps.state_path(traefik.state_dir)).read_text()
+    client = TestClient(create_app(TOKEN, traefik))
+    assert client.get("/api/apps", headers=H).status_code == 200
+
+
+def test_events_are_recorded_once_when_the_state_cannot_be_saved(traefik, watcher, monkeypatch):
+    """L-3: no audit entries while the state cannot be saved (they would repeat every round); recorded once it
+    can be."""
+    with open(traefik.config_file, "a") as f:
+        f.write(DOKPLOY_APPS)
+
+    def full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    original = apps.save_state
+    monkeypatch.setattr(apps, "save_state", full)
+    Service(traefik).apps()
+    Service(traefik).apps()
+    joined = lambda: [t for t in audit.tail(traefik.audit_trail, 100) if t["interface"] == "discovery"]  # noqa: E731
+    assert joined() == []
+    monkeypatch.setattr(apps, "save_state", original)
+    Service(traefik).apps()
+    Service(traefik).apps()
+    assert len(joined()) == 5

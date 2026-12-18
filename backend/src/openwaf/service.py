@@ -1184,15 +1184,11 @@ class Service:
         try:
             routers = discovery.http_routers(api, auth)
             services = discovery.http_services(api, auth)
-        except (OSError, ValueError) as error:  # keep the last-known membership; the state is not touched
-            log.warning("apps: Traefik's API could not be read: %s", error)
-            return appsmod.last_known(cfg, appsmod.load_state(state_dir), f"unverified: {error}")
-        note = ""
-        try:
+            # a partial read is no read: without the middlewares every `app:` option claim would be lost at once
             middlewares = discovery.openwaf_middlewares(api, auth)
-        except (OSError, ValueError) as error:
-            log.warning("apps: the OpenWAF middlewares could not be read: %s", error)
-            middlewares, note = {}, f" (OpenWAF middlewares not readable - app options unknown: {error})"
+        except (OSError, ValueError) as error:  # keep the last-known membership; the state is not touched
+            log.warning("apps: Traefik's API could not be read (routers, services or middlewares): %s", error)
+            return appsmod.last_known(cfg, appsmod.load_state(state_dir), f"unverified: {error}")
         if self.dry_run:
             result, _state = appsmod.compute(cfg, routers, services, middlewares, appsmod.load_state(state_dir))
         else:
@@ -1201,8 +1197,9 @@ class Service:
                 result, state = appsmod.compute(cfg, routers, services, middlewares, previous)
                 try:
                     appsmod.save_state(state_dir, state)
-                except OSError as error:
-                    log.error("apps: could not save the membership state: %s", error)
+                except OSError as error:  # the events are recorded once the state they lead to is saved
+                    log.error("apps: could not save the membership state (joins / leaves not recorded): %s", error)
+                    result["events"] = []
             for event in result["events"]:
                 try:
                     audit.record(
@@ -1214,7 +1211,6 @@ class Service:
                     )
                 except OSError as error:
                     log.error("could not write the audit trail %s: %s", self.settings.audit_trail, error)
-        result["discovery"] += note
         return result
 
     def app_set(
@@ -1291,7 +1287,18 @@ class Service:
                 "sites: entry first: the host then follows the global settings, because app settings are not "
                 "enforced yet)"
             )
-        return self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure")
+        result = self.app_set(app_name, add_routes=found["routes"], apply_now=apply_now, command="app configure")
+        # the preview (and the result) say why each route is in the group: configure is the admin's explicit
+        # decision to make every one of them an anchor (anchors may take looser app settings once enforced)
+        result["change"]["route_reasons"] = found["route_reasons"]
+        result["change"]["label_only"] = found["label_only"]
+        if found["label_only"]:
+            result.setdefault("warnings", []).append(
+                "only a Docker / Swarm router name (set by labels) links these routes to the group: "
+                + ", ".join(found["label_only"])
+                + " - make sure they belong to this app"
+            )
+        return result
 
     def app_confirm(self, name: str, route: str, apply_now: bool = True) -> ChangeResult:
         """Confirm that a route that joined an app automatically (or that the app claims in a conflict) takes the

@@ -141,6 +141,12 @@
           <li>
             <strong>{item.name}</strong>: {item.routes.join(', ')}
             <span class="muted">({item.why.join('; ')})</span>
+            {#if item.label_only?.length}
+              <div class="pending">
+                Linked only by a Docker / Swarm router name (labels can set it): {item.label_only.join(', ')} -
+                check that they belong to this app before you create it.
+              </div>
+            {/if}
             <div><code>{item.command}</code></div>
           </li>
         {/each}
@@ -153,7 +159,12 @@
       <h2>Routes in no app</h2>
       <p class="muted">These follow their host's settings (Sites) or the global settings.</p>
       <ul class="plain">
-        {#each others as route (route.route)}<li><Breakable text={route.route} /></li>{/each}
+        {#each others as route (route.route)}
+          <li>
+            <Breakable text={route.route} />
+            {#if route.why.length}<span class="muted">({route.why.join('; ')})</span>{/if}
+          </li>
+        {/each}
       </ul>
     </section>
   {/if}
