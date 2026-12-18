@@ -39,9 +39,11 @@ export default ts.config(
         { selector: "CallExpression[callee.name='alert']", message: 'Use the in-page dialogs.' },
         { selector: "CallExpression[callee.name='confirm']", message: 'Use ConfirmDialog.' },
         // links from data (e.g. a host from the logs) could be `javascript:` URLs: build every href with href()
-        // from lib/router.svelte.ts, which always yields `#/...`
+        // from lib/router.svelte.ts, which always yields `#/...`, or - the one external link - releaseLink() from
+        // lib/update.ts (a fixed GitHub release URL + a strictly checked version, null otherwise)
         {
-          selector: "SvelteAttribute[key.name='href'] > SvelteMustacheTag[expression.callee.name!='href']",
+          selector:
+            "SvelteAttribute[key.name='href'] > SvelteMustacheTag:not([expression.callee.name='href']):not([expression.callee.name='releaseLink'])",
           message: 'Build links with href() from lib/router.svelte.ts (never a URL from data).',
         },
         {

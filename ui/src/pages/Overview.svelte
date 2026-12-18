@@ -12,6 +12,7 @@
   import TopList from '../lib/components/TopList.svelte';
   import { fmtAgo, fmtNumber } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
+  import { dismissVersion, dismissedVersion, releaseLink, updateNotice } from '../lib/update';
 
   const PERIODS = [
     { hours: 1, label: 'Last hour' },
@@ -56,6 +57,14 @@
           ? 'warn'
           : 'danger',
   );
+  const update = $derived(updateNotice(s?.update));
+  let dismissed = $state(dismissedVersion());
+
+  function dismissUpdate(version: string) {
+    dismissVersion(version);
+    dismissed = version;
+  }
+
   const attacks = $derived(
     stats.data ? stats.data.totals.blocked + stats.data.totals.monitored + stats.data.totals.counted : 0,
   );
@@ -77,6 +86,18 @@
 {/if}
 
 {#if status.error}<ErrorNote message={status.error} />{/if}
+{#if update && update.latest !== dismissed}
+  <Notice tone="info">
+    <div class="update" data-testid="update-notice">
+      <span>
+        OpenWAF {update.latest} is available (you run {update.current}) -
+        <a href={releaseLink(update.latest)} target="_blank" rel="noopener noreferrer">release notes</a>
+      </span>
+      <button type="button" class="link" onclick={() => dismissUpdate(update.latest)}>Dismiss</button>
+    </div>
+  </Notice>
+{/if}
+
 {#if s}
   {#if s.config_error}<ErrorNote message="openwaf.yml is invalid: {s.config_error}" />{/if}
   {#each s.warnings as warning, i (i)}<Notice tone="warn">{warning}</Notice>{/each}
@@ -196,6 +217,14 @@
 
   .lists {
     --grid-min: 320px;
+  }
+
+  .update {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    justify-content: space-between;
+    align-items: baseline;
   }
 
   .head {
