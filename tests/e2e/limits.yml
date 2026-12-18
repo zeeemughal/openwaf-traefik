@@ -19,3 +19,7 @@ sites:
       paths: [{path: /big, body_bytes: 204800}]
   iso.localhost: {limits: {body_bytes: 8192}}             # the same path as app.localhost's raise, not raised
   off.localhost: {mode: "off", limits: {body_bytes: 2048}}
+# a rule's own status 500 stays 500 (the engine's answer to a body it cannot finish parsing becomes 400 / 200 only)
+custom_rules: |
+  SecRule REQUEST_FILENAME "@streq /custom500p1" "id:1000001,phase:1,t:none,deny,status:500,log"
+  SecRule REQUEST_FILENAME "@streq /custom500p2" "id:1000002,phase:2,t:none,deny,status:500,log"

@@ -28,6 +28,7 @@ from . import countries, exempt, ruleids
 from .choices import DEFAULT_ARGS, DEFAULT_BODY_BYTES
 from .config import HOST_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
 from .config import custom_rule_patterns as config_patterns
+from .engine_files import MULTIPART_SCRIPT, SUPPORT_FILES
 from .ruleids import BLOCKS
 from .sites import domains_for, matches, site_hosts
 from .util import esc, rx_escape
@@ -42,7 +43,8 @@ AFTER = "openwaf-after.conf"
 # reads it
 GATE = "openwaf-gate.conf"
 GATE_NO_KEY = "^no-engine-key-yet$"  # matches no SHA-1: every request is refused (also engine/waf-vhosts.conf)
-CONF_FILES = (CONFIG_FILE, BEFORE, AFTER, GATE)
+# every file OpenWAF owns in the rules dir besides the lists: the rule files and their support files (engine_files)
+CONF_FILES = (CONFIG_FILE, BEFORE, AFTER, GATE, *SUPPORT_FILES)
 DEFAULT_LISTS_PATH = "/etc/modsecurity.d/owasp-crs/plugins/" + LISTS_DIR
 CUSTOM_MARKER = "# ---- custom rules ----"  # custom rules are appended after this line, last in openwaf-before.conf
 PRIVATE_NETS = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1", "fc00::/7"]
@@ -105,6 +107,9 @@ class Context:
     engine_key_previous_sha1: str = ""  # during a key rotation: the previous key's digest, still accepted
     ui_domain: str = ""  # the web UI's public domain (OPENWAF_UI_DOMAIN): its signed-in API requests (ui_api_rule)
     ui_token_sha1: str = ""  # SHA-1 (hex) of "Bearer <API token>": only requests with the real token (ui_api_rule)
+    # (collection, counter key) of rate rules removed in the last REMOVED_RATE_KEEP seconds (service: rate-removed
+    # state): their counters are deleted from a client's record when the collection is opened (rate_rules)
+    removed_rate_keys: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -759,6 +764,80 @@ def _deny_or_log(
     )
 
 
+MULTIPART_TAGS = "tag:'openwaf',tag:'openwaf/multipart'"
+MULTIPART_MSG = "Multipart: file part with an empty file name carries data"
+MULTIPART_FLAG = "TX:OPENWAF_MULTIPART"
+
+
+def multipart_rules(build: _Build) -> list[str]:
+    """ModSecurity treats every multipart part with a `filename` parameter as a file: its content is not a field and
+    the CRS does not inspect it. Several frameworks read a part with an EMPTY file name as an ordinary form field, and
+    browsers send such a part only for a file input left empty, without content. So a file part whose file name is
+    empty must be empty: openwaf-multipart.lua (engine_files) matches every part's Content-Disposition with its size;
+    block mode refuses (400), monitor mode logs. Phase 2, before the CRS rules; the Lua script only runs for a body
+    with file parts. engine/rules/openwaf-before.conf has the same check (block only)."""
+    return [
+        f'SecRule &FILES "@eq 0" "id:{ruleids.MULTIPART_SKIP},phase:2,t:none,pass,nolog,skip:1"',
+        f'SecRuleScript {MULTIPART_SCRIPT} "id:{ruleids.MULTIPART_CHECK},phase:2,t:none,pass,nolog"',
+        *_deny_or_log(
+            ruleids.MULTIPART_EMPTY_NAME,
+            ruleids.MULTIPART_EMPTY_NAME_MONITOR,
+            [(MULTIPART_FLAG, "@rx .", "t:none")],
+            400,
+            MULTIPART_MSG,
+            "%{MATCHED_VAR}",
+            MULTIPART_TAGS,
+            phase=2,
+        ),
+    ]
+
+
+BODY_UNPARSED_MSG = "Not fully inspected: request body could not be parsed (incomplete) - refused"
+BODY_UNPARSED_MONITOR_NOTE = " (malformed body: refused in monitor mode too)"
+BODY_ENGINE_ERROR_MSG = "Not fully inspected: engine error before inspection - refused"
+# first phase-2 rule (openwaf-before.conf) / last phase-1 rule (openwaf-after.conf); engine/rules/ has the same
+BODY_READ_RULE = f'SecAction "id:{ruleids.BODY_READ_ENV},phase:2,t:none,pass,nolog,setenv:OPENWAF_BODY_READ=1"'
+PHASE1_DONE_RULE = f'SecAction "id:{ruleids.PHASE1_DONE_ENV},phase:1,t:none,pass,nolog,setenv:OPENWAF_PHASE1_DONE=1"'
+
+
+def body_unparsed_rules() -> list[str]:
+    """A JSON / XML body cut off early or a multipart body without its final boundary fails when the engine finishes
+    reading it - after phase 1, before phase 2: ModSecurity answers 500 itself and no phase-2 rule (200002, the
+    monitor-mode 4109019, custom rules) runs. engine/waf-vhosts.conf's error document turns that 500 into 400 - in
+    monitor mode too: the phase-2 rules never ran, so the request must not be passed on. It recognises the case by
+    BODY_READ_RULE / PHASE1_DONE_RULE. These phase-5 rules log every such answer (refused, both modes); an engine error
+    in the same place without a body parse error (e.g. no temporary file) is logged too, so nothing is silent. Phase
+    5 runs on the error document's request: it sees the markers as REDIRECT_* variables, which exist only when the
+    error document was used."""
+    markers = [
+        ("&ENV:REDIRECT_OPENWAF_BODY_READ", "@eq 0", "t:none"),
+        ("&ENV:REDIRECT_OPENWAF_PHASE1_DONE", "@eq 1", "t:none"),
+    ]
+    parse_error = ("REQBODY_ERROR", "!@eq 0", "t:none")
+    logdata = "logdata:'%{REQBODY_ERROR_MSG}'"
+    return (
+        chain(
+            ruleids.BODY_UNPARSED,
+            [MONITOR_OFF, parse_error, *markers],
+            f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}',{logdata},{NOT_INSPECTED_TAGS},severity:2",
+            phase=5,
+        )
+        + chain(
+            ruleids.BODY_UNPARSED_MONITOR,
+            [MONITOR_ON, parse_error, *markers],
+            f"pass,log,auditlog,msg:'{BODY_UNPARSED_MSG}{BODY_UNPARSED_MONITOR_NOTE}',{logdata},{NOT_INSPECTED_TAGS},"
+            "severity:2",
+            phase=5,
+        )
+        + chain(
+            ruleids.BODY_ENGINE_ERROR,
+            [("REQBODY_ERROR", "@eq 0", "t:none"), *markers],
+            f"pass,log,auditlog,msg:'{BODY_ENGINE_ERROR_MSG}',{NOT_INSPECTED_TAGS},severity:2",
+            phase=5,
+        )
+    )
+
+
 def site_limit(cfg: Config, name: str, field_name: str) -> int:
     """A site's limit before its path rules: its own, else the global one (never a wildcard site's: _site_conds)."""
     return int(getattr(cfg.sites[name].limits, field_name) or getattr(cfg.limits, field_name))
@@ -818,6 +897,17 @@ def relax_rule(build: _Build) -> list[str]:
     if not labels_relaxing(build):
         return []
     return chain(ruleids.LABEL_RELAX, [LABEL_FLAG], "pass,nolog", f"setenv:{RELAX_ENV}=1")
+
+
+RATE_KEY_RE = re.compile(r"rl[0-9a-f]{6}")  # use fullmatch
+# the counters a generated openwaf-before.conf uses: "setvar:tx.<key>=1,setvar:tx.openwaf_rl_<collection>=1"
+RATE_KEY_IN_RULES_RE = re.compile(r"setvar:tx\.(rl[0-9a-f]{6})=1,setvar:tx\.openwaf_rl_(resource|session|user)=1")
+REMOVED_RATE_KEEP = 7200  # s: longer than any counter lives (window <= 600 s, penalty <= 3600 s)
+
+
+def rate_keys_in_rules(before_conf: str) -> set[tuple[str, str]]:
+    """(collection, key) of the rate rules in a generated openwaf-before.conf (the rules the engine runs now)."""
+    return {(collection, key) for key, collection in RATE_KEY_IN_RULES_RE.findall(before_conf)}
 
 
 def rate_key(rule: RateLimit) -> str:
@@ -885,11 +975,18 @@ def rate_rules(build: _Build) -> list[str]:
             out += chain(base, conds, "pass,nolog", flags)
         else:
             out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
-    # 2. open the needed collections for the client IP
+    # 2. open the needed collections for the client IP; delete the counters of removed rules (with their expiry
+    # variables): they would stay in the record until they expire and could make it too large to be stored
+    current = {(rule.collection or "resource", rate_key(rule)) for rule in build.cfg.rate_limits}
     for collection in [c for c in ruleids.RATE_COLLECTIONS if c in collection_of]:
+        deletes = "".join(
+            f",setvar:!{collection}.{key},setvar:!{collection}.__expire_{key}"
+            for c, key in sorted(set(build.ctx.removed_rate_keys) - current)
+            if c == collection and RATE_KEY_RE.fullmatch(key)
+        )
         out.append(
             f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{ruleids.RATE_COLLECTIONS[collection]},'
-            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}"'
+            f'phase:1,t:none,pass,nolog,{RATE_INIT[collection]}{deletes}"'
         )
     # 3. count, answer, log once
     for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):
@@ -1073,6 +1170,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         HEADER,
         *engine_auth_rules(engine_key_digests(build.ctx)),  # first: nothing runs on a request without the key
         HOST_NORMALISER,
+        BODY_READ_RULE,
         *relax_rule(build),
         *ip_allow_rules(build),
         *access_rules(build),
@@ -1086,6 +1184,8 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         *rate_rules(build),
         *site_rules(build),
         *limit_rules(build),
+        *multipart_rules(build),
+        *body_unparsed_rules(),
         *scoped_exclusions,
     ]
     if cfg.custom_rules.strip():  # validated: plain Sec* rule directives only
@@ -1094,10 +1194,12 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
     if build.deny != 403:
         after.append(f'SecRuleUpdateActionById 949110 "status:{build.deny}"')
     after += not_inspected_rules(build)
+    after.append(PHASE1_DONE_RULE)  # last phase-1 rule: no phase-1 rule denied (engine/waf-vhosts.conf)
     build.files[CONFIG_FILE] = config_conf(cfg)
     build.files[BEFORE] = "\n".join(before) + "\n"
     build.files[AFTER] = "\n".join(after) + "\n"
     build.files[GATE] = gate_conf(engine_key_digests(build.ctx))
+    build.files.update(SUPPORT_FILES)
     return build.files
 
 

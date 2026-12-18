@@ -359,3 +359,175 @@ check "logs: JSON keys over the ceiling (200002) is 'Too many fields'" \
 def=$(ow --json logs --site $DEF --action all --limit 200)
 check "logs: the engine's own field refusal (200002) is 'Too many fields'" \
   jq -e '[.[] | select(.category == "Too many fields" and .status == 400)] | length > 0' <<< "$def"
+
+echo "== multipart: a file part with an empty file name must be empty"
+# ModSecurity treats a part with a filename parameter as a file (content not inspected); several frameworks read a
+# part with an EMPTY file name as a form field. Browsers send one only for an empty file input, without content.
+python3 - "$D" <<'EOF2'
+import sys
+d = sys.argv[1]
+attack = "1' UNION SELECT password FROM users--"
+def part(disp, data, ctype=None, ctype_first=False):
+    cd = f"Content-Disposition: form-data; {disp}\r\n"
+    ct = f"Content-Type: {ctype}\r\n" if ctype else ""
+    return (ct + cd if ctype_first else cd + ct) + "\r\n" + data
+def write(name, *parts):
+    body = "".join(f"--XB\r\n{p}\r\n" for p in parts) + "--XB--\r\n"
+    open(f"{d}/{name}", "w", newline="").write(body)
+write("mp-field.mp", part('name="q"', attack))
+write("mp-empty.mp", part('name="q"; filename=""', attack))
+write("mp-empty-benign.mp", part('name="q"; filename=""', "hello"))
+write("mp-empty-ct-first.mp", part('name="q"; filename=""', attack, "text/plain", ctype_first=True))
+write("mp-unquoted.mp", part('name="q"; filename=', attack))
+write("mp-single-quotes.mp", part("name=\"q\"; filename=''", attack))
+write("mp-star-after.mp", part("name=\"q\"; filename=\"\"; filename*=UTF-8''x.txt", attack))
+write("mp-star-before.mp", part("name=\"q\"; filename*=UTF-8''x.txt; filename=\"\"", attack))
+write("mp-star-empty.mp", part("name=\"q\"; filename=\"x.txt\"; filename*=UTF-8''", attack))
+write("mp-duplicate.mp", part('name="q"; filename=""; filename="x.txt"', attack))
+write("mp-same-name.mp", part('name="d"; filename="a.txt"', "", "text/plain"), part('name="d"; filename=""', attack))
+write("mp-browser-empty.mp", part('name="t"', "hello"),
+      part('name="f"; filename=""', "", "application/octet-stream"))
+write("mp-list-one-empty.mp", part('name="docs[]"; filename=""', "", "application/octet-stream"),
+      part('name="docs[]"; filename="a.pdf"', "%PDF-1.4 data", "application/pdf"))
+write("mp-file.mp", part('name="t"', "hello"), part('name="f"; filename="f.bin"', "y" * 5000, "application/octet-stream"))
+EOF2
+for f in "$D"/mp-*.mp; do to_engine "$f"; done
+mp_row() { # NAME STATUS RULE FILE [HOST] - a multipart body straight to the engine (gate)
+  local m="mp$RANDOM"
+  expect_rule "$1" "$2" "$3" "$m" gate "${5:-$A}" "/mp?m=$m" "${MP[@]}" --data-binary "@/tmp/$4"
+}
+mp_row "control: the attack in a field -> 403 (CRS)" 403 949110 mp-field.mp
+mp_row "the attack in a part with filename=\"\" -> 400" 400 4109023 mp-empty.mp
+mp_row "any data in a part with filename=\"\" -> 400" 400 4109023 mp-empty-benign.mp
+mp_row "filename=\"\", Content-Type before Content-Disposition -> 400" 400 4109023 mp-empty-ct-first.mp
+# these two the engine refuses itself (body parse error / strict multipart validation), before the check
+mp_row "unquoted empty filename= -> 400" 400 200002 mp-unquoted.mp
+mp_row "filename='' -> 400" 400 200003 mp-single-quotes.mp
+mp_row "filename=\"\" with a filename* -> 400" 400 4109023 mp-star-after.mp
+mp_row "filename* first, then filename=\"\" -> 400" 400 4109023 mp-star-before.mp
+mp_row "a file name with an empty filename* -> 400" 400 4109023 mp-star-empty.mp
+mp_row "filename=\"\" then filename=\"x.txt\" -> 400" 400 4109023 mp-duplicate.mp
+mp_row "same name: an empty real file, then filename=\"\" with data -> 400" 400 4109023 mp-same-name.mp
+mp_row "browser form with an empty file input passes" 200 "" mp-browser-empty.mp
+mp_row "several inputs of one name, one left empty, passes" 200 "" mp-list-one-empty.mp
+mp_row "a form with a real file passes" 200 "" mp-file.mp
+# the rule's log text is fixed text and numbers: nothing from the request (a part's name) is expanded into it
+python3 - "$D" <<'EOF2'
+import sys
+d = sys.argv[1]
+for n, name in enumerate(("%{REQUEST_METHOD}", "%{REQUEST_HEADERS.Host}", "%{REQUEST_HEADERS.X-OpenWAF-Raw-Path}")):
+    body = f'--XB\r\nContent-Disposition: form-data; name="{name}"; filename=""\r\n\r\ndata\r\n--XB--\r\n'
+    open(f"{d}/mp-macro{n}.mp", "w", newline="").write(body)
+EOF2
+for n in 0 1 2; do
+  to_engine "$D/mp-macro$n.mp"
+  m="mpmac$n-$RANDOM"
+  expect_rule "part name with a macro $n -> 400" 400 4109023 "$m" gate $A "/mp?m=$m" "${MP[@]}" --data-binary "@/tmp/mp-macro$n.mp"
+  data=$(entry "$m" | jq -r '[.audit_data.messages[] | select(contains("[id \"4109023\"]"))][0]' |
+    sed -n 's/.*\[data "\([^"]*\)".*/\1/p')
+  check "part name with a macro $n: log text is the part's position only ($data)" \
+    test "$data" = "multipart file part 1 has an empty file name and 4 bytes of content"
+  check "part name with a macro $n: the engine key appears nowhere in the audit log entry" \
+    sh -c "! printf '%s' \"\$(grep -a '$m' run/logs/audit.log)\" | grep -qF '$KEY'"
+done
+# padded part header lines (about 112 KB) cost no more than an ordinary body: the script is linear
+python3 - "$D" <<'EOF2'
+import sys
+pad = "".join(f"X-Pad-{n}: a" + " " * 4000 + "b\r\n" for n in range(28))
+body = f'--XB\r\nContent-Disposition: form-data; name="f"; filename="x.txt"\r\n{pad}\r\ny\r\n--XB--\r\n'
+open(sys.argv[1] + "/mp-pad.mp", "w", newline="").write(body)
+EOF2
+to_engine "$D/mp-pad.mp"
+# default.localhost: the global 128 KiB limit (app.localhost's 8 KiB would refuse it before the script runs)
+r=$(dc exec -T waf curl -s -o /dev/null -w '%{http_code} %{time_total}' -H "X-OpenWAF-Key: $KEY" -H "Host: $DEF" \
+  "${MP[@]}" --data-binary @/tmp/mp-pad.mp "http://127.0.0.1:8080/mp?m=mppad")
+check "padded part header lines (112 KB): inspected and passed in under 0.5 s ($r s)" \
+  python3 -c "import sys; c, t = sys.argv[1].split(); sys.exit(not (c == '200' and float(t) < 0.5))" "$r"
+m="mpmon-$RANDOM"
+expect_status "monitor: filename=\"\" with data passes" 200 \
+  gate $MON "/mp?m=$m" "${MP[@]}" --data-binary @/tmp/mp-empty-benign.mp
+check "monitor: logged as would be blocked (4109024)" matched "$m" 4109024
+m="mptr-$RANDOM"
+code=$(http_code -H "Host: $A" "${MP[@]}" --data-binary @"$D/mp-empty.mp" "$U/mp?m=$m")
+check "through Traefik: the attack in a part with filename=\"\" -> 400 by 4109023 ($code)" \
+  test "$code" = 400 -a "$(blocked_by "$m")" = 4109023
+MPTR=$m
+expect "through Traefik: a browser form with an empty file input passes" 200 $A "${MP[@]}" \
+  --data-binary @"$D/mp-browser-empty.mp" "$U/mp?m=mptr-ok"
+uid=$(stored_uid "$MPTR" 4109023)
+check "logs: the stored event (explain) does not hold the engine key"   sh -c "! docker compose exec -T backend openwaf --json explain '$uid' | grep -qF '$KEY'"
+check "logs: category Protocol violation" \
+  sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
+    jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"
+
+echo "== a body the engine cannot finish parsing: refused with 400 in block AND monitor mode, logged"
+# The phase-2 rules (custom deny rules among them) never run for such a body: it is never passed on, in any mode.
+printf '%s\r\n%s\r\n\r\n%s\r\n' '--XB' 'Content-Disposition: form-data; name="a"' 'x' > "$D/trunc.mp"   # no final boundary
+to_engine "$D/trunc.mp"
+X=(-H "Content-Type: text/xml")
+unparsed_row() { # NAME CURL_ARGS... - block site -> 400 + 4109025, monitor site -> 400 + 4109026
+  local name=$1 m
+  shift
+  m="up$RANDOM"
+  expect_status "block: $name -> 400" 400 gate $A "/up?m=$m" "$@"
+  check "block: $name: logged (4109025)" matched "$m" 4109025
+  m="up$RANDOM"
+  expect_status "monitor: $name -> 400 too" 400 gate $MON "/up?m=$m" "$@"
+  check "monitor: $name: logged as refused in monitor mode too (4109026)" matched "$m" 4109026
+}
+unparsed_row 'JSON cut off ({"a":)' "${J[@]}" --data-binary '{"a":'
+unparsed_row 'JSON cut off ({"a":1)' "${J[@]}" --data-binary '{"a":1'
+unparsed_row 'chunked JSON cut off' "${J[@]}" -H "Transfer-Encoding: chunked" --data-binary '{"a":'
+unparsed_row 'XML cut off' "${X[@]}" --data-binary '<a><b>'
+unparsed_row 'multipart without the final boundary' "${MP[@]}" --data-binary @/tmp/trunc.mp
+m="upok-$RANDOM"
+expect_status "control: complete JSON passes" 200 gate $A "/up?m=$m" "${J[@]}" --data-binary '{"a":1}'
+check "control: nothing logged by 4109025" not_matched "$m" 4109025
+for site in $A $MON; do
+  expect_status "$site: a rule's own status:500 in phase 1 stays 500 (also with a cut-off body)" 500 \
+    gate "$site" "/custom500p1?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":'
+  expect_status "$site: a rule's own status:500 in phase 2 stays 500" 500 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":1}'
+  # a phase-2 custom deny rule cannot be skipped with a cut-off body (review of #60, M1): never passed on
+  expect_status "$site: phase-2 custom deny rule, cut-off body -> 400, not passed on" 400 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" --data-binary '{"a":'
+  expect_status "$site: phase-2 custom deny rule, chunked cut-off body -> 400, not passed on" 400 \
+    gate "$site" "/custom500p2?m=c5-$RANDOM" "${J[@]}" -H "Transfer-Encoding: chunked" --data-binary '{"a":'
+done
+expect_status "a site that is off: JSON cut off" 200 gate $OFF "/up?m=upoff" "${J[@]}" --data-binary '{"a":'
+m="uptr-$RANDOM"
+code=$(http_code -H "Host: $A" "${J[@]}" --data-binary '{"a":' "$U/up?m=$m")
+check "through Traefik: block mode, JSON cut off -> 400 ($code)" test "$code" = 400
+UPTR=$m
+expect "through Traefik: monitor mode, JSON cut off -> 400 (not passed to the app)" 400 $MON "${J[@]}" \
+  --data-binary '{"a":' "$U/up?m=uptr-mon"
+uid=$(stored_uid "$UPTR" 4109025)
+check "logs: blocked, category Not fully inspected" \
+  sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
+    jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .action == \"blocked\" and .status == 400
+      and .category == \"Not fully inspected\")] | length == 1'"
+# the error document's files are reachable only through the internal error redirect: a client asking for them (or
+# for the rule files next to them) gets the allow backend's empty answer (off.localhost: no CRS rule in the way)
+for p in /.openwaf-engine/error /etc/modsecurity.d/owasp-crs/plugins/openwaf-gate.conf \
+  /etc/modsecurity.d/owasp-crs/plugins/openwaf-body-refused.asis; do
+  out=$(dc exec -T waf curl -s -i -H "X-OpenWAF-Key: $KEY" -H "Host: $OFF" "http://127.0.0.1:8080$p")
+  check "$p: not served from the rules dir" sh -c "printf '%s' \"\$1\" | head -1 | grep -q ' 200' &&
+    ! printf '%s' \"\$1\" | grep -q 'OPENWAF_KEY_RX\|could not be parsed'" _ "$out"
+done
+
+echo "== a body the engine cannot finish parsing: the per-app relax header survives the 400 (review of #60, L1)"
+{ cat limits.yml; echo "labels: {allowed: true, stricter_only: false}"; } > run/relax.yml
+backend_config run/relax.yml
+check "apply (labels may relax protection)" ow apply
+relax() { # PATH CURL_ARGS... - the X-OpenWAF-Labels-Relax header of the engine's answer ("" = none)
+  local path=$1
+  shift
+  dc exec -T waf curl -s -D - -o /dev/null -H "X-OpenWAF-Key: $KEY" -H "Host: $A" "$@" "http://127.0.0.1:8080$path" |
+    tr -d '\r' | sed -n 's/^[Xx]-[Oo]pen[Ww][Aa][Ff]-[Ll]abels-[Rr]elax: *//p'
+}
+check "control: a normal answer carries X-OpenWAF-Labels-Relax: 1" \
+  test "$(relax "/rx?m=rx1" "${J[@]}" --data-binary '{"a":1}')" = 1
+check "the 400 for a cut-off body carries it too" test "$(relax "/rx?m=rx2" "${J[@]}" --data-binary '{"a":')" = 1
+backend_config limits.yml
+check "back to limits.yml" ow apply
+

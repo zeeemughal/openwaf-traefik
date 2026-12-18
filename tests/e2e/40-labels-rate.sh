@@ -209,6 +209,37 @@ check "all 30 count the same client: 3rd request blocked:$codes" test "$codes" =
 check "no per-IP record was too large to store" \
   test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
 
+echo "== rate limits: all 30 rules replaced; every new rule bans on its own, all at once for one client (#20)"
+# The same client as above still holds the 30 counters of the rules just replaced (one ban of 600 s, the rest
+# expire with their window). One SDBM record holds about 13 counters: without deleting the removed rules' counters
+# the new rules overflow the client's records and stop counting it. Then the worst case: each of the 30 new rules
+# (10 per collection) at its ban value - every rule must still ban and every record must still be stored.
+# Host echo.localhost: the events stay out of app.localhost's logs (70-body-limits.sh reads those).
+{ echo "mode: block"; echo "sites: {app.localhost: {mode: block}}"; echo "rate_limits:"
+  for i in $(seq 1 30); do echo "  - {name: each-$i-$RANDOM, limit: 2, window: 60, path: /rl-each/$i/, penalty: 600}"; done
+} > run/each.yml
+backend_config run/each.yml
+check "30 rate limits, one path each, applied (replacing the 30 above)" ow apply
+# (30 replaced rules, plus the rules the sections above removed within the last 2 hours)
+check "the replaced rules' counters are deleted when a collection is opened" \
+  test "$(grep -o 'setvar:!\(resource\|session\|user\)\.__expire_rl' run/rules/openwaf-before.conf | wc -l)" -ge 30
+check "10 rules per collection" sh -c "docker compose exec -T backend openwaf --json rate list |
+  jq -e '[group_by(.collection)[] | length] == [10, 10, 10]'"
+before_errors=$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")
+bad=""
+for i in $(seq 1 30); do
+  codes=""
+  for _ in 1 2 3; do codes="$codes $(from_traefik echo.localhost "/rl-each/$i/x")"; done
+  [ "$codes" = " 200 200 429" ] || bad="$bad rule $i:$codes;"
+done
+check "each rule: 3rd request of the client blocked${bad:+ - not:$bad}" test -z "$bad"
+banned=""
+for i in 1 2 3 28 29 30; do banned="$banned $(from_traefik echo.localhost "/rl-each/$i/x")"; done
+check "with all 30 bans stored, rules 1-3 and 28-30 (first and last of each collection) still ban:$banned" \
+  test "$banned" = " 429 429 429 429 429 429"
+check "no per-IP record was too large to store (30 bans)" \
+  test "$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")" = "$before_errors"
+
 echo "== rate limits: editing other rules within a window keeps a rule's counter and its ban"
 # 13 rules made with the CLI (it stores each rule's counter collection in openwaf.yml), the stable one last; then
 # four rules before it are removed and one is added. A collection chosen by position (before) moved it - resetting

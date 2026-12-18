@@ -35,7 +35,7 @@ directories must belong to 999.
 
 | Host path | Backend path | Engine path | Content |
 |---|---|---|---|
-| `data/rules` | `/rules` | `/etc/modsecurity.d/owasp-crs/plugins` | Generated rules (`openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`), the key gate's `openwaf-gate.conf` and `openwaf-lists/` (read-write for the backend). Whoever can write here can change the engine's configuration. |
+| `data/rules` | `/rules` | `/etc/modsecurity.d/owasp-crs/plugins` | Generated rules (`openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf`) and the Lua script they use (`openwaf-multipart.lua`), the key gate's `openwaf-gate.conf` and `openwaf-lists/` (read-write for the backend). Whoever can write here can change the engine's configuration. |
 | `$OPENWAF_KEY_DIR` (a subdirectory of Traefik's dynamic directory) | `/engine-key` | - | `engine-key` (0600, owner 999); Traefik reads it (`engineKeyFile`) |
 | `data/status` | `/status` (read-only) | `/var/openwaf/status` | `reload.json` from the engine's watcher |
 | `data/logs` | `/var/log/modsec` | `/var/log/modsec` | ModSecurity JSON audit log |

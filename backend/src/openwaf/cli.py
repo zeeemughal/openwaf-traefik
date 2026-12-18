@@ -51,11 +51,19 @@ def emit(value: Any) -> None:
     print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
 
 
+def event_answer(event: dict[str, Any]) -> str:
+    """The status column: the engine's answer, except "pass" for a request the engine let through to the app (not
+    blocked, status below 400) - the app's own answer is never seen by the engine (the stored status is then the
+    engine's "allowed", 200). A non-blocked 4xx (e.g. 408: the body never arrived) keeps its number."""
+    passed = event["action"] != "blocked" and int(event["status"] or 0) < 400
+    return "pass" if passed else str(event["status"])
+
+
 def format_event(event: dict[str, Any]) -> str:
     tags = event.get("tags") or []
     context = f" ({', '.join(tags)})" if tags else ""  # network / country / list rules the request also hit
     return (
-        f"{event['time']}  {event['action']:<9} {event['status']:>3}  {event['site'] or '-':<24} {event['ip']:<15} "
+        f"{event['time']}  {event['action']:<9} {event_answer(event):>4}  {event['site'] or '-':<24} {event['ip']:<15} "
         f"{event['method']} {event['uri'][:60]}  [{event['rule_id']}] {event['category']}{context} "
         f"{event['unique_id']}"
     )
