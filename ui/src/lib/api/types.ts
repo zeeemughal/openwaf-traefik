@@ -282,6 +282,8 @@ export interface LogEvent {
   country: string;
   method: string;
   uri: string;
+  /** The engine's answer: the visitor's status when `action` is blocked; for other actions usually 200 = passed
+   * on to the app, whose own answer is not logged (a 4xx here means the request never reached the app). */
   status: number;
   action: StoredAction;
   category: string;

@@ -5,6 +5,32 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
+  without its final boundary made the engine answer `500` before any rule ran. Now it answers `400` - **in monitor
+  mode too**: the phase-2 rules (custom deny rules among them) never ran for such a body, so it is never passed on.
+  It is logged as blocked, "Not fully inspected" (`4109025`; in monitor mode `4109026`, "malformed body: refused in
+  monitor mode too"). Another engine error at the same point is answered `400` the same way and logged as "engine
+  error before inspection" (`4109029`). A rule's own `status:500` still answers `500`. A client on `ip_allow` or an
+  `url_allow` path still gets the engine's `500` for such a body (as before). This needs the new
+  `engine/waf-vhosts.conf` (**re-create the engine container**, see the upgrade guide) and the answer files
+  `openwaf-body-refused.asis` and `openwaf-engine-error.asis` in the rules dir (`openwaf apply` writes them; an
+  engine without the backend copies them from `engine/rules/`).
+- **Rate limits keep counting after rules are replaced** (#20). A removed rule's counters stayed in each client's
+  record until they expired (up to the ban, 1 h). One record holds about 13 counters (measured again: an IPv6
+  client, every counter at its ban value), so replacing more than 3 rules of a collection could make a client's
+  record too large to store, and ModSecurity then silently stopped counting that client. Now the backend remembers
+  removed rules for 2 hours (`rate-removed.json` in its state directory, at most 300) and the generated rules delete
+  their counters (and expiry) when a client's collection is opened. Kept rules and rules re-added with the same name
+  keep their counters and bans. The e2e suite replaces all 30 rules for a client that still holds the old counters
+  and checks that each new rule bans, with all 30 bans stored at once.
+- **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
+  response: for requests it let through (not blocked, status below 400) `openwaf logs` now shows `pass` instead of
+  `200`, and the web UI's event page "passed to the app"; a 4xx no rule blocked (e.g. `408`) keeps its number. The
+  stored and API `status` is unchanged (the engine's answer) and documented as such.
+- **Custom rules: `setenv` with a macro in the variable name is refused** (e.g. `setenv:%{tx.n}=1`): it could
+  expand to one of OpenWAF's own `OPENWAF_*` markers, which custom rules may not set. A macro in the value is fine.
+
 ### Changed
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)

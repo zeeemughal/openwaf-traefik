@@ -65,6 +65,12 @@ MULTIPART_SKIP = 4109021  # no file parts: skip the check (no Lua run)
 MULTIPART_CHECK = 4109022  # SecRuleScript openwaf-multipart.lua -> tx.openwaf_multipart
 MULTIPART_EMPTY_NAME = 4109023  # -> 400
 MULTIPART_EMPTY_NAME_MONITOR = 4109024
+# a body the engine could not finish parsing (generator.body_unparsed_rules, engine/waf-vhosts.conf's error document)
+BODY_UNPARSED = 4109025  # phase 5: logged, the request was refused (400)
+BODY_UNPARSED_MONITOR = 4109026  # phase 5: the same in monitor mode (refused there too)
+BODY_READ_ENV = 4109027  # first phase-2 rule: setenv OPENWAF_BODY_READ=1
+PHASE1_DONE_ENV = 4109028  # last phase-1 rule (openwaf-after.conf): setenv OPENWAF_PHASE1_DONE=1
+BODY_ENGINE_ERROR = 4109029  # phase 5: another engine error before phase 2, answered 400 the same way (logged)
 IP_ALLOW = 4100100
 IP_BLOCK = 4100110
 DIRECT_IP = (4100120, 4100121, 4100122, 4100123)

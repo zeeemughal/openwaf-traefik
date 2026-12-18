@@ -105,6 +105,14 @@ docker exec openwaf-backend openwaf test
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
 
+## Upgrading from 0.1.3 to 0.1.4
+
+The [steps](#steps) as usual. **Do not skip the `--force-recreate openwaf-engine` line** unless `up -d` printed
+"...openwaf-engine-1 Recreated": `engine/waf-vhosts.conf` changed (a cut-off request body gets `400` instead of
+`500`), and only a re-created engine loads it. Without it nothing breaks - such requests keep getting `500`.
+`openwaf apply` writes two new kinds of files next to the rule files (`openwaf-multipart.lua`, `openwaf-*.asis`);
+an engine without the backend copies them from `engine/rules/` (all files, not only `*.conf`).
+
 ## Upgrading from 0.1.2 to 0.1.3
 
 The [steps](#steps) as usual: `git checkout v0.1.3`, `wafc pull`, `wafc up -d` (re-creates the backend and the UI),

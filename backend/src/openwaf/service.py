@@ -20,6 +20,7 @@ CLI, MCP) - the user confirms exactly the change that was shown.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import difflib
 import hashlib
 import http.client
@@ -50,6 +51,7 @@ from . import (
     hostgroups,
     labels,
     lists,
+    ratestate,
     remoteip,
     ruleids,
     sites,
@@ -258,6 +260,7 @@ class Service:
         self._previous_override: str | None = None  # digest of the previous key to accept ("" = none; None = state)
         self._dropping_previous = False  # _prepare_key(): this apply drops the previous key (rotation finished)
         self.lists = lists.Lists(self.settings.data_dir)
+        self._pending_rate: ratestate.State | None = None  # generate(): the rate state to save (ratestate)
 
     # ------------------------------------------------------------------ helpers
     def load(self) -> Config:
@@ -291,9 +294,37 @@ class Service:
             return ""
         return hashlib.sha1(f"Bearer {token}".encode(), usedforsecurity=False).hexdigest()
 
-    def generate(self, cfg: Config) -> dict[str, str]:
-        """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError."""
-        files = generator.generate(cfg, self.context())
+    def _removed_rate_keys(self, cfg: Config, now: float) -> ratestate.State:
+        """The rate state after applying `cfg` at `now` (ratestate): the counters removed in the last
+        REMOVED_RATE_KEEP seconds - the stored ones plus the rules the engine runs now (the rule files on disk) or the
+        last applied config had (disabled rules are not in the rule files) that `cfg` no longer has."""
+        state = ratestate.load(self.settings.state_dir)
+        try:
+            with open(os.path.join(self.settings.rules_dir, generator.BEFORE), encoding="utf-8") as f:
+                live = generator.rate_keys_in_rules(f.read())
+        except OSError:
+            live = set()
+        current: set[tuple[str, str]] = {
+            (rule.collection or "resource", generator.rate_key(rule)) for rule in cfg.rate_limits
+        }
+        removed = ratestate.update(state.removed, live | state.keys, current, now)
+        return ratestate.State(int(now), current, removed)
+
+    def _rate_clock(self) -> float | None:
+        """The time removed rate counters are aged against for status and preview: the last apply's (ratestate), so
+        a delete ending 2 h later is no change of the config - status, preview and the preview check agree; the next
+        apply drops it. None (the current time) before the first apply."""
+        return ratestate.load(self.settings.state_dir).applied_at or None
+
+    def generate(self, cfg: Config, now: float | None = None) -> dict[str, str]:
+        """Generate (once) and lint OpenWAF's own output. Raises GenerateError / ConfigError. `now`: the time the
+        removed rate counters are aged against (ratestate) - the current time unless given."""
+        rate = self._removed_rate_keys(cfg, time.time() if now is None else now)
+        ctx = dataclasses.replace(
+            self.context(), removed_rate_keys=tuple((e["collection"], e["key"]) for e in rate.removed)
+        )
+        files = generator.generate(cfg, ctx)
+        self._pending_rate = rate  # saved by _apply_files once the engine loaded these rules
         # custom rules are the user's own text: `httpd -t` checks them; the linter checks what OpenWAF generates
         problems = lint(generator.without_custom_rules(files))
         if problems:
@@ -358,6 +389,11 @@ class Service:
         )
         with _stats_lock:
             _auth_cache.clear()  # the next status checks the rules now loaded
+        if outcome.ok and self._pending_rate is not None:
+            try:
+                ratestate.save(self.settings.state_dir, self._pending_rate)
+            except OSError as error:
+                log.warning("rate limits: could not save %s: %s", ratestate.STATE_FILE, error)
         if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
             enginekey.rotation_end(self.settings.state_dir)
             self._dropping_previous = False
@@ -563,7 +599,7 @@ class Service:
         if acme:
             out["warnings"].append(acme)
         try:
-            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
+            expected = {k: v.encode() for k, v in self.generate(cfg, now=self._rate_clock()).items()}
             out["rules_in_sync"] = applymod.managed_files(self.settings.rules_dir) == expected
         except (ConfigError, generator.GenerateError, OSError) as error:
             log.info("rules_in_sync unknown: %s", error)
@@ -977,8 +1013,9 @@ class Service:
                 text = self._read_config_text()
                 cfg = config.loads(text) if text is not None else Config()
                 self._prepare_key()
+                if self.expect is not None:  # what was previewed - generated the way the preview did
+                    self._check_expected(text, self.generate(cfg, now=self._rate_clock()))
                 files = self.generate(cfg)
-                self._check_expected(text, files)  # what was previewed
                 self._save_collections(text, cfg)  # see _load_for_apply
                 outcome = self._apply_files(files)
             result = outcome.as_dict()
@@ -999,7 +1036,7 @@ class Service:
         text = self._read_config_text()
         try:
             cfg = config.loads(text) if text is not None else Config()
-            expected = {k: v.encode() for k, v in self.generate(cfg).items()}
+            expected = {k: v.encode() for k, v in self.generate(cfg, now=self._rate_clock()).items()}
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
         except generator.GenerateError as error:
