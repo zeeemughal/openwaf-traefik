@@ -533,7 +533,7 @@ class Service:
             out["engine_auth_reason"] = why
             out["warnings"].append(f"engine authentication {state}: {why}")
         out["warnings"] += [  # review of #13, M4: a refused list update is visible, with the way to accept it
-            str(item["refused"].get("reason", f"{name}: update refused"))
+            str(item["refused"].get("reason", f"{name}: update held"))
             for name, item in out["lists"].items()
             if isinstance(item.get("refused"), dict)
         ]
@@ -1439,5 +1439,5 @@ class Service:
             reasons = [f"lists failed: {', '.join(failed)}"] if failed else []
             reasons += [f"updates held for review: {', '.join(held)}"] if held else []
             reason = "; ".join(reasons) or "re-applying the rules failed"
-            raise OpError(reason, result, status=502 if failed else 409)
+            raise OpError(reason, result, status=502 if failed or held else 409)
         return result

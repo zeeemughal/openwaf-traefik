@@ -12,8 +12,10 @@ All notable changes to this project are documented here. The format is based on
   IPv4, 0.51 x `/24` IPv6): an update is held when it adds a `/8` (IPv4) or a `/22` (IPv6) or more, or more than half
   of the list's space (at least `/16` / `/44`); added space is still counted gross (a swapped `/8` is held). The
   entry rule (more than half added or removed), the address removal rule, `/8` / `/16` entry widths and the hard
-  limits for accepted updates (four `/8`s / a `/20`) are unchanged. Replayed over that year, 0.1.3 would have held
-  the datacenter list on 44 days and the VPN list on 23, 0.1.4 on 2 and 1 (IPv6 first appearing; a reorganisation).
+  limits for accepted updates (four `/8`s / a `/20`) are unchanged. Replayed day by day over that year (the list in
+  use frozen while held), 0.1.4 holds neither list on a routine day; 0.1.3 held the datacenter list from the first
+  routine IPv6 change after 2026-10-30. Still held: the source's own reorganisations (IPv6 added to both lists in
+  August 2026, the datacenter IPv6 list rebuilt in October 2026).
 - **A held update is checked again with every download**: the list in use stays, and the next normal download is
   applied by itself (also when the source goes back to the list in use). The limit for added space grows with the
   age of the list in use (x1 for three weeks, then in proportion, at most the hard limits), so weeks of failed

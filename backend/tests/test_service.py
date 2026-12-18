@@ -251,6 +251,7 @@ def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config
     served["entries"] = [*accepted, "21.0.0.0/8"]  # held (a /8 more)...
     with pytest.raises(OpError, match="updates held for review: datacenter") as held:
         s.lists_update()
+    assert held.value.status == 502  # like a failed download: the list in use was kept
     assert held.value.result["lists"]["datacenter"]["held_changed"] and held.value.result["apply"]["ok"]
     assert "21.0.0.0/8" in rules()  # ... and used in monitor mode: it only logs
     st = s.status()

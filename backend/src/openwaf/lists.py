@@ -72,9 +72,10 @@ MIN_ENTRY_CHANGE = 20  # ... but always this many entries (small lists, e.g. cra
 # at least ADDED_SPACE_FLOOR (small lists such as the crawler / relay exemptions grow a little), at most
 # ADDED_SPACE_CAP. An admin-accepted update may add up to HARD_ADDED_SPACE_CAP, never more.
 ADDED_SPACE_FLOOR = {4: 2**16, 6: 2**84}  # a /16, a /44
-# Calibrated on the X4BNet datacenter + VPN lists (Dec 2025 - Dec 2026, one download a day): the largest day added
-# 0.92 x /8 IPv4 (p99 0.31 x /8) and 0.51 x /24 IPv6 (p99 0.14 x /24; IPv6 steady since Oct 2026). A /32 cap (0.1.3)
-# held a single provider's /29 allocation.
+# Calibrated on the X4BNet datacenter + VPN lists (Dec 2025 - Dec 2026, one download a day). IPv4: the largest day
+# added 0.92 x /8 (p99 0.54 x /8) - the /8 cap has little margin. IPv6 (steady only since 2026-10-30, 46 days): the
+# largest day 0.51 x /24, 14 / 30 days 1.03 / 1.56 x /24 - a /22 still holds a month of churn before age_factor starts.
+# A /32 cap (0.1.3) held a single provider's /29 allocation.
 ADDED_SPACE_CAP = {4: 2**24, 6: 2**106}  # a /8, a /22
 HARD_ADDED_SPACE_CAP = {4: 2**26, 6: 2**108}  # four /8s, a /20
 # The allowance grows with the age of the list in use (age_factor): x1 up to AGE_STEP_DAYS days, then in proportion.

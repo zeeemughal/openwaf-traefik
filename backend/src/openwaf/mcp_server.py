@@ -340,9 +340,9 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
     ) -> dict[str, Any]:
         """Download country / Tor / VPN / datacenter / crawler / iCloud relay lists (default: the ones the config
         uses) and re-apply the rules if they changed. force: download again even when unchanged. An update that
-        changes a list a lot is refused (safety check against a broken or compromised source); accept_large_change
-        applies it for the named lists - only when a human asked for it after looking at the refusal, never to
-        make an error go away."""
+        changes a list far more than normal churn is held (safety check against a broken or compromised source; the
+        next download is checked again); accept_large_change applies it for the named lists - only when a human
+        asked for it after looking at the held list, never to make an error go away."""
         return _run(make().lists_update, names, force, accept_large_change)
 
     return mcp

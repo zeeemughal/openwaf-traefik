@@ -851,7 +851,7 @@ def build_parser() -> argparse.ArgumentParser:
     lists_group.choices["update"].add_argument(
         "--accept-large-change",
         action="store_true",
-        help="apply the named lists although they change a lot (the safety check refused them; check them first)",
+        help="apply the named lists although they change a lot (the safety check held them; check them first)",
     )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 

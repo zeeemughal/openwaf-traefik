@@ -103,14 +103,15 @@ Before a new list is used, OpenWAF checks it:
     For the country database: more than 10% of the IPv4 addresses moved to other countries.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day): the largest day added 0.92 x `/8` of
-IPv4 and 0.51 x `/24` of IPv6 to the datacenter list (99% of the days: less than 0.31 x `/8` and 0.14 x `/24`). A
-new provider's IPv6 allocation (typically a `/29`) is normal churn.
+IPv4 to the datacenter list (99% of the days: less than 0.54 x `/8`) and 0.51 x `/24` of IPv6 (IPv6 changes daily
+only since late October 2026). A new provider's IPv6 allocation (typically a `/29`) is normal churn.
 
 ### A held update
 
-- **It usually resolves itself.** Every automatic round (daily) compares the new download with the list in use
-  again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
-  use, the hold ends too.
+- **A temporary problem resolves itself.** Every automatic round (daily) compares the new download with the list in
+  use again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
+  use, the hold ends too. A lasting reorganisation of the source (for example a list that gains IPv6 for the first
+  time) stays held until you accept it.
 - **A list in use that is weeks old** (held updates, failed downloads) is compared with weeks of churn: the limit
   for added space grows with its age - x1 for three weeks, then in proportion (x2 at six weeks), never more than
   four `/8`s / a `/20` (the limit for accepted updates, below). The other side of this: a held update that keeps
