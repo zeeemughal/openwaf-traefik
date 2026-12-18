@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import type { ListName } from '../lib/api/types';
+  import type { ListName, ListState } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import Badge from '../lib/components/Badge.svelte';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
@@ -28,20 +28,31 @@
       description:
         'Downloads the lists the config uses (or all of them if it uses none) from their sources and re-applies the ' +
         'rules if a list changed. A failed download keeps the list in use, and so does a list that changes too ' +
-        'much (the safety check; accept it below after checking it). This can take a minute.',
+        'much (the safety check holds it; the next download is checked again, or accept it below after checking ' +
+        'it). This can take a minute.',
       commit: () => api.updateLists(undefined, force),
       confirmLabel: 'Update now',
       successText: 'Lists updated',
     };
   }
 
-  // the safety check refused an update of this list: an admin may accept it (explicitly, for this list only)
-  function acceptLarge(name: ListName, reason: string) {
+  // the safety check held an update of this list: an admin may accept it (explicitly, for this list only)
+  function acceptLarge(name: ListName, refused: ListState['refused']) {
+    const beyond = refused?.beyond_hard_cap === true;
+    const what = refused?.summary ? `It changes: ${refused.summary}. ` : `${refused?.reason ?? ''} `;
     change = {
-      title: `Accept the new ${name} list`,
-      description: `${reason} Accept it only if the change is expected (e.g. the source was reorganised): the new list is downloaded again and applied without the change check.`,
-      commit: () => api.updateLists([name], false, true),
-      confirmLabel: 'Accept and apply',
+      title: beyond ? `Accept the new ${name} list beyond the hard limit` : `Accept the new ${name} list`,
+      description:
+        what +
+        (beyond
+          ? 'This EXCEEDS THE HARD LIMIT for accepted updates (four /8s / a /20) - accept it only after a known ' +
+            'reorganisation of the source. '
+          : '') +
+        `Accept it only if the change is expected: only the held list you see here (sha256 ${refused?.sha256 ?? '?'}) ` +
+        'is applied - if a newer one was held meanwhile, nothing is applied and you review that one. The entry ' +
+        'checks still apply.',
+      commit: () => api.updateLists([name], false, true, beyond, refused?.sha256 ?? ''),
+      confirmLabel: beyond ? 'Accept beyond the hard limit' : 'Accept and apply',
       destructive: true,
       successText: `The new ${name} list is applied`,
     };
@@ -125,8 +136,30 @@
               <td><code>{name}</code></td>
               <td>
                 {#if item.refused}
-                  <Badge text="update refused" tone="warn" /> <span class="wrap">{item.refused.reason}</span>
-                  <button type="button" onclick={() => acceptLarge(name, item.refused?.reason ?? '')}>
+                  <Badge text="update held" tone="warn" />
+                  {#if item.refused.used_by_monitor}<Badge
+                      text="held list used in monitor mode"
+                      tone="info"
+                    />{/if}
+                  {#if item.refused.problem}
+                    <span class="wrap">
+                      {item.refused.problem}{item.refused.since
+                        ? ` (held since ${fmtTime(item.refused.since)})`
+                        : ''}
+                    </span>
+                    {#if item.refused.summary}<div class="wrap muted">{item.refused.summary}</div>{/if}
+                    {#if item.refused.sha256}<div class="wrap muted">
+                        sha256 <code title={item.refused.sha256}>{item.refused.sha256.slice(0, 12)}</code>
+                        <span>({item.refused.sha256})</span>
+                      </div>{/if}
+                    <div class="wrap muted">
+                      The list in use is kept; the next download is checked again and applies by itself when
+                      it is normal.{item.refused.used_by_monitor
+                        ? ' Monitor mode uses the held list (it only logs); block mode uses the list in use.'
+                        : ''}
+                    </div>
+                  {:else}<span class="wrap">{item.refused.reason}</span>{/if}
+                  <button type="button" onclick={() => acceptLarge(name, item.refused)}>
                     Accept new list…
                   </button>
                 {:else if item.error}<Badge text="error" tone="danger" />

@@ -18,7 +18,7 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
 | A form or JSON request gets 413 or 400 | The body size or field limit | [413 / 400](#requests-with-a-body-get-413-or-400) |
 | Large uploads get 413 | Body over `maxBodyBytes` | [413](#large-uploads-get-413) |
-| `openwaf status` reports a refused list update | A downloaded list changed a lot | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
+| `openwaf status` reports a held list update (`update held - ...`) | A downloaded list changed more than normal churn; the list in use is kept and the next download is checked again | [Countries and networks](../guides/countries-networks.md#safety-checks-on-downloads) |
 | `openwaf test` fails | Monitor mode, or the wrong target | [Canary](#openwaf-test-fails) |
 
 ## Every site answers 404
@@ -73,8 +73,8 @@ docker compose logs --tail 50 openwaf-engine
 - **Engine stopped:** `docker compose up -d`.
 - **Engine on another network:** Traefik and `openwaf-engine` must share a network (`TRAEFIK_NETWORK` in `.env`).
   Re-run `./detect-network.sh <network>` and `docker compose up -d`.
-- **Engine does not start:** usually missing rule files or permissions. `ls -l data/rules` must show the three
-  `openwaf-*.conf` files owned by `999`. Fix: `sudo cp -n ../engine/rules/*.conf data/rules/ && sudo chown -R 999:999 data`
+- **Engine does not start:** usually missing rule files or permissions. `ls -l data/rules` must show the
+  `openwaf-*.conf` files and `openwaf-multipart.lua`, owned by `999`. Fix: `sudo cp -n ../engine/rules/* data/rules/ && sudo chown -R 999:999 data`
   (`-n` keeps the files the backend generated), then `docker compose up -d` and `docker exec openwaf-backend openwaf apply`.
 - **Slow engine:** the plugin waits `timeoutMillis` (2 s) and then answers `502`.
 - **While the engine is being re-created** (`--force-recreate`, an upgrade) sites answer `502` or `504` for a few

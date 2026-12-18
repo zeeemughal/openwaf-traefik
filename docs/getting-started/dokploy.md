@@ -79,7 +79,7 @@ API or the Dokploy dashboard.
 
 ```sh
 mkdir -p data/rules data/logs data/status data/backend
-cp ../engine/rules/*.conf data/rules/          # the engine needs these three files to start
+cp ../engine/rules/* data/rules/              # the engine needs these files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
 docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.3
 docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running

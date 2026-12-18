@@ -89,6 +89,8 @@ CUSTOM_FORBIDDEN_RE = re.compile(
     # 511 is the engine's "no valid engine key" answer: the plugin handles it like an unreachable engine (errorStatus,
     # or the request passes with failOpen), so a rule denying with it would let attacks through with failOpen
     r"|\bstatus\s*:\s*\+?0*511|\bsetenv\s*:\s*!?\s*OPENWAF_"
+    # OpenWAF's markers for the engine's Apache layer (OPENWAF_*): a macro in a setenv name could expand to one
+    r"|\bsetenv\s*:[^=,]*%\{"
     # the collections of OpenWAF's rate limits: opened first by a custom rule, they would hold other keys; written by
     # one, they would change OpenWAF's counters (checked with quotes removed: initcol:'resource=x' is the same)
     r"|\binitcol\s*:\s*(?:resource|session|user)\b|\bset(?:sid|uid|rsc)\s*:"

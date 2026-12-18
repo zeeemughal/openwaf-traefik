@@ -38,7 +38,7 @@ services:
       - REMOTEIP_INT_PROXY=${REMOTEIP_INT_PROXY:-172.16.0.0/12}
     volumes:
       - ./data/logs:/var/log/modsec
-      - ./data/rules:/etc/modsecurity.d/owasp-crs/plugins   # needs openwaf-config/before/after.conf (see engine/rules)
+      - ./data/rules:/etc/modsecurity.d/owasp-crs/plugins   # needs the files of engine/rules (*.conf + openwaf-multipart.lua)
       - ./data/status:/var/openwaf/status
       - ../engine/waf-vhosts.conf:/usr/local/apache2/conf/extra/httpd-vhosts.conf:ro
       - ../engine/watcher.sh:/openwaf/watcher.sh:ro

@@ -41,7 +41,7 @@ def lint(files: dict[str, str]) -> list[str]:
             where = f"{name}:{no}"
             if _unescaped_quotes(s) % 2:
                 problems.append(where + " unbalanced quotes: " + s[:120])
-            is_rule = s.startswith("SecRule ") or s.startswith("SecAction ")
+            is_rule = s.startswith(("SecRule ", "SecAction ", "SecRuleScript "))
             if expect_chain and not s.startswith("SecRule "):
                 problems.append(where + " chain not continued")
             if is_rule and not expect_chain and CHAIN_RE.search(s) and SIDE_EFFECT_RE.search(s):

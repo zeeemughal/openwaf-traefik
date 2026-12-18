@@ -62,7 +62,7 @@ if it did (`...openwaf-engine-1 Recreated`), skip it - each re-create means a fe
 answer `502` or `504`, or pass uninspected with `failOpen`).
 
 `openwaf apply` rewrites the rule files in `data/rules` with the new backend. Running the engine **without** the
-backend (rule files written by hand)? Compare your files with `engine/rules/*.conf`, and run
+backend (rule files written by hand)? Compare your files with `engine/rules/` (copy new support files such as `openwaf-multipart.lua` too), and run
 `deploy/engine-key.sh` ([Engine key](../guides/engine-key.md#engine-without-the-backend)).
 
 Then update the plugin in Traefik - **only if the changelog names a new plugin release** (or, with the local
@@ -104,6 +104,14 @@ docker exec openwaf-backend openwaf test
 
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
+
+## Upgrading from 0.1.3 to 0.1.4
+
+The [steps](#steps) as usual. **Do not skip the `--force-recreate openwaf-engine` line** unless `up -d` printed
+"...openwaf-engine-1 Recreated": `engine/waf-vhosts.conf` changed (a cut-off request body gets `400` instead of
+`500`), and only a re-created engine loads it. Without it nothing breaks - such requests keep getting `500`.
+`openwaf apply` writes two new kinds of files next to the rule files (`openwaf-multipart.lua`, `openwaf-*.asis`);
+an engine without the backend copies them from `engine/rules/` (all files, not only `*.conf`).
 
 ## Upgrading from 0.1.2 to 0.1.3
 
@@ -207,7 +215,7 @@ Other changes in 0.1.0:
   `openwaf.yml`; the first apply adds it, so the file is rewritten once (comments are lost). The counters move, so
   every rate-limit counter starts from zero once and running bans end at the upgrade.
 - **List updates** that change a list a lot are refused until you accept them with
-  `openwaf lists update --accept-large-change NAME` ([how](../guides/countries-networks.md#a-refused-update)).
+  `openwaf lists update --accept-large-change NAME` ([how](../guides/countries-networks.md#a-held-update)).
 - **Statuses:** `511` is reserved for engine authentication; a `status: 511` in `openwaf.yml` or in custom rules is
   refused. Custom rules may no longer use continuation lines (a line ending in `\`): put each directive on one line
   ([Custom rules](../guides/custom-rules.md)).

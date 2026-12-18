@@ -272,9 +272,13 @@ Made while building the backend (simplest secure option where the spec left a ch
   ModSecurity merges parallel increments, so the counter can skip values. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
   the e2e engine: ModSecurity 2 keeps all variables of one collection key in one SDBM record of ~1 KB and silently
   does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
-  rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values), so the rules are
+  rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values; re-measured for
+  0.1.4 with every counter at its ban value and a one-day expiry: 13 fit, 14 do not), so the rules are
   spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
-  `setuid`), at most 10 enabled rules each, at most 30 rules; a collection is opened only when one of its rules
+  `setuid`), at most 10 rules each (disabled ones count), at most 30 rules. The 3 spare places hold the counters
+  of rules removed recently; the backend remembers removed rules for 2 h (`ratestate`, longer than a window or a
+  ban lives) and the generated rules delete their counters and `__expire_` variables when a client's collection is
+  opened (deleting the counter alone leaves its expiry variable in the record). A collection is opened only when one of its rules
   applies (custom rules must not initialise these collections). A rule's collection is stored in `openwaf.yml`
   (`collection`): assigned to the least-full collection when the rule is created and kept from then on (also by
   `--replace`), so any names fit and enabling a rule never fails. Neither the position (removing a rule moved others

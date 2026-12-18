@@ -28,10 +28,87 @@ All notable changes to this project are documented here. The format is based on
 ### Upgrade notes
 - Rolling back to 0.1.3: remove `apps:` first (0.1.3 refuses the key). A file saved without apps has no `apps:` key.
 
+### Fixed
+- **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
+  without its final boundary made the engine answer `500` before any rule ran. Now it answers `400` - **in monitor
+  mode too**: the phase-2 rules (custom deny rules among them) never ran for such a body, so it is never passed on.
+  It is logged as blocked, "Not fully inspected" (`4109025`; in monitor mode `4109026`, "malformed body: refused in
+  monitor mode too"). Another engine error at the same point is answered `400` the same way and logged as "engine
+  error before inspection" (`4109029`). A rule's own `status:500` still answers `500`. A client on `ip_allow` or an
+  `url_allow` path still gets the engine's `500` for such a body (as before). This needs the new
+  `engine/waf-vhosts.conf` (**re-create the engine container**, see the upgrade guide) and the answer files
+  `openwaf-body-refused.asis` and `openwaf-engine-error.asis` in the rules dir (`openwaf apply` writes them; an
+  engine without the backend copies them from `engine/rules/`).
+- **Rate limits keep counting after rules are replaced** (#20). A removed rule's counters stayed in each client's
+  record until they expired (up to the ban, 1 h). One record holds about 13 counters (measured again: an IPv6
+  client, every counter at its ban value), so replacing more than 3 rules of a collection could make a client's
+  record too large to store, and ModSecurity then silently stopped counting that client. Now the backend remembers
+  removed rules for 2 hours (`rate-removed.json` in its state directory, at most 300) and the generated rules delete
+  their counters (and expiry) when a client's collection is opened. Kept rules and rules re-added with the same name
+  keep their counters and bans. The e2e suite replaces all 30 rules for a client that still holds the old counters
+  and checks that each new rule bans, with all 30 bans stored at once.
+- **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
+  response: for requests it let through (not blocked, status below 400) `openwaf logs` now shows `pass` instead of
+  `200`, and the web UI's event page "passed to the app"; a 4xx no rule blocked (e.g. `408`) keeps its number. The
+  stored and API `status` is unchanged (the engine's answer) and documented as such.
+- **Custom rules: `setenv` with a macro in the variable name is refused** (e.g. `setenv:%{tx.n}=1`): it could
+  expand to one of OpenWAF's own `OPENWAF_*` markers, which custom rules may not set. A macro in the value is fine.
+
 ### Changed
+- **List updates are automatic for normal churn; only abnormal ones are held.** 0.1.3 refused routine X4BNet
+  datacenter updates because one new provider's IPv6 `/29` allocation exceeded the IPv6 limit of a `/32`, so lists
+  went stale. The limits are now calibrated on a year of the X4BNet datacenter + VPN lists (largest gross added space
+  of the datacenter list: IPv4 0.92 x `/8` in a day, 1.11 in 30 days, 1.27 in 37, 2.15 in 90; IPv6 - changing daily
+  only since 2026-10-30, so these rest on **46 days** of data - 0.51 x `/24` in a day, 1.56 in 30 days). An update is
+  held when it adds, compared with the list in use, a `/8` (IPv4) or a `/23` (IPv6) or more, or more than half of the
+  list's space (at least `/16` / `/44`); added space is still counted gross (a swapped `/8` is held). The entry rule
+  (more than half added or removed), the address removal rule, `/8` / `/16` entry widths and the hard limits for
+  accepted updates (four `/8`s / a `/20`) are unchanged.
+- **A 30-day budget against changes split into pieces**: an update is also held when it adds two `/8`s / a `/22` or
+  more compared with the list in use 30 days ago (accepted copies kept compressed in `lists/history/<name>/`), and,
+  for 30 days after a hold, when the list would hold a day's allowance or more of the held space - a held change does
+  not come back whole or in large pieces, while the day's routine churn still applies.
+- **A held update is checked again with every download**: the list in use stays, and the next normal download is
+  applied by itself (also when the source goes back to the list in use). An abnormal list that keeps coming back,
+  whole or in pieces, is never applied by itself - only `--accept-large-change` applies it. If
+  the source has moved on to a normal list meanwhile, accepting applies that one ("the held list is gone"). A list in
+  use that is old because downloads failed gets more room - two `/8`s / a `/22` after a week, three `/8`s / a `/21`
+  after a month, never more - and the age stops when a hold starts (a lost `state.json` or a hold from 0.1.3 gets the
+  strictest limit), so waiting never wears a hold down.
+- **Tor / VPN / datacenter in `monitor` mode use a held list** (it only logs) in its own rules file
+  (`<name>-held.txt`), unless it has too many new entries; `block` always uses the list in use, the last accepted one
+  - also when a switch is interrupted. Crawler and relay exemptions never use a held list.
+- One list update at a time (a second one fails at once); a `state.json` of the wrong shape is ignored.
+- **An accept applies only the list the admin reviewed** (closes
+  [#17](https://github.com/zeeemughal/openwaf-traefik/issues/17)): `openwaf lists update NAME --accept-large-change
+  --sha256 HEX` (REST `expected_sha256`; the UI sends the SHA-256 of the list it showed; MCP the same, never beyond
+  the hard limit). The SHA-256 is shown next to the summary in `openwaf lists status`, `openwaf status` and the UI. If
+  the held list changed since (a newer download held meanwhile), nothing is applied and the error names the new one.
+  One list per accept; an accept without the SHA-256 is refused (400) with how to get it. **Breaking** for scripts that
+  accept without it.
+- **Accepting beyond the hard limit:** a held list that adds more than four `/8`s / a `/20` (the X4BNet datacenter
+  IPv6 reorganisations of August and October 2026 did) can be accepted with `--accept-large-change NAME
+  --beyond-hard-cap --sha256 HEX` (REST / UI `beyond_hard_cap`, **Accept beyond the hard limit…**): only the held list's exact
+  bytes (SHA-256), entry checks still applied, the summary shown first and recorded in the audit trail with the
+  SHA-256. Automatic updates never go beyond it. An installation stuck since such a rebuild accepts the held list once.
+- Replayed day by day through the shipped update code (X4BNet, Dec 2025 - Dec 2026, starting afresh after each
+  reorganisation of the source): no hold on any routine day - datacenter 0 of 256 + 48 days, VPN 0 of 256 + 123 + 48.
+  The datacenter IPv6 rebuild of 2026-10-29 (about 2.1 x `/20`) is held, as intended; accepted
+  beyond the hard limit on that day, the 49 routine updates after it applied by themselves (0 holds).
+- **Readable reasons** in `openwaf status`, the UI (**update held**, **held list used in monitor mode**) and the audit
+  trail: `IPv6: added ~1.1 x /29 (0.065% of the list), removed ~14 x /29 (0.8% of the list); entries: 22 added, 42
+  removed of 54581`. The state's `refused` entry gains `since`, `problem` and `summary` (and `used_by_monitor` in
+  `openwaf status`); a failed `lists update` names held lists separately ("updates held for review: datacenter").
+  Upgrade: an update 0.1.3 refused needs nothing - the next automatic round checks it again with the new limits.
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
   and 3.15.
+- **Multipart: a file part with an empty file name must be empty.** A part whose `filename` (or `filename*`) is
+  empty and that carries data is now refused with `400` (rule `4109023`, log category "Protocol violation"; monitor
+  mode logs it as `4109024`). Browsers send an empty file name only for a file input left empty, without content, so
+  ordinary forms are not affected. The check is a Lua script next to the rule files, `openwaf-multipart.lua`:
+  `openwaf apply` writes it; an engine without the backend needs it from `engine/rules/` (copy all files there, not
+  only `*.conf`).
 
 ### Security
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old

@@ -61,7 +61,7 @@ Open sessions get a 401 and return to the sign-in form. With the dashboard on a 
 | Logs + Explain | Filter by site, IP, label, rule, category (the attack type), network (Tor / VPN / datacenter), time. An event's category is the attack when there was one; network, country and IP list rules it also hit are shown as tags. Explain an event: the request, the rules that matched, the raw request, and the suggested exclusion with **Add exclusion…**. Explain an IP: its lists and recent events, block / allow it. |
 | IP lists | Global allow and block lists (IPs and CIDRs). |
 | Exclusions | List, add, remove. |
-| Countries & networks | Country and Tor / VPN / datacenter settings (read-only for now), the state of every list, **Update lists now** / force download; **Accept new list…** for an update the safety check refused. |
+| Countries & networks | Country and Tor / VPN / datacenter settings (read-only for now), the state of every list, **Update lists now** / force download; **Accept new list…** for an update the safety check held (it marks a held list that monitor mode uses). |
 | Custom rules | Edit your ModSecurity rules. |
 | Rate limits | List, add, edit (replace), remove; the login and API presets. |
 | Settings | Global mode, the per-app label policy (allowed, stricter only, rules apps may exclude), validate / test / apply, check a YAML file, the effective configuration. |

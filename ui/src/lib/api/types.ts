@@ -64,8 +64,30 @@ export interface ListState {
   updated?: number; // unix time of the last successful download
   entries?: number;
   error?: string;
-  /** The last update changed the list too much and was not applied (the list in use is kept). */
-  refused?: { time: number; reason: string };
+  /**
+   * The last update changed the list too much: it is held, the list in use is kept and the next download is checked
+   * again (a normal one applies by itself).
+   */
+  refused?: {
+    time: number;
+    /** first held (unix time; a hold ends when an update applies) */
+    since?: number;
+    reason: string;
+    /** SHA-256 of the held list (the country database: its version) - an accept is bound to it */
+    sha256?: string;
+    /** why it is held, readable ("IPv4: added /8, more than the limit of ...") */
+    problem?: string;
+    /** what it changes, readable ("IPv6: added ~1.1 x /29 (0.065% of the list), ...; entries: ...") */
+    summary?: string;
+    /** tor / vpn / datacenter in monitor mode use the held list (it only logs); block mode never does */
+    used_by_monitor?: boolean;
+    /** monitor mode may use it (it passed the entry rule) */
+    monitor?: boolean;
+    /** age of the list in use (seconds) the check used, frozen while held */
+    age?: number;
+    /** it adds more than the hard limit (four /8s / a /20): accepting it needs an explicit extra confirmation */
+    beyond_hard_cap?: boolean;
+  };
   source?: string;
   version?: string;
   source_info?: { title: string; credit: string; license: string; link: string } | null;
@@ -339,6 +361,8 @@ export interface LogEvent {
   country: string;
   method: string;
   uri: string;
+  /** The engine's answer: the visitor's status when `action` is blocked; for other actions usually 200 = passed
+   * on to the app, whose own answer is not logged (a 4xx here means the request never reached the app). */
   status: number;
   action: StoredAction;
   category: string;

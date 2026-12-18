@@ -107,12 +107,20 @@ openwaf collect                      # read new audit log entries into the datab
 | `counted` | A rate limit in `count` mode fired. |
 | `logged` | Below the threshold (only with `logs.low_score: true`). |
 
+The status column is the engine's answer: the status the visitor got for a `blocked` request. For a request the
+engine let through it reads `pass`: the request went on to the app, and the app's own answer is not logged (the
+engine never sees it; the stored `status` is then the engine's `200`). A `4xx` that no rule blocked (e.g. `408`,
+the body never arrived) keeps its number.
+
 ## Lists
 
 ```
 openwaf lists update [geo tor vpn datacenter crawlers relay] [--force] [--accept-large-change]
-                                     # --force: download again; --accept-large-change NAME: apply the refused
-                                     # list currently in lists/NAME.refused.txt (re-check it right before)
+                                     # --force: download again; --accept-large-change NAME: apply the held
+                                     # list currently in lists/NAME.refused.txt (re-check it right before);
+                                     # --sha256 HEX (required with --accept-large-change): the held
+                                     # list you reviewed (`lists status` shows it);
+                                     # --beyond-hard-cap: also when it adds more than four /8s / a /20
 openwaf lists status                 # state, sources and credits of the downloaded lists
 ```
 

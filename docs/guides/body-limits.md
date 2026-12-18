@@ -144,10 +144,25 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
 
 - The non-file size of a multipart body is `Content-Length` minus the file parts, so it includes the multipart
   framing (about 150 bytes per part).
-- Data sent as a file part (with a `filename`, also an empty one: `filename=""`) counts as a file: it is not limited
-  by `body_bytes` and the engine does not inspect it as a field - the same as before. Some app frameworks read a
-  part with an empty filename as an ordinary field.
+- Data sent as a file part (a part with a `filename`) counts as a file: it is not limited by `body_bytes` and the
+  engine does not inspect it as a field.
+- **A file part with an empty file name must be empty** (since 0.1.4). Browsers send `filename=""` only for a file
+  input left empty, and then without content; some app frameworks read such a part as an ordinary form field. A
+  part whose `filename` or `filename*` is empty and that carries data is refused with `400` (rule `4109023`, log
+  category **Protocol violation**); monitor mode logs it (`4109024`). The engine checks it with a small Lua script
+  next to the rule files (`openwaf-multipart.lua`, written by `openwaf apply`). A script that sends a file with an
+  explicitly empty name (`FormData.append(name, blob, "")`) gets this `400` too; if an app of yours really does
+  that, exclude the rule for its path: `openwaf exclusion add --rule 4109023 --site <host> --path <path>`.
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
   rule (200002) before the size check.
+- A body that is **cut off** (JSON or XML that ends early, a multipart body without its final boundary) is refused
+  with `400` - **in monitor mode too**, logged as blocked, **Not fully inspected** (`4109025`; `4109026` in monitor
+  mode: "malformed body: refused in monitor mode too"). The engine notices only after reading the whole body,
+  before any phase-2 rule runs - including your phase-2 custom rules - so such a request is never passed on. The
+  engine itself would answer `500`: `engine/waf-vhosts.conf` turns exactly that case into `400` with a small answer
+  file next to the rule files (`openwaf-body-refused.asis`, written by `openwaf apply`). Another engine error at the
+  same point (e.g. no temporary file) gets the same `400`, logged as "engine error before inspection" (`4109029`).
+  A rule's own `status:500` stays `500`; a client on `ip_allow` or an `url_allow` path still gets the engine's `500`.
+  Up to 0.1.3 such requests got `500` in both modes.
 - The engine decides what is multipart, not the `Content-Type` alone: a type the engine does not parse as multipart
   (e.g. `multipart/related`) counts as a whole.
