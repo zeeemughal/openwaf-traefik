@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
+  without its final boundary made the engine answer `500` before any rule ran - in monitor mode too, so such
+  requests were blocked there. Now block mode answers `400` and monitor mode lets them pass; both are logged as
+  "Not fully inspected" (`4109025` / `4109026`). A rule's own `status:500` and engine errors still answer `500`.
+  This needs the new `engine/waf-vhosts.conf` (the engine container must be re-created to see it) and the answer
+  files `openwaf-body-pass.asis`, `openwaf-body-refused.asis`, `openwaf-engine-error.asis` in the rules dir
+  (`openwaf apply` writes them; an engine without the backend copies them from `engine/rules/`).
+- **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
+  response: for requests it let through (monitored, counted, logged) `openwaf logs` now shows `pass` instead of
+  `200`, and the web UI's event page "passed to the app". The stored and API `status` is unchanged (the engine's
+  answer) and documented as such.
+
 ### Changed
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
@@ -23,6 +36,12 @@ All notable changes to this project are documented here. The format is based on
 - `openwaf-allow` (deploy) and the e2e helper containers: `nginx:1.29-alpine` -> `nginx:1.30-alpine` (stable, nginx
   1.30.9). The 1.29 mainline line gets no more releases. Same port (80), user and config; pull the new image with
   `docker compose pull openwaf-allow && docker compose up -d openwaf-allow`.
+
+### Tests
+- **Rate limits at the maximum** (#20): the e2e suite now gives one client a ban from each of the 30 rules
+  (10 per counter collection) and checks that every rule bans and every record is still stored. The record limit
+  behind the 10-per-collection cap was measured again on the pinned engine: 13 counters at their ban value with a
+  one-day expiry fit in one record for an IPv6 client, 14 do not (the record is then silently not stored).
 
 ## [0.1.3] - 2026-12-16
 
