@@ -20,7 +20,7 @@ Traefik middleware has its own [plugin options](plugin-options.md).
 | `deny_status` | `403` | HTTP status for requests blocked by OpenWAF rules and the CRS (400-599, not 511: reserved for engine authentication). |
 | `block_direct_ip` | `true` | Deny requests without a `Host` header or with an IP address as Host (also in monitor mode). Loopback and `network_exempt_paths` are exempt. |
 | `network_exempt_paths` | `[/.well-known/]` | Paths that skip the country, Tor / VPN / datacenter and direct-IP rules - so Let's Encrypt HTTP-01 validators (they run in datacenters in many countries; Traefik's challenge router is behind the WAF) get through. Only plain fetches: `GET` / `HEAD`, no query string, no body; the path is matched case-sensitively and must be plain (no `%`, `;`, `\`, `//`, dot segments in the request). An entry ending in `/` covers what is below it, any other entry that path and what is below it as whole segments. The IP block list, access rules, URL allowlist, rate limits and the OWASP rules still apply. At most 20; `/` is refused. [Countries and networks](../guides/countries-networks.md#lets-encrypt-and-other-validators). |
-| `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). |
+| `ip_allow` | `[]` | IPs / CIDRs that bypass the WAF completely (also accepts `{ip: ..., note: ...}`). No range wider than a /8 (IPv4) or a /16 (IPv6). |
 | `ip_block` | `[]` | IPs / CIDRs that are always denied. |
 | `update_check` | `true` | Update notice: `openwaf serve` asks GitHub at most once a day (plus a random delay; the first time 5-60 minutes after the start) whether a newer release exists, and `openwaf status`, the REST API / MCP `status` and the web UI (a dismissible banner on the Overview) say so. It only tells you - nothing is downloaded or installed. What is sent: one HTTPS request a day to GitHub's API (`api.github.com`, TLS verified) with the generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees your server's IP address. `false` = no request at all. A blocked or failed request (no internet, GitHub's rate limit) only shows "could not check" (Settings, `openwaf status`). Written to openwaf.yml only when `false`. See [Update notice](../operations/upgrade.md#update-notice). |
 | `custom_rules` | `""` | Your own ModSecurity rules, appended last before the CRS rules. Only `SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveById/ByTag/ByMsg`, `SecRuleUpdateTargetById/ByTag/ByMsg`, `SecRuleUpdateActionById`; one directive per line (no backslash continuation lines); ids 1-99999 or 1000000-3999999 (never OpenWAF's 4100000-4199999, also not in remove / update by id); `status:` 3 plain digits 100-599, not 511; tag / msg selectors literal text only; no `exec:`, piped targets or file operators. Syntax is checked by the engine (`httpd -t`); rejected rules are rolled back. See [Custom rules](../guides/custom-rules.md). |
@@ -42,6 +42,12 @@ Hosts are lower-cased; a port and a trailing dot are ignored (Traefik routes `ex
 
 IP rules per site and/or path. Block rules run first, then "only these IPs"; the global `ip_allow` list always wins.
 Paths are matched URL-decoded, normalised (`//`, `/./`, `/../`) and case-insensitively.
+
+**IP addresses and ranges** (`ip_allow`, `ip_block`, access rules): an IPv4 or IPv6 address or a CIDR with a prefix
+length (`203.0.113.0/24`, `2001:db8::/32`), ASCII only. Not accepted: an IPv6 zone (`fe80::1%eth0`), a netmask
+instead of a prefix length or a prefix with a leading zero (`/024`). Values are stored in canonical form (host bits
+cleared, IPv6 compressed and lower-case: `2001:DB8:0::1/128` becomes `2001:db8::1`). Entries that let IPs in
+(`ip_allow`, `action: only`) may be no wider than a /8 (IPv4) or a /16 (IPv6).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -116,17 +122,19 @@ Needs the lists: `openwaf lists update`.
 Rate limits per client IP, like AWS WAF rate-based rules (ported from OpenWAF for aaPanel): every rule counts the
 requests of each client IP (the real visitor address, `REMOTE_ADDR` after the engine's `mod_remoteip`) in a fixed
 window. While an IP is over the limit, its requests get `status` (429) with `Retry-After` (the seconds left), until
-the window ends - or, with a `penalty`, for that many seconds from the first request over the limit (a ban, for login
-pages; it can also be shorter than the window). Released automatically, the count then starts again. One log event
+the window ends - or, with a `penalty`, for that many seconds from the first request over the limit, and again from
+every refused request after it (a ban, for login pages: a client that keeps sending stays banned; it can also be
+shorter than the window). Released automatically, the count then starts again. One log event
 per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 30
 rules, any names. ModSecurity stores the counters of one IP in three small records (`collection`, at most 10 rules
 each, disabled ones included): OpenWAF gives a new rule the least-full record and stores it in `openwaf.yml`, so
 editing, disabling or removing other rules never moves a rule's counter or lifts its ban. `openwaf apply` writes the
 file back when a rule has no `collection` yet (a hand-written rule, an older config) - comments in the file are lost
 then. Requests of one
-IP that arrive at the same moment read the same stored counter: a burst of parallel requests can pass before it is
-counted (the next request is then refused), and can end a `penalty` ban at the end of the window - a limit of
-ModSecurity's persistent collections. Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
+IP that arrive at the same moment are all counted but read the same stored counter: a burst of parallel requests can
+pass before it is counted (the next request is then refused). A request in progress when a ban starts can end the
+ban of a client that then stays silent at the end of the window - a limit of ModSecurity's persistent collections,
+see the [rate limits guide](../guides/rate-limits.md#good-to-know). Rate limits are OpenWAF's own rules: they also enforce in monitor mode,
 not on sites switched `off`, allow-listed IPs or URLs. Counters live in the engine (`SecDataDir`, in the container)
 and start from zero when the engine restarts. Manage them with `openwaf rate list|add|preset|del` (`del` takes the name, or the number from `rate list` when no rule
 has that name).
@@ -143,7 +151,7 @@ has that name).
 | `methods` | `[]` | e.g. `[POST]`; empty = all methods. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. |
 | `count_static` | `false` | Also count static files (GET/HEAD for css, js, images, fonts, media - not a script with a path after it such as `/wp-login.php/x.css` or `/default.aspx./x.css`, nothing with a `;` such as `/api/x;.js` (Java servers route it to `/api/x`), nothing still encoded after decoding). Requests the plugin skips with `skipStaticFiles` never reach the engine and are never counted. |
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
-| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
+| `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on, and from every refused request after it (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked (400-599, not 511). |
 | `collection` | assigned | Set by OpenWAF, not by you: the engine record (`resource`, `session` or `user`) that holds this rule's counters. Assigned when the rule is created and kept from then on (also by `rate add --replace`). Leave it out of rules you write by hand; `openwaf apply` fills it in. More than 10 rules with the same `collection` is an error. |
 

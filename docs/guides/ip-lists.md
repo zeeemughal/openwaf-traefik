@@ -8,7 +8,9 @@ docker exec openwaf-backend openwaf ip block del 203.0.113.0/24
 ```
 
 Blocked IPs get `403`, also in monitor mode - except on sites switched `off` and on `url_allow` paths, which skip
-the block list too. IPv4, IPv6 and CIDR ranges work. Access rules (below) apply even there.
+the block list too. IPv4, IPv6 and CIDR ranges work (prefix lengths only, no netmasks; no IPv6 zone such as
+`%eth0`; stored in canonical form - see [the reference](../reference/configuration.md#access_rules-list-at-most-199)).
+Access rules (below) apply even there.
 
 ## Always allow an IP
 

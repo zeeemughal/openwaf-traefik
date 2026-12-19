@@ -46,6 +46,17 @@ All notable changes to this project are documented here. The format is based on
 ### Upgrade notes
 - Rolling back to 0.1.3: remove `apps:` and `update_check:` first (0.1.3 refuses both keys). A file saved without
   apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.
+- `ip_allow`, `ip_block` and access rules no longer accept an IPv6 zone (`fe80::1%eth0` - a zone means nothing to a
+  WAF rule), a netmask instead of a prefix length (also `/0.0.0.0`, which meant "everyone") or a prefix with a
+  leading zero. `ip_allow` and access rules with `action: only` no longer accept ranges wider than a /8 (IPv4) or a
+  /16 (IPv6). A config with such an entry is refused when it is loaded, so `openwaf ip del` cannot remove it:
+  **edit `openwaf.yml` by hand** (drop the `%...` part, or write the prefix length) before or after upgrading, then
+  run `openwaf apply`.
+- An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
+  update`" instead of being passed to the engine.
+- **Rate limits: counters and bans of rules in the `resource` collection start from zero once**, when 0.1.4's rules
+  are applied (`openwaf rate list` shows each rule's collection). The engine keeps those counters in a record with a
+  new name; the old records expire on their own. Rules in `session` and `user` keep their counters.
 
 ### Fixed
 - **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
@@ -130,6 +141,44 @@ All notable changes to this project are documented here. The format is based on
   only `*.conf`).
 
 ### Security
+- Input hardening for IP addresses and networks: every IP / CIDR - downloaded lists (Tor, VPN, datacenter, crawler
+  and Private Relay exemptions, the country database), `ip_allow` / `ip_block`, access rules, and values from the
+  CLI, REST API and MCP - must consist only of hex digits, `.`, `:` and `/` before it is parsed (no IPv6 zone,
+  whitespace, control characters or non-ASCII digits) and is always written in canonical form. The generator also
+  refuses any engine list file that is not one plain IP / CIDR per line.
+- Special-purpose address space refused in downloaded lists now follows the IANA IPv4 / IPv6 special-purpose
+  registries, plus the transition prefixes that embed IPv4 addresses: added the documentation ranges (192.0.2.0/24,
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32, 3fff::/20), benchmarking (198.18.0.0/15, 2001:2::/48), parts of
+  192.0.0.0/24, 192.88.99.0/24, 6to4 (2002::/16), Teredo (2001::/32), ORCHID (2001:10::/28), IPv4-compatible
+  (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
+  only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
+  lose nothing.
+- Events: rule metadata is read only from the engine's alerts (rule matches and interceptions); other engine
+  messages - e.g. about a request body it could not parse - can quote request data as it is. The texts that choose
+  the "Body limit" / "Too many fields" categories are matched only at the start of the engine's text.
+- A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is compared with its
+  valid entries only (every change check still applies) and rewritten without the others by the next update.
+- **Rate limits: counters could be under-counted under concurrent requests** (all releases since 0.1.0).
+  - Rules in the `resource` counter collection (the first rule you create, and every third after it) did not
+    combine the counts of requests that ran at the same time, and a ban could end early. The collection is now
+    opened so that the engine combines parallel updates, like `session` and `user`. See the upgrade note: these
+    counters start from zero once.
+  - In every collection, a request counted by one rule could undo what requests running at the same time counted
+    for another rule in the same collection. Each request now updates all counters of the collection it opens,
+    so the engine combines them.
+  - New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`, `rate_engine.py`) send concurrent requests through
+    Traefik and at the engine for each collection.
+  - Known limits: see the rate-limits guide ("Good to know").
+- **Rate limits: a ban is re-armed by every refused request.** A client that keeps sending while banned stays
+  banned until `penalty` seconds after its last request (before: `penalty` seconds after the first refused one).
+  Why: a request already in progress when a ban starts can shorten the ban of a client that then stays silent,
+  down to the end of the current window (documented in the rate-limits guide).
+- **Rate limits: the "already logged" counter value is now 1100000** (was 9000000), so that many requests over the
+  limit at the same moment can never push the stored counter past its maximum value.
+- **Rate limits: a rule's window now starts with the client's first request in any rule of the same counter
+  collection** (`openwaf rate list` shows it), not only with its first request in that rule. Windows stay fixed;
+  a request in progress across the end of a window can make the client's next window longer by as long as it ran
+  past the old window's end plus 2 s, never shorter.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

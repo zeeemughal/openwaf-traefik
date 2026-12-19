@@ -132,6 +132,12 @@ The [steps](#steps) as usual. **Do not skip the `--force-recreate openwaf-engine
 `openwaf apply` writes two new kinds of files next to the rule files (`openwaf-multipart.lua`, `openwaf-*.asis`);
 an engine without the backend copies them from `engine/rules/` (all files, not only `*.conf`).
 
+**Rate limits start from zero once for some rules.** The counters and bans of rules in the `resource` collection
+(`openwaf rate list` shows each rule's collection) are reset when 0.1.4's rules are applied: the engine now keeps
+them in a record with another name, so that requests running at the same time are all counted. A client that was
+banned by such a rule can send again until it goes over the limit again. Rules in `session` and `user` are not
+affected. The old records expire on their own; nothing to clean up.
+
 ## Upgrading from 0.1.2 to 0.1.3
 
 The [steps](#steps) as usual: `git checkout v0.1.3`, `wafc pull`, `wafc up -d` (re-creates the backend and the UI),

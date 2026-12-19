@@ -10,6 +10,7 @@ docs/reference/configuration.md.
 from __future__ import annotations
 
 import builtins
+import ipaddress
 import logging
 import os
 import re
@@ -466,6 +467,19 @@ def _ip_list(value: Any) -> list[str]:
 
 
 IPList = Annotated[list[str], BeforeValidator(_ip_list)]
+# Shortest prefix an entry that ALLOWS may have (ip_allow, an "only" access rule): a /0 or similar there would let
+# everyone in - almost always a mistake (e.g. the netmask form 1.2.3.4/0.0.0.0, which is refused anyway).
+MIN_ALLOW_PREFIX = {4: 8, 6: 16}
+
+
+def _check_allow_width(ips: list[str]) -> None:
+    for ip in ips:
+        net = ipaddress.ip_network(ip)  # already canonical (check_ip)
+        if net.prefixlen < MIN_ALLOW_PREFIX[net.version]:
+            raise ValueError(
+                f"{ip} is too wide for an entry that allows - the widest accepted is a /{MIN_ALLOW_PREFIX[4]} "
+                f"(IPv4) or a /{MIN_ALLOW_PREFIX[6]} (IPv6)"
+            )
 
 
 def _body_bytes(value: int) -> int:
@@ -569,6 +583,8 @@ class AccessRule(Strict):
             check_path(self.path, self.match)
         if not self.ips:
             raise ValueError("an access rule needs at least one IP / CIDR")
+        if self.action == "only":
+            _check_allow_width(self.ips)
         return self
 
 
@@ -700,7 +716,7 @@ class RateLimit(Strict):
     window: int = 60
     action: Literal[RATE_ACTIONS] = "block"  # type: ignore[valid-type]
     # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
-    # and a banned IP causes no writes - a longer ban would silently end after an hour
+    # and a banned IP that stays silent causes no writes - a longer ban would silently end after an hour
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
     status: DenyStatus = 429
     # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
@@ -943,6 +959,12 @@ class Config(Strict):
     @classmethod
     def _custom(cls, value: Any) -> Any:
         return check_custom_rules(value or "")
+
+    @field_validator("ip_allow")
+    @classmethod
+    def _ip_allow(cls, value: list[str]) -> list[str]:
+        _check_allow_width(value)
+        return value
 
     @field_validator("network_exempt_paths", mode="before")
     @classmethod

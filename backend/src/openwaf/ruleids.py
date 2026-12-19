@@ -81,20 +81,22 @@ COUNTRY_SITE_SKIP = 4105590
 COUNTRY_GLOBAL = 4105900
 ANON_CATEGORY = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}  # fixed: log filters / exclusions keep working
 RATE_SHARED = (4104002, 4104003)  # static flag reset, static flag (same ids as OpenWAF aaPanel)
-# Rate limit counters are stored per client IP in ModSecurity persistent collections. One SDBM record holds about
-# 1 KB: measured in the e2e engine, 13 counters fit next to the built-in fields with an IPv6 key and 7-digit values,
-# 14 do not - and an oversized record is silently not stored (the IP is never counted). So the rules are spread over
-# three collections that can be keyed by the client IP, at most RATE_RULES_PER_COLLECTION rules each (headroom for
-# longer keys, counters and variables of a removed rule until they expire). `ip` is left to the CRS (its default
-# collections, DoS plugins: if OpenWAF opened `ip` first, their initcol would be ignored and their variables would
-# land in OpenWAF's record). A rule's collection is stored in openwaf.yml (`rate_limits[].collection`): assigned to
-# the least-full collection when the rule is created, never changed - editing, disabling or removing other rules
+# Rate limit counters are stored per client IP in ModSecurity persistent collections. One SDBM record holds about 1
+# KB: measured in the engine (0.1.4, also for setrsc's default_RESOURCE), 13 counters fit next to the built-in fields
+# with an IPv6 key, 7-digit values and a one-day expiry, 12 with 8- to 10-digit values (merged sentinels can grow that
+# long), 14 / 13 do not - and an oversized record is silently not stored (the IP is never counted). So the rules are
+# spread over three collections that can be keyed by the client IP, at most RATE_RULES_PER_COLLECTION rules each
+# (headroom for longer keys, counters and variables of a removed rule until they expire). `ip` is left to the CRS (its
+# default collections, DoS plugins: if OpenWAF opened `ip` first, their initcol would be ignored and their variables
+# would land in OpenWAF's record). A rule's collection is stored in openwaf.yml (`rate_limits[].collection`): assigned
+# to the least-full collection when the rule is created, never changed - editing, disabling or removing other rules
 # never moves a counter (and never lifts a ban).
 RATE_COLLECTIONS = {"resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
 RATE_RULES_PER_COLLECTION = 10
 
 
-RATE_IDS_PER_RULE = 5  # rule n: BLOCKS["rate_limits"].id(n) + 0..4 (scope, start window, count, first hit, repeats)
+RATE_IDS_PER_RULE = 6  # rule n: BLOCKS["rate_limits"].id(n) + 0..5 (scope, window start, count, first hit, repeats,
+# previous-window expiry)
 LABEL_RELAX = 4108001  # per-app settings may relax protection: tell the plugin (env -> response header)
 # engine authentication - the first rules of openwaf-before.conf (engine/rules/openwaf-before.conf uses the same ids)
 LABEL_KEY_SANITISE = 4108005  # mask X-OpenWAF-Key in the audit log (always)
