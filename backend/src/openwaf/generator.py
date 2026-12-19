@@ -959,11 +959,11 @@ def rate_rules(build: _Build) -> list[str]:
     dropped. So every request that opens a collection touches all of its rules' counters (2.) and creates the
     missing ones with their expiry (3.): it always loads a counter together with its expiry, and its own change of
     each is merged. A request in progress across the end of a window would write back the past expiry it loaded
-    (removing the new window's counter): it sets that expiry to now first (5.), a merged change, so the new window
-    gets longer only by how long that request ran past the old window's end. What remains: a request that was already in progress when a ban started writes back the
-    expiry it loaded (the window end): the ban of a client that then stays silent can end at the window end; the
-    next refused request moves it to `penalty` seconds from then again. A separate ban variable does not help: an
-    in-progress request drops it.
+    (removing the new window's counter): it sets that expiry to now + 2 s first (5.), a merged change, so the new
+    window gets longer only by how long that request ran past the old window's end, plus 2 s. What remains: a
+    request that was already in progress when a ban started writes back the expiry it loaded (the window end): the
+    ban of a client that then stays silent can end at the window end; the next refused request moves it to
+    `penalty` seconds from then again. A separate ban variable does not help: an in-progress request drops it.
     Rules are spread over the IP-keyed collections (at most RATE_RULES_PER_COLLECTION per record); a collection is
     only opened when one of its rules applies."""
     rules = [rule for rule in build.cfg.rate_limits if rule.enabled]
@@ -1072,11 +1072,12 @@ def rate_rules(build: _Build) -> list[str]:
     # 5. a request that loaded a counter in the previous window (in progress across the window's end) would write the
     # old expiry back as it loaded it and so remove the new window's counter (and a block or ban in it). At the end
     # of such a request (phase 5, before the record is stored) its loaded expiry is now or in the past (ModSecurity
-    # treats an expiry equal to now as expired): set it to now with setvar. That makes it a change, merged into the
-    # stored expiry: the new window's expiry grows by how long this request ran past the old window's end (0 in the
-    # same second; parallel requests add only their own overrun), and when no new window exists the counter just
-    # expires. Not expirevar (writes the old value back), not + window (parallel requests would add up windows).
-    for n, (rule, key, collection) in enumerate(zip(rules, keys, collection_of, strict=True), start=1):
+    # treats an expiry equal to now as expired): set it to now + 2 s with setvar. That makes it a change, merged into
+    # the stored expiry: the new window's expiry grows by how long this request ran past the old window's end plus
+    # 2 s (parallel requests add only their own), and when no new window exists the counter expires 2 s later. Not
+    # = now: a variable whose own expiry has passed is not stored at all (measured: the counter was removed). Not
+    # expirevar (writes the old value back), not + window (parallel requests would add up windows).
+    for n, key, collection in zip(range(1, len(rules) + 1), keys, collection_of, strict=True):
         expiry = f"{collection}.__expire_{key}"
         out.append(
             f'SecRule TX:OPENWAF_RL_{collection.upper()} "@eq 1" "id:{BLOCKS["rate_limits"].id(n) + 5},phase:5,t:none,'
@@ -1084,7 +1085,7 @@ def rate_rules(build: _Build) -> list[str]:
         )
         out.append(
             f'    SecRule {collection.upper()}:__EXPIRE_{key.upper()} "@le %{{TIME_EPOCH}}" '
-            f'"t:none,setvar:{expiry}=%{{TIME_EPOCH}}"'
+            f'"t:none,setvar:{expiry}=%{{TIME_EPOCH}},setvar:{expiry}=+2"'
         )
     out.append("SecMarker OPENWAF_RATE_END")
     return out

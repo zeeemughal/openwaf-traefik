@@ -131,7 +131,8 @@ def test_block_rule_with_penalty():
     assert f'{VAR} "@ge {sentinel}"' in repeat[1] and "ctl:auditEngine=Off" in repeat[1] and retry in repeat[1]
     # a blocked request SETS the ban's end to `penalty` from now again (sliding ban), before Retry-After is read
     assert f"ctl:auditEngine=Off,expirevar:{var}=120,setvar:tx.openwaf_retry=" in repeat[1]
-    assert f"{collection}.__expire_{key}=+" not in text  # never a relative change of an expiry (a sum of timestamps)
+    # an expiry is changed relatively only right after it is set to now (5.): never a sum of timestamps
+    assert f"{collection}.__expire_{key}=+2" in text and text.count(f"{collection}.__expire_{key}=+") == 1
 
 
 # concurrency: parallel requests that all find the counter over the limit each set the sentinel; ModSecurity merges
@@ -339,12 +340,12 @@ def test_opening_a_collection_touches_its_rules_counters():
         in rule_lines(text, ruleids.RATE_COLLECTIONS["session"])[0]
     )
     # +0 on an expiry would be merged into a sum (the only relative change: right after it is set to now, see 5.)
-    assert not re.search(r"setvar:\w+\.__expire_\w+=\+", text)
+    assert not re.search(r"setvar:\w+\.__expire_\w+=\+0", text)  # +0 on an expiry: merged into a sum of timestamps
 
 
 # concurrency: a request in progress across the end of a window loaded the old expiry (now or past); before the record
-# is stored it is set to now with setvar - a merged change of about 0 (the new window keeps its expiry), never
-# expirevar (writes the old value back) and never + window (parallel requests would add up windows)
+# is stored it is set to now + 2 s with setvar - a merged change of a few seconds (the new window keeps its expiry or
+# gets a little longer), never expirevar (writes the old value back) and never + window (parallel requests add up)
 def test_a_request_from_the_previous_window_sets_its_old_expiry_to_now():
     text = before(LOGIN)
     base = ruleids.BLOCKS["rate_limits"].id(1)
@@ -352,5 +353,7 @@ def test_a_request_from_the_previous_window_sets_its_old_expiry_to_now():
     late = rule_lines(text, base + 5)
     assert ",phase:5," in late[0] and late[0].startswith('SecRule TX:OPENWAF_RL_RESOURCE "@eq 1"')
     assert f'RESOURCE:__EXPIRE_{key.upper()} "@le %{{TIME_EPOCH}}"' in late[1]  # equal to now = expired
-    assert late[1].endswith(f'"t:none,setvar:resource.__expire_{key}=%{{TIME_EPOCH}}"')
-    assert "expirevar" not in late[1] and "=+" not in late[1]
+    # now + 2 s: a variable whose own expiry has passed is not stored at all; not + window (parallel requests)
+    expiry = f"resource.__expire_{key}"
+    assert late[1].endswith(f'"t:none,setvar:{expiry}=%{{TIME_EPOCH}},setvar:{expiry}=+2"')
+    assert "expirevar" not in late[1]

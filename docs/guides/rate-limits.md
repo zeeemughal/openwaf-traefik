@@ -76,8 +76,8 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
   stays silent, the ban can end when the current window ends instead; the client's next request is refused and
   sets the ban to `penalty` seconds again.
 - **Requests in progress across the end of a window** never reset a counter, a block or a ban: such a request can
-  only make the client's next window longer, by as long as it ran past the end of the old one (through Traefik:
-  milliseconds).
+  only make the client's next window longer, by as long as it ran past the end of the old one plus 2 seconds
+  (through Traefik a request is in the engine for milliseconds).
 
 The ban limit above comes from how ModSecurity 2 stores counters; it is not a setting. If it matters for a rule,
 use a longer window (a silent client is blocked at least until the window ends).

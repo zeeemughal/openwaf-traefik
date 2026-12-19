@@ -209,8 +209,10 @@ def run(c: str) -> None:
         (tripped, released),
     )
 
-    # 8. requests in progress across the end of a window (window 10 s) do not end the new window's block, and do not
-    # make it much longer (Retry-After at most the window + 3 s). Timed to the clock: expiries are whole seconds.
+    # 8. requests in progress across the end of a window (window 10 s) do not end the new window's block, and make it
+    # only a little longer: each adds how long it ran past the old window's end + 2 s (3 requests here, about 1.5 s
+    # late: Retry-After at most 25, while + window each would give about 40). Timed to the clock: expiries are whole
+    # seconds.
     # "crossing": the held requests end a second or more after the old window's end; "same second": they end in the
     # second the old window ends (an expiry equal to now is already expired for ModSecurity)
     for case, start, until in (("crossing", 0.4, 10.8), ("same second", 0.05, 10.05)):
@@ -229,7 +231,7 @@ def run(c: str) -> None:
         m[f"window_end_{case}"] = {"seq": seq, "after": after, "ban_seq": seqb, "ban_after": ban_after}
         check(
             f"{c}: requests in progress across a window end ({case}) do not end the block, nor stretch it",
-            after[0] == 429 and after[1] is not None and after[1] <= 13,
+            after[0] == 429 and after[1] is not None and after[1] <= 25,
             (seq, after),
         )
         check(
