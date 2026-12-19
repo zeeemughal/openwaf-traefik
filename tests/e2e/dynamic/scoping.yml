@@ -67,7 +67,7 @@ http:
     rv7-catch: {rule: "HostRegexp(`^[[:alpha:]]+7\\.rv\\.localhost$`)", entryPoints: [stream], service: fuzz, middlewares: [rt-rv7-catch]}
     # F11: a catch-all with the same priority as the host's router (undefined order)
     rv8-root: {rule: "Host(`rv8.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv8-root]}
-    rv8-catch: {rule: "HostRegexp(`^rv8\\.rv\\.localhost$`)", priority: 23, entryPoints: [web], service: fuzz, middlewares: [rt-rv8-catch]}
+    rv8-catch: {rule: "HostRegexp(`^rv8\\.rv\\.localhost$`)", priority: 24, entryPoints: [web], service: fuzz, middlewares: [rt-rv8-catch]}
     # F13: rv9b joins strict9 automatically (the same Traefik service as its anchor rv9a)
     rv9a: {rule: "Host(`rv9a.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9a]}
     rv9b: {rule: "Host(`rv9b.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9b]}

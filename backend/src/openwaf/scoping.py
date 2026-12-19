@@ -194,6 +194,9 @@ def build_plan(
     result, _state, parsed = apps.compute_details(cfg, routers, list(snapshot.get("services") or []), openwaf,
                                                   previous, now)  # fmt: skip
     infos = {r["route"]: r for r in result["routes"]}
+    routes_by_host: dict[str, list[apps.RouteInfo]] = {}
+    for info in result["routes"]:
+        routes_by_host.setdefault(info["host"], []).append(info)
     plan_hosts = sorted({r["host"] for r in result["routes"] if r["status"] in ("member", "conflict")})
     glob = apps.global_settings(cfg)
     # once per build (F6): rule classification, the routers per host, the routers without a fixed host
@@ -215,8 +218,8 @@ def build_plan(
         settings_of = {path: _route_settings(infos[route_key(host, path)]) for path, _r in mine}
         ghosts = {
             r["path"]: strictest([_route_settings(r), own])
-            for r in result["routes"]
-            if r["host"] == host and r["status"] in ("member", "conflict") and r["path"] not in settings_of
+            for r in routes_by_host.get(host, [])
+            if r["status"] in ("member", "conflict") and r["path"] not in settings_of
         }
         everything = strictest([*settings_of.values(), *ghosts.values(), own, glob])
         why, catchers = _ambiguity(host, mine, unsupported, openwaf, types)

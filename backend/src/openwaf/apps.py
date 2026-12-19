@@ -559,13 +559,30 @@ def _claims(cfg: Config, routers: list[_Router], dokploy: bool) -> tuple[dict[st
     option from labels, is an automatic claim: tighten-only, only for apps with auto_join, and (labels) only while
     `labels: allowed` is on."""
     facts: dict[str, dict[str, set[Any]]] = {}
+    owner = {r.key: name for name, app in cfg.apps.items() for r in app.routes}
+    by_app: dict[str, list[_Router]] = {name: [] for name in cfg.apps}
+    for router in routers:  # one pass (not one per app): the anchor routers of every app
+        if len(router["routes"]) == 1 and route_key(*router["routes"][0]) in owner:
+            by_app[owner[route_key(*router["routes"][0])]].append(router)
     for name in cfg.apps:
-        mine = anchor_routers(cfg, routers, name)
+        mine = by_app[name]
         facts[name] = {
             "services": {r["service"] for r in mine if r["service"]},
             "urls": {r["name_urls"] for r in mine if r["name_urls"]},
             "dokploy": {r["dokploy"] for r in mine if r["dokploy"]},
         }
+    by_service: dict[str, list[str]] = {}
+    by_urls: dict[frozenset[str], list[str]] = {}
+    by_dokploy: dict[str, list[str]] = {}
+    for name, app in cfg.apps.items():
+        if not app.auto_join:
+            continue
+        for service in sorted(facts[name]["services"]):
+            by_service.setdefault(service, []).append(name)
+        for urls in facts[name]["urls"]:
+            by_urls.setdefault(urls, []).append(name)
+        for dokploy_name in sorted(facts[name]["dokploy"]):
+            by_dokploy.setdefault(dokploy_name, []).append(name)
     out: dict[str, list[Claim]] = {}
     notes: dict[str, list[str]] = {}
     for router in routers:
@@ -588,17 +605,14 @@ def _claims(cfg: Config, routers: list[_Router], dokploy: bool) -> tuple[dict[st
                 claims.append({"app": option, "level": AUTO, "why": f"app option from labels ({option})"})
             else:
                 mine_notes.append(f"app option {option} from labels ignored: labels are not allowed")
-        for name, app in cfg.apps.items():
-            if not app.auto_join:
-                continue
-            known = facts[name]
-            if router["service"] and router["service"] in known["services"]:
-                claims.append({"app": name, "level": AUTO, "why": f"same Traefik service {router['service']}"})
-            if router["name_urls"] and router["name_urls"] in known["urls"]:
-                urls = ", ".join(sorted(router["name_urls"]))
-                claims.append({"app": name, "level": AUTO, "why": f"same backend URL {urls}"})
-            if dokploy and router["dokploy"] and router["dokploy"] in known["dokploy"]:
-                claims.append({"app": name, "level": AUTO, "why": f"same Dokploy app {router['dokploy']}"})
+        # indexed (not one check per app): the apps whose anchor routers share the service / URLs / Dokploy app
+        for name in by_service.get(router["service"], ()) if router["service"] else ():
+            claims.append({"app": name, "level": AUTO, "why": f"same Traefik service {router['service']}"})
+        for name in by_urls.get(router["name_urls"], ()) if router["name_urls"] else ():
+            urls = ", ".join(sorted(router["name_urls"] or ()))
+            claims.append({"app": name, "level": AUTO, "why": f"same backend URL {urls}"})
+        for name in by_dokploy.get(router["dokploy"], ()) if dokploy and router["dokploy"] else ():
+            claims.append({"app": name, "level": AUTO, "why": f"same Dokploy app {router['dokploy']}"})
         out[router["name"]] = claims
         notes[router["name"]] = mine_notes
     return out, notes
@@ -907,21 +921,32 @@ def suggestions(cfg: Config, routers: list[_Router], routes: dict[str, RouteInfo
 def possible_members(routers: list[_Router], routes: dict[str, RouteInfo], app: str) -> list[dict[str, Any]]:
     """Unclaimed routes whose backend has the same IP:port as one of the app's members right now. IPs are reused
     and swapped between containers, so this is only shown - adding it is the admin's choice."""
-    mine = {key for key, info in routes.items() if info.get("app") == app and info["status"] == "member"}
-    backends: set[str] = set()
+    return all_possible_members(routers, routes).get(app, [])
+
+
+def all_possible_members(routers: list[_Router], routes: dict[str, RouteInfo]) -> dict[str, list[dict[str, Any]]]:
+    """possible_members of every app, in one pass over the routers (indexed by backend IP:port)."""
+    backends: dict[str, set[str]] = {}  # app -> IP:port backends of its members
+    by_ip: dict[str, list[_Router]] = {}
     for router in routers:
-        if any(route_key(*route) in mine for route in router["routes"]):
-            backends |= router["ip_urls"]
-    out: list[dict[str, Any]] = []
-    for router in routers:
-        shared = sorted(router["ip_urls"] & backends)
-        if not shared:
-            continue
+        for ip in router["ip_urls"]:
+            by_ip.setdefault(ip, []).append(router)
         for route in router["routes"]:
-            key = route_key(*route)
-            if routes.get(key, {}).get("status") == "none" and all(o["route"] != key for o in out):
-                out.append({"route": key, "backend": ", ".join(shared), "router": router["name"]})
-    return sorted(out, key=lambda o: str(o["route"]))
+            info = routes.get(route_key(*route))
+            if info and info["status"] == "member" and info.get("app") and router["ip_urls"]:
+                backends.setdefault(str(info["app"]), set()).update(router["ip_urls"])
+    out: dict[str, list[dict[str, Any]]] = {}
+    for app, ips in backends.items():
+        found: dict[str, dict[str, Any]] = {}
+        for ip in ips:
+            for router in by_ip.get(ip, []):
+                shared = ", ".join(sorted(router["ip_urls"] & ips))
+                for route in router["routes"]:
+                    key = route_key(*route)
+                    if routes.get(key, {}).get("status") == "none" and key not in found:
+                        found[key] = {"route": key, "backend": shared, "router": router["name"]}
+        out[app] = [found[k] for k in sorted(found)]
+    return out
 
 
 # ------------------------------------------------------------------ everything
@@ -1010,15 +1035,21 @@ def _result(cfg: Config, routes: dict[str, RouteInfo], parsed: list[_Router], do
         )
         info["settings"], info["pending"] = resolve_settings(own, info["status"], info.get("via", ""), claim_apps)
     apps: list[AppInfo] = []
+    members: dict[str, list[str]] = {}
+    for key in sorted(routes):
+        info = routes[key]
+        if info["status"] == "member" and info.get("app"):
+            members.setdefault(str(info["app"]), []).append(key)
+    possible = all_possible_members(parsed, routes)
     for name, app in cfg.apps.items():
         apps.append(
             {
                 "name": name,
                 "auto_join": app.auto_join,
                 "anchors": [r.key for r in app.routes],
-                "routes": sorted(k for k, i in routes.items() if i["status"] == "member" and i.get("app") == name),
+                "routes": members.get(name, []),
                 "settings": settings_of[name],
-                "possible_members": possible_members(parsed, routes, name),
+                "possible_members": possible.get(name, []),
             }
         )
     ordered = [routes[k] for k in sorted(routes)]
