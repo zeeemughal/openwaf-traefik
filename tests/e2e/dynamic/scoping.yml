@@ -62,8 +62,9 @@ http:
     # F12: HostRegexps that outrank Host(): alternation in parentheses, a POSIX class
     rv6-root: {rule: "Host(`rv6.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv6-root]}
     rv6-catch: {rule: "HostRegexp(`^(rv6|zz6)\\.rv\\.localhost$`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv6-catch]}
-    rv7-root: {rule: "Host(`rv7.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv7-root]}
-    rv7-catch: {rule: "HostRegexp(`^[[:alpha:]]+7\\.rv\\.localhost$`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv7-catch]}
+    # rv7 on the stream entrypoint: a POSIX class cannot be evaluated exactly, so it may match every host there
+    rv7-root: {rule: "Host(`rv7.rv.localhost`)", entryPoints: [stream], service: fuzz, middlewares: [rt-rv7-root]}
+    rv7-catch: {rule: "HostRegexp(`^[[:alpha:]]+7\\.rv\\.localhost$`)", entryPoints: [stream], service: fuzz, middlewares: [rt-rv7-catch]}
     # F11: a catch-all with the same priority as the host's router (undefined order)
     rv8-root: {rule: "Host(`rv8.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv8-root]}
     rv8-catch: {rule: "HostRegexp(`^rv8\\.rv\\.localhost$`)", priority: 23, entryPoints: [web], service: fuzz, middlewares: [rt-rv8-catch]}
@@ -73,7 +74,7 @@ http:
   services:
     rv9:
       loadBalancer:
-        servers: [{url: "http://allow:80"}]
+        servers: [{url: "http://allow:80/"}]   # not the same URL string as section 80's apps-blog
     fuzz:
       loadBalancer:
         servers: [{url: "http://echo:8080"}]

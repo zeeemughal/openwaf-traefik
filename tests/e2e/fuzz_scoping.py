@@ -28,9 +28,10 @@ CONFIG = "/data/openwaf.yml"
 STATE = "/data/state"
 TRAEFIK = "traefik"
 HOSTS = ["s1.fuzz.localhost", "s2.fuzz.localhost", "s3.fuzz.localhost", "s4.fuzz.localhost", "rv1.rv.localhost",
-         "rv2.rv.localhost", "rv6.rv.localhost", "rv7.rv.localhost", "rv8.rv.localhost", "rv9a.rv.localhost",
+         "rv2.rv.localhost", "rv6.rv.localhost", "rv8.rv.localhost", "rv9a.rv.localhost",
          "rv9b.rv.localhost"]  # fmt: skip
 BARE_HOSTS = ["rv5.rv.localhost"]  # a router-level WAF on the bare entrypoint (no entrypoint WAF)
+STREAM_HOSTS = ["rv7.rv.localhost"]  # the stream entrypoint (WAF): a HostRegexp OpenWAF cannot evaluate
 PREFIXES = ["", "/api", "/API", "/api/admin", "/api/adminx", "/apiary", "/pub", "/pubx", "/Pub", "/x", "/x/yy",
             "/x/yyz", "/X/yy", "/xy", "/zzz"]  # fmt: skip
 SUFFIXES = ["", "/", "/a", "//b", "/../api", "/./c", "/%2e%2e/api", "%2Fd", ";e=1", "/f;g", "/%61pi", "/..",
@@ -64,7 +65,7 @@ FIXED = [
     ("rv5.rv.localhost", "/api/x", "bare"),  # F3: stripPrefix before a router-level WAF
     ("rv5.rv.localhost", "/api/api/x", "bare"),
     ("rv6.rv.localhost", "/x", "web"),  # F12: a HostRegexp with parentheses outranks Host()
-    ("rv7.rv.localhost", "/x", "web"),  # F12: a POSIX class
+    ("rv7.rv.localhost", "/x", "stream"),  # F12: a POSIX class
     ("rv8.rv.localhost", "/x", "web"),  # F11: a catch-all with the same priority
     ("rv9b.rv.localhost", "/x", "web"),  # F13: an automatic member
 ]
@@ -89,7 +90,7 @@ class SniConnection(http.client.HTTPSConnection):
 def send(host: str, path: str, entrypoint: str, marker: str) -> tuple[int, str]:
     target = path + ("&" if "?" in path else "?") + "fz=" + marker
     sni = host.split(":")[0].rstrip(".").lower() or "x"
-    port = 81 if entrypoint == "bare" else 80
+    port = {"bare": 81, "stream": 82}.get(entrypoint, 80)
     conn = SniConnection(sni) if entrypoint == "websecure" else http.client.HTTPConnection(TRAEFIK, port, timeout=10)
     try:
         conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
@@ -104,8 +105,8 @@ def send(host: str, path: str, entrypoint: str, marker: str) -> tuple[int, str]:
 
 
 def random_case(rng: random.Random) -> tuple[str, str, str]:
-    bare = rng.random() < 0.08
-    host = rng.choice(BARE_HOSTS if bare else HOSTS)
+    special = rng.choice(["bare", "stream"]) if rng.random() < 0.12 else ""
+    host = rng.choice({"bare": BARE_HOSTS, "stream": STREAM_HOSTS}.get(special, HOSTS))
     if rng.random() < 0.2:
         host = "".join(c.upper() if rng.random() < 0.5 else c for c in host)
     if rng.random() < 0.15:
@@ -113,7 +114,7 @@ def random_case(rng: random.Random) -> tuple[str, str, str]:
     path = rng.choice(PREFIXES) + rng.choice(SUFFIXES) + rng.choice(["", "", rng.choice(SUFFIXES)])
     if not path.startswith("/"):
         path = "/" + path
-    return host, path, "bare" if bare else rng.choice(["web", "websecure"])
+    return host, path, special or rng.choice(["web", "websecure"])
 
 
 def probes() -> dict[str, dict[str, str]]:
