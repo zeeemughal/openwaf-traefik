@@ -793,12 +793,10 @@ class Labels(Strict):
         return out
 
 
-# ------------------------------------------------------------------ apps (membership only until A2)
-# An app is a group of routes (host [+ path prefix]) with one configuration. For now an app only GROUPS
-# routes: the generated engine rules do not read `apps:` yet (that is part A2), so its settings (mode, paranoia,
-# inbound_threshold, limits) would silently do nothing. They are refused until the engine enforces them; A2 sets
-# APP_SETTINGS_ENFORCED = True. Per-host settings stay under `sites:`.
-APP_SETTINGS_ENFORCED = False
+# ------------------------------------------------------------------ apps
+# An app is a group of routes (host [+ path prefix]) with one configuration: mode, paranoia, inbound_threshold and
+# limits apply to every route of the app, path by path (scoping.py, generator.app_scope_rules).
+APP_SETTINGS_ENFORCED = True
 APP_NAME_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\Z", re.ASCII)
 APP_LIMITS = {"apps": 200, "routes_per_app": 100, "routes": 1000}
 APP_SETTING_FIELDS = ("mode", "paranoia", "inbound_threshold", "limits")
@@ -1018,21 +1016,31 @@ class Config(Strict):
         paths = [path for site in self.sites.values() for path in site.limits.paths]
         _limit("limit paths (all sites)", paths, LIMITS["limit_paths"])
         hosts: set[str] = set()
+        configured: set[str] = set()  # hosts of sites with settings (not only path limits)
         for name, site in self.sites.items():
             for host in [name, *site.aliases]:
                 if host in hosts:
                     raise ValueError(f"host {host} belongs to more than one site")
                 hosts.add(host)
+                if site_has_settings(site):
+                    configured.add(host)
         if self.countries.mode != "off" and not self.countries.list:
             raise ValueError("countries: mode is block/allow but the country list is empty")
-        _check_apps(self, hosts)
+        _check_apps(self, configured)
         return self
 
 
+def site_has_settings(site: SiteConfig) -> bool:
+    """A site with own settings besides path limits (and aliases)."""
+    return bool(
+        site.mode != "inherit" or site.paranoia or site.inbound_threshold or site.limits.body_bytes or site.limits.args
+    )
+
+
 def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
-    """Cross-checks of `apps:`: every route is an anchor of one app only; a whole-host anchor and a `sites:` entry
-    (name or alias) for the same host would both configure that host; app settings are refused until the engine
-    enforces them (APP_SETTINGS_ENFORCED)."""
+    """Cross-checks of `apps:`: every route is an anchor of one app only; app settings are refused while the engine
+    does not enforce them (APP_SETTINGS_ENFORCED). A host's `sites:` settings stay its own settings: they apply to
+    its routes that are not in an app (and its path limits on top of the app's)."""
     owner: dict[str, str] = {}
     total = 0
     for name, app in cfg.apps.items():
@@ -1048,13 +1056,8 @@ def _check_apps(cfg: Config, site_hosts: set[str]) -> None:
             if route.key in owner and owner[route.key] != name:
                 raise ValueError(f"route {route.key} is an anchor of two apps: {owner[route.key]} and {name}")
             owner[route.key] = name
-            if not route.path and route.host in site_hosts:
-                raise ValueError(
-                    f"apps.{name}: route {route.host} also has its own settings under sites: - one host, one "
-                    f"configuration. Leave the host out of the app (or add only a path of it), or remove its sites: "
-                    f"entry (openwaf site remove {route.host}) - the host then follows the global settings, because "
-                    "app settings are not enforced yet"
-                )
+            # a whole-host route next to a `sites:` entry with settings: the site's settings are the host's own
+            # (its routes that are not in the app); `openwaf app set` moves them when every route is in the app
     if total > APP_LIMITS["routes"]:
         raise ValueError(f"apps: at most {APP_LIMITS['routes']} routes in all apps, got {total}")
 

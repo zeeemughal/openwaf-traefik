@@ -609,8 +609,36 @@ export async function mockApi(page: Page, variant: Variant = 'docs') {
         pending: [],
       });
       return json({
-        enforced: false,
-        note: 'Apps only group routes until app settings are enforced: the engine still applies the per-host settings of sites: (and the global settings). App settings are refused until then.',
+        enforced: true,
+        note: '',
+        plan: {
+          source: 'traefik',
+          hosts: empty
+            ? []
+            : [
+                {
+                  host: 'shop.example.com',
+                  ambiguous: '',
+                  base: settings,
+                  prefixes: [
+                    { path: '', settings },
+                    { path: '/v2', settings: { ...settings, paranoia: 3 } },
+                  ],
+                  unclean: { ...settings, paranoia: 3 },
+                },
+                ...(rich
+                  ? [
+                      {
+                        host: LONG_HOST,
+                        ambiguous: `router ${LONG_HOST}-1-web@docker has an explicit priority`,
+                        base: settings,
+                        prefixes: [],
+                        unclean: settings,
+                      },
+                    ]
+                  : []),
+              ],
+        },
         discovery: 'ok',
         dokploy: true,
         grace_seconds: 600,

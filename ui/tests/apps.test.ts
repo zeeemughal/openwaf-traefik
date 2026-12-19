@@ -23,8 +23,27 @@ function route(key: string, extra: Partial<AppRoute> = {}): AppRoute {
 
 function data(extra: Partial<AppsData> = {}): AppsData {
   return {
-    enforced: false,
-    note: 'Apps only group routes until app settings are enforced.',
+    enforced: true,
+    note: '',
+    plan: {
+      source: 'traefik',
+      hosts: [
+        {
+          host: 'shop.example.com',
+          ambiguous: '',
+          base: SETTINGS,
+          prefixes: [{ path: '/v2', settings: { ...SETTINGS, paranoia: 3 } }],
+          unclean: SETTINGS,
+        },
+        {
+          host: 'amb.example.com',
+          ambiguous: 'router x has an explicit priority',
+          base: SETTINGS,
+          prefixes: [],
+          unclean: SETTINGS,
+        },
+      ],
+    },
     discovery: 'ok',
     dokploy: true,
     grace_seconds: 600,
@@ -87,7 +106,9 @@ describe('Apps', () => {
   it('shows members, why, pending loosenings, conflicts and suggestions - with commands, no buttons', async () => {
     fakeBackend({ 'GET /api/apps': data() });
     render(Apps);
-    expect(await screen.findByText('Not enforced yet.')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Where the settings apply' })).toBeTruthy();
+    expect(screen.getByText(/explicit priority/)).toBeTruthy();
+    expect(screen.queryByText('Not enforced yet.')).toBeNull();
     expect(screen.getByRole('heading', { name: 'shop' })).toBeTruthy();
     expect(screen.getByText(/same Traefik service shop@file/)).toBeTruthy();
     expect(screen.getByText('openwaf app confirm shop api.example.com/v2')).toBeTruthy();
@@ -115,7 +136,7 @@ describe('Apps', () => {
       }),
     });
     const { container } = render(Apps);
-    await screen.findByText('Not enforced yet.');
+    await screen.findByRole('heading', { name: 'Where the settings apply' });
     expect(container.textContent).toContain(XSS.img);
     expect(xssRan()).toBe(false);
   });

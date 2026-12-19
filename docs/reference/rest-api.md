@@ -12,7 +12,7 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | `GET /api/status` | Engine, config, rules, logs, lists status, engine key and `engine_auth` (`enforced` / `not enforced` / `unknown`) - like `openwaf status` |
 | `GET /api/config` | The effective configuration with all defaults |
 | `GET /api/sites` | Configured sites; discovered hosts with their Traefik routers, inspection summary and per-app label settings applied / ignored; the OpenWAF middlewares with their own options ([shape](#get-apisites)) |
-| `GET /api/apps` | Apps, every route with its membership (`status` member / conflict / none, `via` anchor / file option / automatic, `why`, `pending`), conflicts, suggested apps and possible members - like `openwaf app list`. `enforced: false` until app settings are enforced |
+| `GET /api/apps` | Apps, every route with its membership (`status` member / conflict / none, `via` anchor / file option / automatic, `why`, `pending`), conflicts, suggested apps, possible members and `plan` (where the settings apply, per host; `ambiguous` hosts get their strictest) - like `openwaf app list` |
 | `GET /api/logs?site=&ip=&action=attacks&rule_id=&category=&network=&hours=&limit=` | `{"events": [...]}`. `category`: the event's category, e.g. `SQL injection`; `network`: `tor`, `vpn` or `datacenter` (events from such a network, whatever the attack). Each event has `category` / `rule_id` (the attack when there was one), `network` and `tags` (network, country or IP list rules the request also hit: `tor`, `vpn`, `datacenter`, `country`, `ip-block`, `direct-ip`). `status` is the engine's answer: what the visitor got when `action` is `blocked`; for other actions usually `200` - the request was passed on to the app, whose own answer the engine never sees (a `4xx` there means the request never reached the app, e.g. `408` when the body did not arrive). |
 | `GET /api/explain/{key}` | An event (unique id or number) or an IP explained, with exclusion suggestions |
 | `GET /api/stats?hours=24` | Event counts over time per label; top rules, IPs, countries, sites, categories, and attacks by network (`top_networks`) (cached 30 s) |
@@ -111,7 +111,7 @@ Logs and statistics are served from the stored events even while `openwaf.yml` i
 | `POST /api/apply` | - (dry run lists the rule files that would change) |
 | `PUT /api/sites/{host}` | `{"mode": "monitor", "paranoia": 2, "inbound_threshold": 0}` |
 | `DELETE /api/sites/{host}` | - |
-| `PUT /api/apps/{name}` | `{"add_routes": ["shop.example.com", "api.example.com/v2"], "remove_routes": [], "auto_join": true}` (creates the app) |
+| `PUT /api/apps/{name}` | `{"add_routes": ["shop.example.com", "api.example.com/v2"], "remove_routes": [], "auto_join": true, "mode": "block", "paranoia": 2, "inbound_threshold": 5, "body_bytes": 262144, "args": 2000}` (every field optional; creates the app; a whole-host route moves its host's `sites:` settings into the app; `loosens` lists anchor routes that get looser settings) |
 | `DELETE /api/apps/{name}` | - |
 | `POST /api/apps/suggestions/{id}/configure` | `{"name": "shop"}` (optional): create the suggested app |
 | `POST /api/apps/{name}/confirm` | `{"route": "api.example.com/v2"}`: an automatic member becomes an anchor |
