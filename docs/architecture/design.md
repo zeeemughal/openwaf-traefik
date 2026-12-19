@@ -33,7 +33,7 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 | `engine/` | Configuration for the official CRS image: `watcher.sh` (test + graceful reload, `reload.json`), `waf-vhosts.conf`, `allow-nginx.conf`, the initial rule files. |
 | `backend/` | Python package `openwaf` + Dockerfile (below). |
 | `deploy/` | Example compose next to an existing Traefik, Traefik static/dynamic snippets, example `openwaf.yml`. |
-| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`, `50-engine-auth.sh`, `60-pcre-limits.sh`, `70-body-limits.sh`). |
+| `tests/e2e/` | End-to-end suite: Traefik + plugin + engine + backend + whoami (`lib.sh`, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`, `40-labels-rate.sh`, `45-rate-concurrency.sh` + `rate_engine.py`, `50-engine-auth.sh`, `60-pcre-limits.sh`, `70-body-limits.sh`). |
 | `ui/` | Optional web UI: Svelte 5 + TypeScript + Vite, ECharts; nginx image (static files + `/api/` proxy). [Web UI](../guides/web-ui.md). |
 | `tools/` | `yaegi-check/` (the plugin in Traefik's interpreter), `sync-plugin-repo.sh` (tree of the catalog repo `traefik-openwaf`). |
 
@@ -267,15 +267,35 @@ Made while building the backend (simplest secure option where the spec left a ch
   + `ctl:auditEngine=Off`; `count` rules have no repeat rule at all, so attacks in the same request are still
   audit-logged). One variable per rule and IP, keyed by a hash of the rule name (stable across edits of other rules):
   the counter, created (relative +0) with the window as its expiry, counting up to limit + 1; the first request
-  that finds it over the limit is answered and logged and sets it to a sentinel (a `penalty` moves its expiry to
-  `penalty` s from then - the ban); requests that find the sentinel are repeats. "Over", not "exactly limit + 1":
-  ModSecurity merges parallel increments, so the counter can skip values. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
+  that finds it over the limit is answered and logged and sets it to a sentinel, 1100000 (above every limit; a `penalty` moves
+  its expiry to `penalty` s from then - the ban); requests that find the sentinel are repeats, and with a `penalty`
+  each one sets the expiry to `penalty` s from then again (sliding ban). "Over", not "exactly limit + 1":
+  ModSecurity merges parallel increments, so the counter can skip values. **What ModSecurity 2 merges:** when a
+  request stores a record, it adds its own change to each variable it changed (relative or absolute) and writes
+  every other variable back as it loaded it; a variable it did not load is dropped. Hence: the collections are
+  opened with `setrsc` / `setsid` / `setuid` (with `initcol:resource=...` ModSecurity records the originals under
+  another name and merged nothing - fixed in 0.1.4); opening a collection touches every counter of its rules with
+  `+0` and creates the missing ones with their expiry (a rule's window starts with the client's first request in
+  any rule of the same collection), so a request always loads a counter together with its expiry and never undoes
+  the others' counts; an expiry is only ever set
+  (`expirevar`), never changed relatively (merged parallel changes would add up timestamps); the sentinel is
+  small enough that many simultaneous first hits (each adds about the sentinel) stay below 2^31 (over 1900 at
+  once; the engine runs at most 400 requests at a time). A request in
+  progress across the end of a window loaded the old expiry (now or past - an expiry equal to now is already
+  expired): a phase-5 rule sets it to now + 2 s with `setvar`, a merged change of how long the request ran past the
+  old window's end plus 2 s, so the next window keeps its expiry or gets that much longer (`= now` alone is not
+  stored - ModSecurity drops a variable whose own expiry has passed; `expirevar` would write the old value back;
+  `+ window` would let parallel requests add up windows). Not covered: a request in progress when a ban starts writes back
+  the old expiry (the ban of a silent client ends at the window end; a separate ban variable would be dropped the
+  same way - hence the sliding ban). Checked at the
+  engine by `tests/e2e/rate_engine.py`. `Retry-After` = the counter's expiry minus now (`%{<collection>.__expire_<key>}` - `%{TIME_EPOCH}`). Verified in
   the e2e engine: ModSecurity 2 keeps all variables of one collection key in one SDBM record of ~1 KB and silently
   does not store a larger one ("collection_store: Failed to write to DBM file") - with the old three variables per
   rule, 8 rules on one path already stopped counting. 13 counters fit (IPv6 key, 7-digit values; re-measured for
-  0.1.4 with every counter at its ban value and a one-day expiry: 13 fit, 14 do not), so the rules are
+  0.1.4 with every counter at its ban value and a one-day expiry: 13 fit, 14 do not; 12 with 8- to 10-digit values,
+  which merged sentinels can reach - the same for `default_RESOURCE`, `default_SESSION`, `default_USER`), so the rules are
   spread over three collections that can be keyed by the client IP (`resource`, `session` via `setsid`, `user` via
-  `setuid`), at most 10 rules each (disabled ones count), at most 30 rules. The 3 spare places hold the counters
+  `setuid`), at most 10 rules each (disabled ones count), at most 30 rules. The 2-3 spare places hold the counters
   of rules removed recently; the backend remembers removed rules for 2 h (`ratestate`, longer than a window or a
   ban lives) and the generated rules delete their counters and `__expire_` variables when a client's collection is
   opened (deleting the counter alone leaves its expiry variable in the record). A collection is opened only when one of its rules
