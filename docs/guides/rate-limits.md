@@ -31,7 +31,7 @@ docker exec openwaf-backend openwaf rate add --name "Search" --site shop.example
 | `--window` | Seconds: `10`, `30`, `60`, `120`, `300` or `600`. |
 | `--site`, `--path`, `--match` | Where it applies (default: everywhere). |
 | `--methods POST,PUT` | Only these methods (default: all). |
-| `--penalty 900` | A ban: blocked for 900 s from the first request over the limit (max. 3600). |
+| `--penalty 900` | A ban: blocked for 900 s from the last refused request (max. 3600). A client that keeps sending stays banned. |
 | `--action count` | Only log (`counted`), do not block - to try a rule first. |
 | `--count-static` | Also count css, js, images and fonts (not counted by default). |
 | `--replace` | Change the rule with this name. |
@@ -61,15 +61,26 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
 - **When rules change:** a rule you keep keeps its counters and bans, also when you edit its limit or window
   (the counter belongs to the rule's name). A rule you remove or rename loses them: for two hours after the change
   (longer than any window or ban lasts), `openwaf apply` also deletes its old counters from each client's record the
-  next time that client is counted (since 0.1.4). Each record holds only about 13 counters, so without this, replacing
+  next time that client is counted (since 0.1.4). Each record holds only about 12 counters, so without this, replacing
   many rules at once could make a client's record too large to store - and that client would no longer be counted
   until the old counters expired. The removed rules are remembered in `rate-removed.json` in the backend's state
   directory.
 - A rule written into `openwaf.yml` by hand gets its `collection` on the next `openwaf apply`, which then **saves
   `openwaf.yml` again - comments in the file are lost**.
 - Counters live in the engine's memory and start from zero when the engine restarts.
-- Requests of one IP that arrive at the same moment read the same counter. A burst of parallel requests can pass
-  before it is counted (the next request is refused). This is a ModSecurity limit.
+- **Parallel requests.** Requests of one IP that arrive at the same moment are all counted, but they read the
+  counter before any of them is stored: a burst can pass before it is counted, and the next request is refused.
+  This is a ModSecurity limit.
+- **Bans and requests in progress.** A ban lasts `penalty` seconds from the last refused request. A request of the
+  same client that was already in progress when the ban started can shorten it when it ends: if the client then
+  stays silent, the ban can end when the current window ends instead; the client's next request is refused and
+  sets the ban to `penalty` seconds again.
+- **Requests in progress across the end of a window** never reset a counter, a block or a ban: such a request can
+  only make the client's next window longer, by as long as it ran past the end of the old one (through Traefik:
+  milliseconds).
+
+The ban limit above comes from how ModSecurity 2 stores counters; it is not a setting. If it matters for a rule,
+use a longer window (a silent client is blocked at least until the window ends).
 - The counted IP is the real visitor address. Check it once:
   [Verify it works](../getting-started/verify.md#5-the-real-visitor-address).
 

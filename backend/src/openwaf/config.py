@@ -716,7 +716,7 @@ class RateLimit(Strict):
     window: int = 60
     action: Literal[RATE_ACTIONS] = "block"  # type: ignore[valid-type]
     # at most 3600 s: ModSecurity drops an IP's collection record SecCollectionTimeout (3600 s) after its last write,
-    # and a banned IP causes no writes - a longer ban would silently end after an hour
+    # and a banned IP that stays silent causes no writes - a longer ban would silently end after an hour
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
     status: DenyStatus = 429
     # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
