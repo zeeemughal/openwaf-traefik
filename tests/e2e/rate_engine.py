@@ -209,25 +209,34 @@ def run(c: str) -> None:
         (tripped, released),
     )
 
-    # 8. a request in progress across the end of a window (window 10 s) does not end the new window's block, on a
-    # rule without and with a penalty (its loaded expiry is in the past: moved to now + window before it is stored)
-    ip, ipb = new_ip(c), new_ip(c)
-    req(w, ip)
-    req(v, ipb)
-    time.sleep(9.3)
-    socks = [held(w, ip), held(v, ipb)]
-    time.sleep(1.5)  # the old window has ended
-    seq = [req(w, ip)[0] for _ in range(7)]
-    seqb = [req(v, ipb) for _ in range(3)]
-    [finish(s) for s in socks]
-    after, ban_after = req(w, ip), req(v, ipb)
-    m["window_boundary"] = {"seq": seq, "after": after, "ban_seq": seqb, "ban_after": ban_after}
-    check(f"{c}: a request in progress since the previous window does not end the block", after[0] == 429, after)
-    check(
-        f"{c}: a request in progress since the previous window does not end a ban (Retry-After about the penalty)",
-        ban_after[0] == 429 and (ban_after[1] or 0) >= 25,
-        ban_after,
-    )
+    # 8. requests in progress across the end of a window (window 10 s) do not end the new window's block, and do not
+    # make it much longer (Retry-After at most the window + 3 s). Timed to the clock: expiries are whole seconds.
+    # "crossing": the held requests end a second or more after the old window's end; "same second": they end in the
+    # second the old window ends (an expiry equal to now is already expired for ModSecurity)
+    for case, start, until in (("crossing", 0.4, 10.8), ("same second", 0.05, 10.05)):
+        ip, ipb = new_ip(c), new_ip(c)
+        time.sleep((start - time.time() % 1) % 1)
+        t0 = time.time()
+        req(w, ip)
+        req(v, ipb)
+        time.sleep(max(0.0, t0 + 9.3 - time.time()))
+        socks = [held(w, ip) for _ in range(3)] + [held(v, ipb)]
+        time.sleep(max(0.0, t0 + until - time.time()))  # the old window has ended
+        seq = [req(w, ip)[0] for _ in range(7)]
+        seqb = [req(v, ipb) for _ in range(3)]
+        [finish(s) for s in socks]
+        after, ban_after = req(w, ip), req(v, ipb)
+        m[f"window_end_{case}"] = {"seq": seq, "after": after, "ban_seq": seqb, "ban_after": ban_after}
+        check(
+            f"{c}: requests in progress across a window end ({case}) do not end the block, nor stretch it",
+            after[0] == 429 and after[1] is not None and after[1] <= 13,
+            (seq, after),
+        )
+        check(
+            f"{c}: requests in progress across a window end ({case}) do not end a ban",
+            ban_after[0] == 429 and (ban_after[1] or 0) >= 25,
+            (seqb, ban_after),
+        )
 
 
 for coll in (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(","):

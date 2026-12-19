@@ -168,7 +168,8 @@ All notable changes to this project are documented here. The format is based on
   limit at the same moment can never push the stored counter past its maximum value.
 - **Rate limits: a rule's window now starts with the client's first request in any rule of the same counter
   collection** (`openwaf rate list` shows it), not only with its first request in that rule. Windows stay fixed;
-  a request in progress across the end of a window can make the client's next window longer, never shorter.
+  a request in progress across the end of a window can make the client's next window longer by as long as it ran
+  past the old window's end, never shorter.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.
