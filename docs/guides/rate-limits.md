@@ -75,12 +75,16 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
   same client that was already in progress when the ban started can shorten it when it ends: if the client then
   stays silent, the ban can end when the current window ends instead; the client's next request is refused and
   sets the ban to `penalty` seconds again.
-- **Requests in progress across the end of a window** never reset a counter, a block or a ban: such a request can
-  only make the client's next window longer, by as long as it ran past the end of the old one plus 2 seconds
-  (through Traefik a request is in the engine for milliseconds).
+- **Requests in progress across the end of a window** never reset a counter, a block or a ban: each request still
+  in progress when a window ends makes the client's next window 2 seconds longer (through Traefik a request is in
+  the engine for milliseconds, so this is rare).
+- **When a window starts.** Windows are fixed, and a rule's window starts with the client's first request in any
+  rule of the same counter collection (`openwaf rate list` shows each rule's collection), not necessarily with its
+  first request in that rule. This only shifts the window; it does not let more requests through.
 
 The ban limit above comes from how ModSecurity 2 stores counters; it is not a setting. If it matters for a rule,
-use a longer window (a silent client is blocked at least until the window ends).
+use a longer window: a silent client is blocked at least until the window ends, unless the `penalty` is shorter
+than the rest of the window.
 - The counted IP is the real visitor address. Check it once:
   [Verify it works](../getting-started/verify.md#5-the-real-visitor-address).
 

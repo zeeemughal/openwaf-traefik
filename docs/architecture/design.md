@@ -282,8 +282,9 @@ Made while building the backend (simplest secure option where the spec left a ch
   small enough that many simultaneous first hits (each adds about the sentinel) stay below 2^31 (over 1900 at
   once; the engine runs at most 400 requests at a time). A request in
   progress across the end of a window loaded the old expiry (now or past - an expiry equal to now is already
-  expired): a phase-5 rule sets it to now + 2 s with `setvar`, a merged change of how long the request ran past the
-  old window's end plus 2 s, so the next window keeps its expiry or gets that much longer (`= now` alone is not
+  expired): a phase-5 rule sets every expiry due by now + 1 s (the record may be stored a moment later, in the next
+  second) to now + 2 s with `setvar`, a merged change: each such request makes the next window 2 s longer
+  (measured in CI: 3 requests, 6 s; a still-valid expiry due within 1 s moves by up to 2 s) (`= now` alone is not
   stored - ModSecurity drops a variable whose own expiry has passed; `expirevar` would write the old value back;
   `+ window` would let parallel requests add up windows). Not covered: a request in progress when a ban starts writes back
   the old expiry (the ban of a silent client ends at the window end; a separate ban variable would be dropped the

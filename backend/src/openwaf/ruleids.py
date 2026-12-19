@@ -91,6 +91,8 @@ RATE_SHARED = (4104002, 4104003)  # static flag reset, static flag (same ids as 
 # would land in OpenWAF's record). A rule's collection is stored in openwaf.yml (`rate_limits[].collection`): assigned
 # to the least-full collection when the rule is created, never changed - editing, disabling or removing other rules
 # never moves a counter (and never lifts a ban).
+# phase 5: "due" = now + 1 s, for the rules that reset the expiry a request in progress across a window end loaded
+RATE_DUE = 4104007
 RATE_COLLECTIONS = {"resource": 4104004, "session": 4104005, "user": 4104006}  # id of the init rule
 RATE_RULES_PER_COLLECTION = 10
 
