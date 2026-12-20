@@ -27,7 +27,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any, TypedDict
 
-from . import ruleids, sites
+from . import ruleids, scoping, sites
 from .choices import ATTACK_ACTIONS, ENGINE_AUTH_STATUS, LOG_NETWORKS, MAX_LOG_LIMIT, STORED_ACTIONS
 from .config import Config
 from .util import norm_host
@@ -384,12 +384,17 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
     for message in real:
         if _inbound_crs_rule(message):
             score += SEVERITY_POINTS.get(message["severity"].upper(), 0)
-    host = norm_host(header((entry.get("request") or {}).get("headers"), "host"))
+    raw_host = header((entry.get("request") or {}).get("headers"), "host") or ""
+    host = norm_host(raw_host)
+    # the request target as the engine saw it (an app route's threshold depends on the path)
+    line = str((entry.get("request") or {}).get("request_line") or "")
+    raw_uri = line.split(" ")[1] if line.count(" ") >= 1 else ""
+    raw_clean = (header((entry.get("request") or {}).get("headers"), "x-openwaf-raw-path") or "") == "clean"
     if intercepted:
         label = "blocked"
     elif rate_hit:
         label = "counted"
-    elif score >= sites.host_threshold(modes, host) or own_hit:
+    elif score >= sites.host_threshold(modes, host, raw_host, raw_uri, raw_clean) or own_hit:
         label = "monitored"
     else:
         label = "logged"
@@ -418,7 +423,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         attacks = [m for m in pool if not _context_rule(m)]
         attack_level = (
             any(not _inbound_crs_rule(m) for m in attacks)
-            or score >= sites.host_threshold(modes, host)
+            or score >= sites.host_threshold(modes, host, raw_host, raw_uri, raw_clean)
             or (intercepted and blocker in ("949110", "959100"))
         )
         if attacks and len(attacks) < len(pool) and attack_level:
@@ -546,6 +551,7 @@ class Collector:
         # the header the engine masks only in the request headers)
         self.secrets = [secret for secret in secrets or [] if secret]
         self.db_path = db_path
+        self.state_dir = state_dir
         self.state_file = os.path.join(state_dir, "collector.json")
         self.lock_file = os.path.join(state_dir, "collector.lock")
         self.geo_lookup: Callable[[str], str] = geo_lookup or (lambda ip: "")
@@ -585,7 +591,10 @@ class Collector:
             if state.get("inode") != stat.st_ino or stat.st_size < offset:
                 offset = 0  # rotated or truncated
             if stat.st_size > offset:
-                stored, offset = self._read(offset, sites.site_modes(cfg), cfg.logs.low_score)
+                modes = sites.site_modes(cfg)
+                applied = scoping.load_applied(self.state_dir) if cfg.apps else None
+                modes["plan"] = dict(applied) if applied else None
+                stored, offset = self._read(offset, modes, cfg.logs.low_score)
             state.update({"inode": stat.st_ino, "offset": offset})
             try:  # rotate: once everything is read and the file is big, truncate it in place
                 size = os.stat(self.audit_log).st_size

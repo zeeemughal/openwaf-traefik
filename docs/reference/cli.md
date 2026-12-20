@@ -31,18 +31,20 @@ openwaf site remove <host>           # the host follows the global settings agai
 openwaf mode set monitor|block       # global mode
 ```
 
-## Apps (membership only)
+## Apps
 
 ```
 openwaf app list                     # apps, their routes and why each is a member; pending settings, conflicts,
                                      # suggested apps, possible members (reads the Traefik API)
 openwaf app set <name> [--route host[/path]]... [--remove-route host[/path]]... [--auto-join on|off]
-openwaf app remove <name>            # its routes follow their own settings again
-openwaf app configure <suggestion-id> [--name N]   # create a suggested app, every route as an anchor
-openwaf app confirm <name> <host[/path]>           # an automatic member takes the app's settings: written as an anchor
+                     [--mode block|monitor|off|inherit] [--paranoia 0-4] [--threshold N] [--body-bytes 64k] [--args N] [--confirm-looser]
+                                     # a change that makes routes less strict needs --confirm-looser
+openwaf app remove <name> [--confirm-looser]   # its routes follow their own settings again
+openwaf app configure <suggestion-id> [--name N] [--confirm-looser]   # a suggested app, every route an anchor
+openwaf app confirm <name> <host[/path]> [--confirm-looser]   # an automatic member takes the app's settings
 ```
 
-Apps are not enforced yet (the engine applies the per-host settings); see [Apps](../guides/apps.md).
+The engine applies an app's settings path by path, the way Traefik routes; see [Apps](../guides/apps.md).
 
 ## IP lists, exclusions, custom rules
 

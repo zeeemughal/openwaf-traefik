@@ -247,10 +247,11 @@ A body over the engine ceiling is then not read at all (logged as "Not fully ins
 (its non-file part is only known after parsing): one whose non-file part exceeds the ceiling still gets the engine's
 `413`. A site switched `off` is not checked.
 
-## `apps` (groups of routes, membership only)
+## `apps` (groups of routes with one configuration)
 
-An app groups routes - a host, or a host and a path prefix - that should share one configuration. **For now apps
-decide membership only; the engine still applies the per-host `sites:` settings**, so app settings are refused.
+An app groups routes - a host, or a host and a path prefix - that share one configuration: the engine applies the
+app's settings to every route of the app, path by path, the way Traefik routes (anything uncertain gets the host's
+strictest).
 Guide: [Apps](../guides/apps.md). At most 200 apps, 100 routes per app, 1000 routes in all.
 
 ```yaml
@@ -264,12 +265,12 @@ apps:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `routes` | – | The app's anchors, at least one. `host` or `host/path`, or a mapping with `host` and `path`. A host is one exact host (no `*.`); the path is a Traefik `PathPrefix` (plain string prefix, case-sensitive; `/` = the whole host). A route may be the anchor of one app only, and a whole-host route cannot also be a `sites:` entry (name or alias). |
+| `routes` | – | The app's anchors, at least one. `host` or `host/path`, or a mapping with `host` and `path`. A host is one exact host (no `*.`); the path is a Traefik `PathPrefix` (plain string prefix, case-sensitive; `/` = the whole host). A route may be the anchor of one app only, and a whole-host route cannot also be a `sites:` entry (name or alias) with settings - only path limits may stay (`openwaf app set` moves the settings into the app). |
 | `auto_join` | `true` | Routes on the same backend join automatically: the same backend URL name, the same Dokploy app (when Dokploy is detected), the same Traefik service - never the same IP. `false`: anchors (and file-middleware `app:` options) only. |
-| `mode` | `inherit` | Refused until app settings are enforced. |
-| `paranoia` | `0` | Refused until app settings are enforced. |
-| `inbound_threshold` | `0` | Refused until app settings are enforced. |
-| `limits` | `{}` | `body_bytes` / `args`: refused until app settings are enforced. |
+| `mode` | `inherit` | `inherit` (the global mode), `block`, `monitor` or `off`. |
+| `paranoia` | `0` | 1-4, `0` = inherit. |
+| `inbound_threshold` | `0` | `0` = inherit. |
+| `limits` | `{}` | `body_bytes` / `args` (`0` = the global limit). A host's `sites:` path limits apply on top. |
 
 `apps:` is not written to `openwaf.yml` while there are none, so a file saved without apps still loads in
 0.1.3.

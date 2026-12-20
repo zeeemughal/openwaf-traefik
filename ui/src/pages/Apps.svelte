@@ -59,6 +59,43 @@
     <Notice tone="warn">Traefik's API: {data.discovery} - showing the last-known membership.</Notice>
   {/if}
 
+  {#if data.plan?.hosts.length}
+    <section class="card">
+      <h2>Where the settings apply</h2>
+      <p class="muted">
+        Per host, path by path, the way Traefik routes: the longest route prefix, an unclean path (encoded
+        characters, <code>//</code>, dot segments, <code>;</code>) the host's strictest.
+        {#if data.plan.source === 'anchors'}
+          No fresh routing information from Traefik: every app host gets its strictest settings.
+        {/if}
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Host</th><th>Path</th><th>Settings</th></tr></thead>
+          <tbody>
+            {#each data.plan.hosts as hp (hp.host)}
+              {#if hp.ambiguous}
+                <tr>
+                  <td><Breakable text={hp.host} /></td>
+                  <td><Badge text="all (strictest)" tone="warn" /></td>
+                  <td class="wrap">{settingsText(hp.base)} <span class="muted">({hp.ambiguous})</span></td>
+                </tr>
+              {:else}
+                {#each hp.prefixes as prefix (prefix.path)}
+                  <tr>
+                    <td><Breakable text={hp.host} /></td>
+                    <td><code>{prefix.path || '/'}</code></td>
+                    <td class="wrap">{settingsText(prefix.settings)}</td>
+                  </tr>
+                {/each}
+              {/if}
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
+
   {#if data.conflicts.length}
     <section class="card">
       <h2>Conflicts</h2>

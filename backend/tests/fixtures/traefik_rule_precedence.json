@@ -1,5 +1,5 @@
 {
- "_source": "Recorded from a live traefik:v3.8.1 on 2026-12-18 (tests: test_apps.py). One entrypoint per rule; the rule's router -> whoami A, a priority-1 PathPrefix(`/`) router -> whoami B; `matched` = answered by A. `expect`: `routes` = expand_rule must reproduce exactly these matches, `ambiguous` = expand_rule must refuse it (None).",
+ "_source": "Recorded from a live traefik:v3.8.1 on 2026-12-18 (tests: test_apps.py). One entrypoint per rule; the rule's router -> whoami A, a priority-1 PathPrefix(`/`) router -> whoami B; requests sent with curl --path-as-is; `matched` = answered by A. `expect`: `routes` = expand_rule must reproduce exactly these matches, `ambiguous` = expand_rule must refuse it (None).",
  "traefik": "v3.8.1",
  "results": [
   {
@@ -37,6 +37,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -67,6 +92,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -97,6 +147,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -127,6 +202,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -157,6 +257,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -185,6 +310,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -223,6 +428,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": true
@@ -253,6 +483,31 @@
      "matched": true
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -283,6 +538,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -313,6 +593,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -343,6 +648,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -370,6 +700,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -409,6 +819,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -439,6 +874,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -469,6 +929,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -499,6 +984,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -529,6 +1039,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -556,6 +1091,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -595,6 +1210,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": true
@@ -625,6 +1265,31 @@
      "matched": true
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -655,6 +1320,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -685,6 +1375,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -715,6 +1430,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -742,6 +1482,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -781,6 +1601,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": true
@@ -811,6 +1656,31 @@
      "matched": true
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -841,6 +1711,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -871,6 +1766,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -901,6 +1821,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -929,6 +1874,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -967,6 +1992,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -997,6 +2047,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1027,6 +2102,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -1057,6 +2157,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -1087,6 +2212,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -1115,6 +2265,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -1153,6 +2383,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -1183,6 +2438,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1213,6 +2493,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -1243,6 +2548,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -1273,6 +2603,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -1300,6 +2655,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -1339,6 +2774,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -1369,6 +2829,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1399,6 +2884,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -1429,6 +2939,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -1459,6 +2994,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -1486,6 +3046,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -1525,6 +3165,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -1555,6 +3220,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1582,6 +3272,31 @@
     {
      "host": "c.example.com",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
      "matched": false
     },
     {
@@ -1615,6 +3330,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -1645,6 +3385,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -1672,6 +3437,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -1711,6 +3556,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -1741,6 +3611,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1771,6 +3666,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -1801,6 +3721,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -1831,6 +3776,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -1858,13 +3828,93 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
   },
   {
    "rule": "Host(`a.example.com.`)",
-   "expect": "routes",
+   "expect": "ambiguous",
    "requests": [
     {
      "host": "a.example.com",
@@ -1897,6 +3947,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -1927,6 +4002,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -1957,6 +4057,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -1987,6 +4112,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -2017,6 +4167,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -2044,6 +4219,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": true
     }
    ]
@@ -2083,6 +4338,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -2113,6 +4393,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -2143,6 +4448,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -2173,6 +4503,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -2203,6 +4558,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -2231,6 +4611,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -2269,6 +4729,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -2299,6 +4784,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -2329,6 +4839,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -2359,6 +4894,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -2389,6 +4949,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -2417,6 +5002,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -2455,6 +5120,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -2485,6 +5175,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -2515,6 +5230,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -2545,6 +5285,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -2575,6 +5340,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -2603,6 +5393,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": true
     }
    ]
   },
@@ -2641,6 +5511,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -2671,6 +5566,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -2701,6 +5621,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": false
@@ -2731,6 +5676,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": false
@@ -2761,6 +5731,31 @@
      "matched": false
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": false
@@ -2788,6 +5783,86 @@
     {
      "host": "A.EXAMPLE.COM",
      "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
      "matched": false
     }
    ]
@@ -2827,6 +5902,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -2857,6 +5957,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -2887,6 +6012,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -2917,6 +6067,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -2947,6 +6122,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -2975,6 +6175,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -3013,6 +6293,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -3043,6 +6348,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -3073,6 +6403,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -3103,6 +6458,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -3133,6 +6513,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -3161,6 +6566,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -3199,6 +6684,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -3229,6 +6739,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -3259,6 +6794,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -3289,6 +6849,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -3319,6 +6904,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -3347,6 +6957,86 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   },
@@ -3385,6 +7075,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "b.example.com",
      "path": "/",
      "matched": false
@@ -3415,6 +7130,31 @@
      "matched": false
     },
     {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "c.example.com",
      "path": "/",
      "matched": false
@@ -3445,6 +7185,31 @@
      "matched": false
     },
     {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
      "host": "a.example.com:80",
      "path": "/",
      "matched": true
@@ -3475,6 +7240,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "a.example.com.",
      "path": "/",
      "matched": true
@@ -3505,6 +7295,31 @@
      "matched": true
     },
     {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
      "host": "A.EXAMPLE.COM",
      "path": "/",
      "matched": true
@@ -3533,6 +7348,2432 @@
      "host": "A.EXAMPLE.COM",
      "path": "/z",
      "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
+    }
+   ]
+  },
+  {
+   "rule": "host(`a.example.com`)",
+   "expect": "routes",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
+    }
+   ]
+  },
+  {
+   "rule": "HOST(`a.example.com`) && pathprefix(`/x`)",
+   "expect": "routes",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
+    }
+   ]
+  },
+  {
+   "rule": "Host(`a.example.com..`)",
+   "expect": "ambiguous",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": true
+    }
+   ]
+  },
+  {
+   "rule": "Host(`a.example.com`) && PathPrefix(`/X`)",
+   "expect": "routes",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
+    }
+   ]
+  },
+  {
+   "rule": "Host(`a.example.com`) && PathPrefix(`/x/`)",
+   "expect": "routes",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
+    }
+   ]
+  },
+  {
+   "rule": "Host(`a.example.com`) && PathPrefix(`/x%2Fy`)",
+   "expect": "ambiguous",
+   "requests": [
+    {
+     "host": "a.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "b.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "c.example.com",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com:80",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "a.example.com.",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2Fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/x%2fy",
+     "matched": true
+    },
+    {
+     "host": "A.EXAMPLE.COM",
+     "path": "/%78",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/1",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/xy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/y",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/z",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/X",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x/",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2Fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/x%2fy",
+     "matched": false
+    },
+    {
+     "host": "a.example.com..",
+     "path": "/%78",
+     "matched": false
     }
    ]
   }

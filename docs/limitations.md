@@ -12,10 +12,11 @@ a real site. Items fixed in a release say so.
     the site are mostly not affected; the people who edit it are. Presets for common apps (WordPress first) are
     planned.
 
-!!! info "Apps: membership only"
-    [Apps](guides/apps.md) group routes and show which route belongs to which app, but the engine does not apply
-    app settings yet: requests are inspected with the per-host `sites:` settings. App settings are refused in
-    `openwaf.yml` until they are enforced.
+!!! info "Apps: the engine cannot see the entrypoint"
+    [App](guides/apps.md) settings follow Traefik's routing path by path. Where OpenWAF cannot be sure which route
+    Traefik picks - routers of one host on different entrypoints, explicit priorities, catch-all routers, unclean
+    paths, no fresh copy of Traefik's routers - the request gets the host's strictest settings. A new, stricter
+    route is enforced within about a minute (the backend re-reads Traefik every 30 s).
 
 ## 1. Large request bodies are refused
 

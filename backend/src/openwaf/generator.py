@@ -23,10 +23,11 @@ import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from . import countries, exempt, ruleids
 from .choices import DEFAULT_ARGS, DEFAULT_BODY_BYTES
-from .config import HOST_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
+from .config import HOST_RE, PATH_SAFE_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
 from .config import custom_rule_patterns as config_patterns
 from .engine_files import MULTIPART_SCRIPT, SUPPORT_FILES
 from .ruleids import BLOCKS
@@ -115,6 +116,8 @@ class Context:
     # (collection, counter key) of rate rules removed in the last REMOVED_RATE_KEEP seconds (service: rate-removed
     # state): their counters are deleted from a client's record when the collection is opened (rate_rules)
     removed_rate_keys: tuple[tuple[str, str], ...] = ()
+    # where app settings apply (scoping.build_plan); None / no hosts: apps change nothing
+    app_plan: dict[str, Any] | None = None
 
 
 @dataclass
@@ -313,14 +316,116 @@ def url_allow_rules(build: _Build) -> list[str]:
 
 
 def sites_off_rules(build: _Build) -> list[str]:
+    """Sites switched off: the engine is off for their hosts - except hosts with an app plan (their settings, also
+    `off`, come from app_scope_rules, path by path)."""
     out = []
     names = [name for name, site in sorted(build.cfg.sites.items()) if site.mode == "off"]
+    planned = plan_hosts(build)
     for n, name in enumerate(names, start=1):
-        out.append(
-            f'SecRule {HOST_VAR} "@rx {esc(site_rx(build.hosts[name]))}" "id:{BLOCKS["sites_off"].id(n)},phase:1,'
-            't:none,allow,nolog,ctl:ruleEngine=Off"'
-        )
+        conds: list[Condition] = [(HOST_VAR, "@rx " + esc(site_rx(build.hosts[name])), "t:none")]
+        if planned:
+            conds.append((HOST_VAR, "!@rx " + esc(site_rx(planned)), "t:none"))
+        out += chain(BLOCKS["sites_off"].id(n), conds, "allow,nolog", "ctl:ruleEngine=Off")
     return out
+
+
+# ---------------------------------------------------------------- apps (scoping.py)
+APP_VARS = ("openwaf_app_mode", "openwaf_app_monitor", "openwaf_app_pl", "openwaf_app_th", "openwaf_app_body",
+            "openwaf_app_args")  # fmt: skip
+
+
+def plan_hosts(build: _Build) -> list[str]:
+    plan = build.ctx.app_plan or {}
+    return [h["host"] for h in plan.get("hosts") or []]
+
+
+def _app_actions(settings: dict[str, Any]) -> str:
+    mode = str(settings["mode"])
+    if mode not in ("block", "monitor", "off"):
+        raise GenerateError(f"app plan: invalid mode {mode!r}")
+    values = [int(settings[k]) for k in ("paranoia", "inbound_threshold", "body_bytes", "args")]
+    return (
+        f"setvar:tx.openwaf_app=1,setvar:tx.openwaf_app_mode={mode},"
+        f"setvar:tx.openwaf_app_monitor={1 if mode == 'monitor' else 0},setvar:tx.openwaf_app_pl={values[0]},"
+        f"setvar:tx.openwaf_app_th={values[1]},setvar:tx.openwaf_app_body={values[2]},"
+        f"setvar:tx.openwaf_app_args={values[3]}"
+    )
+
+
+def raw_host_rx(host: str) -> str:
+    """The raw Host header naming the host as Traefik's Host() does: any case, optional port, at most one trailing
+    dot (scoping.raw_host_matches)."""
+    return "(?i)^" + rx_escape(host) + r"\.?(?::[0-9]+)?$"
+
+
+def app_scope_rules(build: _Build) -> list[str]:
+    """The scoping plan as rules (phase 1, before the sites' `off` rules): per host its own settings, then its route
+    prefixes in ascending length (the last match - the longest prefix - wins), then the strictest for an unclean raw
+    path; an ambiguous host gets the strictest for everything. The settings go into tx.openwaf_app_* variables, which
+    APP_OFF (here), APP_APPLY (site_rules) and APP_LIMITS (limit_rules) apply. See scoping.py."""
+    plan = build.ctx.app_plan or {}
+    hosts = plan.get("hosts") or []
+    if not hosts:
+        return []
+    out = [
+        f'SecAction "id:{ruleids.APP_CLEAN_RESET},phase:1,t:none,pass,nolog,setvar:tx.openwaf_rawclean=0"',
+        f'SecRule {RAW_PATH_HEADER} "@streq clean" "id:{ruleids.APP_CLEAN_SET},phase:1,t:none,pass,nolog,'
+        'setvar:tx.openwaf_rawclean=1"',
+    ]
+    block = BLOCKS["app_scope"]
+    n = 0
+
+    def add(conds: list[Condition], settings: dict[str, Any]) -> None:
+        nonlocal n
+        n += 1
+        if n > block.size:  # never truncated: a missing rule could leave a route looser than its app
+            raise GenerateError(f"app plan: more than {block.size} scoping rules - too many app routes")
+        out.extend(chain(block.id(n), conds, "pass,nolog", _app_actions(settings)))
+
+    for hp in hosts:
+        host = str(hp["host"])
+        if not HOST_RE.match(host) or host.startswith("*."):
+            raise GenerateError(f"app plan: invalid host {host!r}")
+        on_host = (HOST_VAR, "@streq " + esc(host), "t:none")
+        add([on_host], hp["base"])
+        if hp["ambiguous"]:
+            continue
+        raw_host = ("REQUEST_HEADERS:Host", "@rx " + esc(raw_host_rx(host)), "t:none")
+        for prefix in hp["prefixes"]:
+            path = str(prefix["path"])
+            if path and (not PATH_SAFE_RE.match(path) or "%" in path):
+                raise GenerateError(f"app plan: invalid path {path!r}")
+            conds = [on_host, raw_host]
+            if path:
+                conds.append(("REQUEST_URI_RAW", "@beginsWith " + esc(path), "t:none"))
+            add(conds, prefix["settings"])
+        add([on_host, ("TX:OPENWAF_RAWCLEAN", "!@eq 1", "t:none")], hp["unclean"])
+        add([on_host, ("REQUEST_URI_RAW", "@rx " + esc(PATH_CONFUSION_RX), "t:none")], hp["unclean"])
+    out.append(
+        f'SecRule TX:OPENWAF_APP_MODE "@streq off" "id:{ruleids.APP_OFF},phase:1,t:none,allow,nolog,ctl:ruleEngine=Off"'
+    )
+    return out
+
+
+def app_apply_rule(build: _Build) -> list[str]:
+    if not plan_hosts(build):
+        return []
+    return [
+        f'SecRule TX:OPENWAF_APP "@eq 1" "id:{ruleids.APP_APPLY},phase:1,t:none,pass,nolog,'
+        "setvar:tx.openwaf_monitor=%{tx.openwaf_app_monitor},"
+        "setvar:tx.blocking_paranoia_level=%{tx.openwaf_app_pl},"
+        "setvar:tx.detection_paranoia_level=%{tx.openwaf_app_pl},"
+        'setvar:tx.inbound_anomaly_score_threshold=%{tx.openwaf_app_th}"'
+    ]
+
+
+def app_limits_rule(build: _Build) -> list[str]:
+    if not plan_hosts(build):
+        return []
+    return [
+        f'SecRule TX:OPENWAF_APP "@eq 1" "id:{ruleids.APP_LIMITS},phase:1,t:none,pass,nolog,'
+        f'setvar:{BODY_LIMIT}=%{{tx.openwaf_app_body}},setvar:{ARGS_LIMIT}=%{{tx.openwaf_app_args}}"'
+    ]
 
 
 def ip_block_rules(build: _Build) -> list[str]:
@@ -487,6 +592,7 @@ def site_rules(build: _Build) -> list[str]:
                 f'SecRule {HOST_VAR} "@rx {esc(site_rx(build.hosts[name]))}" '
                 f'"id:{BLOCKS["site_settings"].id(n)},phase:1,t:none,pass,nolog,{",".join(actions)}"'
             )
+    out += app_apply_rule(build)  # an app route's settings win over its host's site settings
     out += label_rules(build)
     out.append(
         f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.MONITOR_THRESHOLD},phase:1,t:none,pass,nolog,'
@@ -548,6 +654,9 @@ def ceilings(cfg: Config) -> tuple[int, int]:
     for site in cfg.sites.values():
         bodies += [site.limits.body_bytes, *(p.body_bytes for p in site.limits.paths)]
         args += [site.limits.args, *(p.args for p in site.limits.paths)]
+    for app in cfg.apps.values():
+        bodies.append(app.limits.body_bytes)
+        args.append(app.limits.args)
     return max(bodies), max(args)
 
 
@@ -655,6 +764,7 @@ def limit_rules(build: _Build) -> list[str]:
         if actions:
             n += 1
             out += chain(BLOCKS["limit_sites"].id(n), _site_conds(build, name), "pass,nolog", ",".join(actions))
+    out += app_limits_rule(build)  # an app route's limits win over its host's site limits; path limits win over both
     # per path: a raise matches strictly, a lowering loosely (every spelling of the path). Raises first, smallest
     # first; then lowerings, largest first: when several match, a lowering wins over a raise, the smallest lowering
     # over the others, the largest raise over smaller ones.
@@ -1244,6 +1354,7 @@ def generate(cfg: Config, ctx: Context | None = None) -> dict[str, str]:
         *exempt_request_rules(build),
         *direct_ip_rules(build),
         *url_allow_rules(build),
+        *app_scope_rules(build),
         *sites_off_rules(build),
         *ip_block_rules(build),
         *country_rules(build),
