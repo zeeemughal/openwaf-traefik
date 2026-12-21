@@ -28,9 +28,6 @@ http:
     rt-rv9a: {headers: {customResponseHeaders: {X-Route: "rv9a.rv.localhost"}}}
     rt-rv9b: {headers: {customResponseHeaders: {X-Route: "rv9b.rv.localhost"}}}
     strip-api: {stripPrefix: {prefixes: ["/api"]}}
-    rt-rv10-root: {headers: {customResponseHeaders: {X-Route: "rv10.rv.localhost"}}}
-    rt-rv10-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv10.rv.localhost"}}}
-    chain-waf: {chain: {middlewares: [waf@file]}}   # the WAF only through a chain (review of #74, F1)
   routers:
     # s1: a site, an API under /api, an admin part under /api/admin (longest prefix = highest priority)
     s1-root-web: {rule: "Host(`s1.fuzz.localhost`)", entryPoints: [web], service: fuzz, middlewares: [route-s1-root]}
@@ -74,11 +71,6 @@ http:
     # F13: rv9b joins strict9 automatically (the same Traefik service as its anchor rv9a)
     rv9a: {rule: "Host(`rv9a.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9a]}
     rv9b: {rule: "Host(`rv9b.rv.localhost`)", entryPoints: [web], service: rv9, middlewares: [rt-rv9b]}
-    # review of #74 F1: rv10's root (off) on web and websecure; on bare (no entrypoint WAF) only a catch-all whose
-    # WAF comes through a chain - its requests reach the engine, so the bare channel adds the host's own settings
-    rv10-root-web: {rule: "Host(`rv10.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv10-root]}
-    rv10-root-websecure: {rule: "Host(`rv10.rv.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [rt-rv10-root]}
-    rv10-catch: {rule: "HostRegexp(`^rv10\\.rv\\.localhost$`)", priority: 1, entryPoints: [bare], service: fuzz, middlewares: [rt-rv10-catch, chain-waf]}
   services:
     rv9:
       loadBalancer:

@@ -801,8 +801,8 @@ def test_f2_negated_classes_are_not_under_matched():
 def test_f4_a_damaged_snapshot_keeps_members_and_conflicts_strict(settings):
     cfg = config.loads("mode: monitor\napps: {a: {routes: [a.example.com], mode: block, paranoia: 4}, "
                        "b: {routes: [b.example.com]}}")  # fmt: skip
-    apps.save_state(settings.state_dir, {"m.example.com": {"app": "a", "via": "automatic", "since": 1.0,
-                                                            "last_seen": 1.0}}, {"c.example.com": ["a", "b"]})  # fmt: skip
+    member = {"app": "a", "via": "automatic", "since": 1.0, "last_seen": 1.0}
+    apps.save_state(settings.state_dir, {"m.example.com": member}, {"c.example.com": ["a", "b"]})
     with open(f"{settings.state_dir}/{scoping.SNAPSHOT_FILE}", "w") as f:
         f.write('{"time": 1, "routers": [{"rule": 5}], "services": [], "middlewares": {}}')
     plan = Service(settings).app_plan(cfg)
