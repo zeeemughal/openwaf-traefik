@@ -20,11 +20,12 @@ echo "== rate limits: concurrent requests (each collection)"
     echo "  - {name: x-$c-w, limit: 5, window: 10, path: /rlx-$c/w/, collection: $c}"
     echo "  - {name: x-$c-f, limit: 1, window: 120, penalty: 600, path: /rlx-$c/f/, collection: $c}"
     echo "  - {name: x-$c-v, limit: 2, window: 10, penalty: 30, path: /rlx-$c/v/, collection: $c}"
+    echo "  - {name: x-$c-k, limit: 15, window: 10, path: /rlx-$c/k/, collection: $c}"
   done
 } > run/concurrency.yml
 backend_config run/concurrency.yml
 before_errors=$(dc logs waf 2>&1 | grep -c "Failed to write to DBM")
-check "24 rate limits, 8 per collection, applied" ow apply
+check "27 rate limits, 9 per collection, applied" ow apply
 check "the resource collection is opened with setrsc (parallel updates are merged)" \
   sh -c "grep -q 'setrsc:rl:%{REMOTE_ADDR}' run/rules/openwaf-before.conf && ! grep -q 'initcol:resource' run/rules/openwaf-before.conf"
 

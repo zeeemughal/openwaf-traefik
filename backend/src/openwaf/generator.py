@@ -1069,8 +1069,9 @@ def rate_rules(build: _Build) -> list[str]:
     dropped. So every request that opens a collection touches all of its rules' counters (2.) and creates the
     missing ones with their expiry (3.): it always loads a counter together with its expiry, and its own change of
     each is merged. A request in progress across the end of a window would write back the past expiry it loaded
-    (removing the new window's counter): it sets that expiry to now + 2 s first (5.), a merged change, so the new
-    window gets longer only by how long that request ran past the old window's end, plus 2 s. What remains: a
+    (removing the new window's counter): it sets that expiry to now + 2 s first (5.), a merged change, so each such
+    request extends the client's next window by the time it ran past the window's end plus 2 s; these add up
+    (measured in CI: 3 requests ending in the same second, 6 s). What remains: a
     request that was already in progress when a ban started writes back the expiry it loaded (the window end): the
     ban of a client that then stays silent can end at the window end; the next refused request moves it to
     `penalty` seconds from then again. A separate ban variable does not help: an in-progress request drops it.
@@ -1183,10 +1184,14 @@ def rate_rules(build: _Build) -> list[str]:
     # old expiry back as it loaded it and so remove the new window's counter (and a block or ban in it). At the end
     # of such a request (phase 5, before the record is stored) its loaded expiry is now or in the past (ModSecurity
     # treats an expiry equal to now as expired): set it to now + 2 s with setvar. That makes it a change, merged into
-    # the stored expiry: the new window's expiry grows by how long this request ran past the old window's end plus
-    # 2 s (parallel requests add only their own), and when no new window exists the counter expires 2 s later. Not
-    # = now: a variable whose own expiry has passed is not stored at all (measured: the counter was removed). Not
-    # expirevar (writes the old value back), not + window (parallel requests would add up windows).
+    # the stored expiry (stored + ours - loaded): each such request extends the new window by the time it ran past the
+    # old window's end plus 2 s, and these add up (measured in CI: 3 requests ending in the same second, 6 s); when
+    # no new window exists the counter expires 2 s later. Only an expiry already due: also moving one due in a
+    # moment would push the end of every window forward for a client that sends steadily, so its counter would never
+    # reset (tests/e2e/rate_engine.py, "a steady client below the limit"). Left: a request whose phase 5 runs just
+    # before its window ends and whose record is stored just after writes the old expiry back (a race of
+    # microseconds). Not = now: a variable whose own expiry has passed is not stored at all (measured: the counter was
+    # removed). Not expirevar (writes the old value back), not + window (parallel requests would add up windows).
     for n, key, collection in zip(range(1, len(rules) + 1), keys, collection_of, strict=True):
         expiry = f"{collection}.__expire_{key}"
         out.append(

@@ -121,7 +121,7 @@ Needs the lists: `openwaf lists update`.
 
 Rate limits per client IP, like AWS WAF rate-based rules (ported from OpenWAF for aaPanel): every rule counts the
 requests of each client IP (the real visitor address, `REMOTE_ADDR` after the engine's `mod_remoteip`) in a fixed
-window. While an IP is over the limit, its requests get `status` (429) with `Retry-After` (the seconds left), until
+window (it starts with the client's first request in any rule of the same `collection`). While an IP is over the limit, its requests get `status` (429) with `Retry-After` (the seconds left), until
 the window ends - or, with a `penalty`, for that many seconds from the first request over the limit, and again from
 every refused request after it (a ban, for login pages: a client that keeps sending stays banned; it can also be
 shorter than the window). Released automatically, the count then starts again. One log event
