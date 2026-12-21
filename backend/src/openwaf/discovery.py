@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, TypedDict
 
-HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)")
+HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)", re.I)  # Traefik matcher names are case-insensitive
 ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
 PAGE_SIZE = 500
 MAX_PAGES = 50
@@ -97,6 +97,16 @@ def _pages(url: str, auth: str, fetch: Fetch) -> list[dict[str, Any]]:
 def http_routers(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
     """Every HTTP router as Traefik's API reports it. Raises OSError / ValueError."""
     return _pages(f"{api_url.rstrip('/')}/api/http/routers", auth, fetch or http_get_json)
+
+
+def truncated(items: list[Any]) -> bool:
+    """A read that may have stopped at the page cap (MAX_PAGES x PAGE_SIZE): it may be incomplete."""
+    return len(items) >= MAX_PAGES * PAGE_SIZE
+
+
+def http_middlewares(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:
+    """Every HTTP middleware as Traefik's API reports it (type, options). Raises OSError / ValueError."""
+    return _pages(f"{api_url.rstrip('/')}/api/http/middlewares", auth, fetch or http_get_json)
 
 
 def http_services(api_url: str, auth: str = "", fetch: Fetch | None = None) -> list[dict[str, Any]]:

@@ -136,7 +136,7 @@ def strip_userinfo(url: str) -> str:
     return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
-BARE_HOST_RE = re.compile(r"Host\([^()]*\)")
+BARE_HOST_RE = re.compile(r"Host\([^()]*\)", re.I)  # matcher names are case-insensitive in Traefik
 
 
 def branches(rule: str) -> list[str] | None:
@@ -193,19 +193,19 @@ def host_free_branches(rule: str) -> list[str] | None:
     parts = branches(rule)
     if parts is None:
         return None
-    return [part for part in parts if "Host(" not in part and "HostRegexp(" not in part]
+    return [part for part in parts if "host(" not in part.lower() and "hostregexp(" not in part.lower()]
 
 
 def rule_kind(rule: str) -> str:
     """What a router without a fixed host matches: HostRegexp, path (PathPrefix / Path / PathRegexp only),
     catch-all (no rule, PathPrefix(`/`)), other (headers, methods, client IPs, ...)."""
     text = (rule or "").strip()
-    if "HostRegexp(" in text:
+    if "hostregexp(" in text.lower():
         return "HostRegexp"
-    if not text or re.fullmatch(r"PathPrefix\(\s*[`\"]/[`\"]\s*\)", text):
+    if not text or re.fullmatch(r"PathPrefix\(\s*[`\"]/[`\"]\s*\)", text, re.I):
         return "catch-all"
     calls = set(re.findall(r"\b([A-Za-z]+)\(", text))
-    if calls and calls <= {"Path", "PathPrefix", "PathRegexp"}:
+    if calls and {c.lower() for c in calls} <= {"path", "pathprefix", "pathregexp"}:
         return "path"
     return "other"
 
@@ -307,7 +307,7 @@ def _active(router: Router) -> bool:
 
 def _regex_matches(rule: str, host: str) -> bool:
     """Does a HostRegexp(...) in the rule match the host? Unreadable regexes match (conservative)."""
-    for call in re.findall(r"\bHostRegexp\(([^)]*)\)", rule):
+    for call in re.findall(r"\bHostRegexp\(([^)]*)\)", rule, re.I):
         for backtick, quoted in ARG_RE.findall(call):
             try:
                 if re.search(backtick or quoted, host, re.IGNORECASE):
@@ -398,7 +398,7 @@ def group(
     for entry in http_routers or []:
         rule = str(entry.get("rule", ""))
         free = host_free_branches(rule)
-        if hosts_from_rule(rule) and "HostRegexp(" not in rule and free == []:
+        if hosts_from_rule(rule) and "hostregexp(" not in rule.lower() and free == []:
             continue  # a fixed host in every branch: grouped above
         router = _router(entry, "", *args)
         router["rule"] = rule

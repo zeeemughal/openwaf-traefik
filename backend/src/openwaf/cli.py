@@ -448,16 +448,22 @@ def cmd_app_list(service: Service, args: argparse.Namespace) -> int:
 
 def cmd_app_set(service: Service, args: argparse.Namespace) -> int:
     auto_join = None if args.auto_join is None else args.auto_join == "on"
-    if not args.route and not args.remove_route and auto_join is None:
-        print("nothing to change: give --route, --remove-route or --auto-join", file=sys.stderr)
+    settings = {"mode": args.mode, "paranoia": args.paranoia, "inbound_threshold": args.threshold,
+                "body_bytes": args.body_bytes, "args": args.args}  # fmt: skip
+    if not args.route and not args.remove_route and auto_join is None and all(v is None for v in settings.values()):
+        print("nothing to change: give --route, --remove-route, --auto-join or a setting", file=sys.stderr)
         return 2
-    result = service.app_set(args.name, args.route, args.remove_route, auto_join, apply_now=not args.no_apply)
+    result = service.app_set(args.name, args.route, args.remove_route, auto_join, apply_now=not args.no_apply,
+                             settings=settings, confirm_looser=args.confirm_looser)  # fmt: skip
     change = result["change"]
+    for host, moved in (change.get("moved_from_sites") or {}).items():
+        print(f"moved the sites: settings of {host} into the app: "
+              + ", ".join(f"{k} {v[0]} / {v[1]} -> {v[2]}" for k, v in moved.items()))  # fmt: skip
     return _changed(dict(result), args, f"app {change['app']}: routes {', '.join(change['routes'])}")
 
 
 def cmd_app_remove(service: Service, args: argparse.Namespace) -> int:
-    service.app_remove(args.name, apply_now=not args.no_apply)
+    service.app_remove(args.name, apply_now=not args.no_apply, confirm_looser=args.confirm_looser)
     if args.json:
         emit({"ok": True, "removed": args.name})
     else:
@@ -466,13 +472,15 @@ def cmd_app_remove(service: Service, args: argparse.Namespace) -> int:
 
 
 def cmd_app_configure(service: Service, args: argparse.Namespace) -> int:
-    result = service.app_configure(args.suggestion, args.name or "", apply_now=not args.no_apply)
+    result = service.app_configure(args.suggestion, args.name or "", apply_now=not args.no_apply,
+                                   confirm_looser=args.confirm_looser)  # fmt: skip
     change = result["change"]
     return _changed(dict(result), args, f"app {change['app']} created: routes {', '.join(change['routes'])}")
 
 
 def cmd_app_confirm(service: Service, args: argparse.Namespace) -> int:
-    result = service.app_confirm(args.name, args.route, apply_now=not args.no_apply)
+    result = service.app_confirm(args.name, args.route, apply_now=not args.no_apply,
+                                 confirm_looser=args.confirm_looser)  # fmt: skip
     return _changed(dict(result), args, f"app {args.name}: {args.route} is now an anchor (takes the app's settings)")
 
 
@@ -865,24 +873,33 @@ def build_parser() -> argparse.ArgumentParser:
         site, "remove", "remove a host's settings (it follows the global settings)", cmd_site_remove, True
     ).add_argument("host")
 
-    app = build.group("app", "apps: groups of routes with one configuration (membership only: not enforced yet)")
+    app = build.group("app", "apps: groups of routes (host or host/path) with one configuration")
     _sub(app, "list", "apps, their routes and why each is a member; conflicts and suggested apps", cmd_app_list)
     app_set = _sub(app, "set", "create an app or change its routes / auto_join", cmd_app_set, no_apply=True)
     app_set.add_argument("name")
     app_set.add_argument("--route", action="append", default=[], help="add a route: host or host/path (repeatable)")
     app_set.add_argument("--remove-route", action="append", default=[], help="remove a route (repeatable)")
     app_set.add_argument("--auto-join", choices=["on", "off"], help="add routes on the same backend automatically")
-    _sub(app, "remove", "remove an app (its routes follow their own settings)", cmd_app_remove, True).add_argument(
-        "name"
-    )
+    app_set.add_argument("--mode", choices=SITE_MODES, help="the app's mode (inherit = the global mode)")
+    app_set.add_argument("--paranoia", type=int, choices=[0, 1, 2, 3, 4], help="0 = inherit")
+    app_set.add_argument("--threshold", type=int, help="inbound anomaly threshold, 0 = inherit")
+    app_set.add_argument("--body-bytes", type=parse_size, help="non-file body limit: bytes or 64k / 1m (0 = global)")
+    app_set.add_argument("--args", type=int, help="field limit (0 = global)")
+    app_set.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
+    app_remove = _sub(app, "remove", "remove an app (its routes follow their own settings)", cmd_app_remove, True)
+    app_remove.add_argument("name")
+    app_remove.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
     app_configure = _sub(app, "configure", "create a suggested app (all its routes as anchors)", cmd_app_configure,
                          no_apply=True)  # fmt: skip
     app_configure.add_argument("suggestion", help="the suggestion id from `openwaf app list`")
     app_configure.add_argument("--name", help="app name (default: the suggested one)")
+    app_configure.add_argument("--confirm-looser", action="store_true", help="go ahead although routes get less strict")
     app_confirm = _sub(app, "confirm", "confirm the app's settings for a route that joined automatically (written "
                        "as an anchor)", cmd_app_confirm, no_apply=True)  # fmt: skip
     app_confirm.add_argument("name")
     app_confirm.add_argument("route", help="host or host/path")
+    app_confirm.add_argument("--confirm-looser", action="store_true",
+                             help="also when other routes get less strict")  # fmt: skip
 
     mode = build.group("mode", "global mode")
     _sub(mode, "set", "set the global mode", cmd_mode_set, no_apply=True).add_argument("mode", choices=GLOBAL_MODES)

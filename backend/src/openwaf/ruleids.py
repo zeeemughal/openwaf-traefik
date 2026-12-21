@@ -108,6 +108,13 @@ LABEL_PARANOIA = {1: 4108011, 2: 4108012, 3: 4108013, 4: 4108014}  # stricter_on
 LABEL_RAISE = {2: 4108032, 3: 4108033, 4: 4108034}
 LABEL_DETECTION = {2: 4108022, 3: 4108023, 4: 4108024}
 
+# apps (scoping.py, generator.app_scope_rules)
+APP_CLEAN_RESET = 4110001  # tx.openwaf_rawclean = 0
+APP_CLEAN_SET = 4110002  # ... = 1 when the gate says the raw path is clean
+APP_OFF = 4110003  # the request's app / route settings say off: the engine is switched off for it
+APP_APPLY = 4110004  # mode / paranoia / threshold from the app variables (site_rules)
+APP_LIMITS = 4110005  # body / field limits from the app variables (limit_rules)
+
 # growing blocks
 BLOCKS = {
     "sites_off": Block(4101000, 499),
@@ -123,6 +130,7 @@ BLOCKS = {
     "label_exclusions": Block(4108100, 499),
     "limit_sites": Block(4109100, 499),
     "limit_paths": Block(4109600, 199, step=2),  # +0 body limit, +1 field limit of the same path rule
+    "app_scope": Block(4110100, 80000),  # one rule per host base / route prefix / unclean path (scoping plan)
 }
 
 # config limits derived from the blocks

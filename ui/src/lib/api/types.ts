@@ -361,7 +361,16 @@ export interface AppSuggestion {
   command: string;
 }
 
+export interface AppHostPlan {
+  host: string;
+  ambiguous: string;
+  base: AppRouteSettings;
+  prefixes: { path: string; settings: AppRouteSettings }[];
+  unclean: AppRouteSettings;
+}
+
 export interface Apps {
+  plan?: { source: string; hosts: AppHostPlan[] };
   enforced: boolean;
   note: string;
   discovery: string;
