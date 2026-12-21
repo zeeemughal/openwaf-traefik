@@ -58,7 +58,7 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     docker compose -f docker-compose.yml -f docker-compose.mcp.yml --profile backend --profile ui up -d
     ```
 
-    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.3/deploy/docker-compose.mcp.yml)
+    [`deploy/docker-compose.mcp.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.4/deploy/docker-compose.mcp.yml)
     turns MCP over HTTP on, makes it listen on a Unix socket only the UI container can reach (no network), and
     accepts only the Host the tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the
     backend. With the dashboard on a domain ([Web UI](web-ui.md#publish-the-dashboard-on-a-domain)), `/mcp` through

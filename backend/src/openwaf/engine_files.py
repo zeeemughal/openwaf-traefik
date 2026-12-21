@@ -7,11 +7,8 @@ from __future__ import annotations
 MULTIPART_SCRIPT = "openwaf-multipart.lua"
 
 MULTIPART_LUA = r"""-- OpenWAF multipart part check.
--- SecRuleScript of rule 4109022 in openwaf-before.conf (the backend writes the same file). ModSecurity treats
--- every multipart part with a `filename` parameter as a file: its content is neither a field (ARGS) nor
--- inspected by the CRS. Applications disagree for an EMPTY file name: several frameworks read such a part as an
--- ordinary form field. Browsers send an empty file name only for a file input left empty - and then without
--- content. So a file part whose `filename` or `filename*` is empty must be empty.
+-- SecRuleScript of rule 4109022 in openwaf-before.conf (the backend writes the same file). A file part with an
+-- empty file name must not carry data (browsers never send such a part with content).
 -- Each part's Content-Disposition line (MULTIPART_PART_HEADERS, in part order) is matched with its size
 -- (FILES_SIZES, file parts in part order). Sets tx.openwaf_multipart (the reason) and returns it, or returns
 -- nil.
@@ -94,8 +91,7 @@ local function check()
           is_file = true
           if param[2] == "" then empty = true end
         elseif param[1] == "filename*" and (param[2] == "" or param[2]:match("^[^']*'[^']*'$")) then
-          -- compared raw: a percent-encoded value that decodes to nothing (%00) counts as not empty here, as
-          -- ModSecurity uses `filename`, not `filename*`, to decide what is a file
+          -- compared raw (not percent-decoded)
           empty = true
         end
       end

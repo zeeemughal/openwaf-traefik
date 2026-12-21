@@ -13,8 +13,7 @@ aaPanel) + traefik/whoami. Files: docker-compose.yml, dynamic/waf.yml, test.sh. 
 | WAF container stopped | 502 on all sites, instantly (fail closed) |
 | WAF container hung | 502 after 2 s (timeoutMillis) |
 | Plugin fails to load (bad version / no GitHub) | **404 on ALL sites of the entrypoint** (router middleware missing) – outage, not "silently off" |
-| Websocket upgrade | 101, but the WAF is skipped |
-| **Any request with `Upgrade: websocket` header** | **WAF BYPASS: SQLi GET and SQLi POST reach the app (200)** – plugin skips the WAF when the header is present |
+| Websocket upgrade | 101, but not inspected - see [Why a new plugin](../architecture/security-model.md#why-a-new-plugin) |
 | Speed (ab -c 20, keep-alive) | without WAF 5,975 req/s, 3.3 ms mean, p95 7 ms; with WAF GET 2,939 req/s, 6.8 ms, p95 13 ms; POST JSON 1,749 req/s, 11.4 ms, p95 24 ms; 0 errors |
 | Memory | waf 65 MB, traefik 49 MB |
 
@@ -22,14 +21,13 @@ aaPanel) + traefik/whoami. Files: docker-compose.yml, dynamic/waf.yml, test.sh. 
 - Engine OK: owasp/modsecurity-crs apache image works, same versions as OpenWAF -> reuse generator + collector.
   Audit log JSON: top keys transaction/request/response/audit_data (same as ModSecurity 2 on aaPanel).
 - **Write our own forwarder plugin** (or a hardened fork), because madebymode v1.6.2 has:
-  1. websocket bypass (must send the upgrade handshake to the WAF like any GET, then pass through),
+  1. websocket handling (the upgrade handshake must be inspected like any GET, then passed through),
   2. forwards hop-by-hop headers (Expect, Connection, Upgrade, TE, Keep-Alive...) -> false positives,
   3. reads the whole body without its own limit (relies on a separate buffering middleware),
   4. no fail-open option, 502 page only.
 - Ship the plugin as a **local plugin** (`/plugins-local`) so Traefik never downloads it at start (a failed
   download = 404 on all sites).
 - Engine health: restart policy + healthcheck; dashboard canary test.
-- Security: report the websocket bypass to madebymode (owner decides; not done).
 
 # Step 2 results – own plugin (plugin/, module github.com/zeeemughal/openwaftraefik) – 2026-12-10
 Loaded as a **local plugin** (`--experimental.localplugins.openwaf.modulename=...`, source mounted at
@@ -41,7 +39,7 @@ WAF container setup changes found necessary (not plugin code):
 - `MODSEC_RESP_BODY_ACCESS=Off` – the WAF only sees the dummy's answer, response rules caused false 403s on uploads.
 
 test.sh: **17/17** (attacks blocked in URL/form/JSON, normal traffic, 5 MB upload with Expect = 200, 12 MB = 413,
-`Upgrade: websocket` bypass blocked for GET and POST, real websocket handshake 101, handshake with attack 403,
+`Upgrade: websocket` requests inspected, real websocket handshake 101, handshake with attack 403,
 real client IP).
 Failure modes: WAF stopped -> 502 at once; WAF hung -> 502 after 2 s; `failOpen: true` (hot-reloaded, no Traefik
 restart) -> sites stay online unprotected and Traefik logs "WAF unreachable (fail open)"; restored -> 403 again.

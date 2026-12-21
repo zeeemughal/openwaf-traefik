@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-22
+
+### Security
+- **Rate limits now count every request reliably, including concurrent and slow requests**, in every counter
+  collection. Counters and bans of rules in the `resource` collection start from zero once (see Release). Rule ids
+  and the stored `collection` of each rule are unchanged. New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`,
+  `rate_engine.py`) cover each collection through Traefik and at the engine. Known limits: see the rate-limits guide
+  ("Good to know").
+- **Rate limits: a ban lasts `penalty` seconds from the last refused request** (before: from the first refused one).
+  A client that keeps sending while banned stays banned.
+- **Rate limits: windows.** A rule's window starts with the client's first request in any rule of the same counter
+  collection, not only with its first request in that rule; windows stay fixed. A request still in progress when a
+  window ends adds 2 seconds to the client's next window, however long it ran past; these add up. A window never
+  gets shorter.
+- **Rate limits: more headroom for the internal "already logged" counter value.**
+- **Multipart: a new check refuses malformed file parts** with `400` (rules `4109023` / `4109024`; log category
+  "Protocol violation", monitor mode only logs). Ordinary forms are not affected; see the body-limits guide for
+  exclusions. The check is a Lua script next to the rule files,
+  `openwaf-multipart.lua`: `openwaf apply` writes it; an engine without the backend needs it from `engine/rules/`
+  (copy all files there, not only `*.conf`).
+- **IP addresses and networks are parsed strictly**: every IP / CIDR - downloaded lists (Tor, VPN, datacenter,
+  crawler and Private Relay exemptions, the country database), `ip_allow` / `ip_block`, access rules, and values from
+  the CLI, REST API and MCP - must consist only of hex digits, `.`, `:` and `/`, and is always written in canonical
+  form. The generator refuses any engine list file that is not one plain IP / CIDR per line. A downloaded list in
+  use that is not (stored by an older version) is compared with its valid entries only (every change check still
+  applies) and rewritten without the others by the next update.
+- Special-purpose address space refused in downloaded lists now follows the IANA IPv4 / IPv6 special-purpose
+  registries, plus the transition prefixes that embed IPv4 addresses: added the documentation ranges (192.0.2.0/24,
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32, 3fff::/20), benchmarking (198.18.0.0/15, 2001:2::/48), parts of
+  192.0.0.0/24, 192.88.99.0/24, 6to4 (2002::/16), Teredo (2001::/32), ORCHID (2001:10::/28), IPv4-compatible
+  (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
+  only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
+  lose nothing.
+- Events: rule metadata is read only from the engine's alerts (rule matches and interceptions), and the texts that
+  choose the "Body limit" / "Too many fields" categories are matched only at the start of the engine's text.
+- UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
+  `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
+  the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.
+- `openwaf-allow` (deploy) and the e2e helper containers: `nginx:1.29-alpine` -> `nginx:1.30-alpine` (stable, nginx
+  1.30.9). The 1.29 mainline line gets no more releases. Same port (80), user and config.
+
 ### Added
 - **Apps, part 2: app settings are enforced.** `apps:` takes `mode`, `paranoia`, `inbound_threshold` and `limits`;
   the engine applies them to every route of the app, path by path, the way Traefik routes (router priority,
@@ -18,15 +59,22 @@ All notable changes to this project are documented here. The format is based on
   through a real Traefik v3.8.1 and engine (tests/e2e/90-apps-scoping.sh): the engine's settings are never looser
   than those of the router Traefik picked, and equal the model. Matcher names are case-insensitive everywhere
   (`host(`, `PATHPREFIX(`); a `Host()` value with a trailing dot or a port gives no route (checked live).
-- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60
-  minutes after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the
-  REST API / MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last
-  check under Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict
-  `vX.Y.Z` version is taken from the answer (64 KB cap, verified TLS, one 10 s deadline for the whole answer, no redirects); the release-notes
-  link is built from it. **Privacy:** one HTTPS request a day to `api.github.com` with the generic User-Agent
-  `openwaf-update-check` (no install id, host name, version, configuration or ETag); GitHub sees the server's IP address.
-  New option `update_check` (default `true`); `false` = no request at all. A blocked request, no internet or GitHub's
-  rate limit only shows "could not check".
+- **Apps: follow-up checks** (#74). An app or route set to `off` turns the engine off for its paths (the e2e suite
+  tells `off`, `monitor` and `block` apart through a real Traefik). A router without a fixed host that no inspecting
+  OpenWAF middleware covers no longer makes a host ambiguous (the engine never sees its requests); `HostRegexp`
+  POSIX classes (`alpha`, `digit`, `alnum`, `lower`, `upper`, `xdigit`) are understood (others still give the host
+  the strictest settings); `openwaf app list` shows where an app's settings apply and why a host is ambiguous. Routes
+  in a conflict are kept in `data/state/apps.json`; a stale or incomplete snapshot gives their hosts the strictest
+  settings of the apps that claim them.
+- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60 minutes
+  after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the REST API /
+  MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last check under
+  Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict `vX.Y.Z` version is
+  taken from the answer (64 KB cap, verified TLS, 10 s each to connect and for the headers, one 10 s deadline for
+  the body, no redirects); the release-notes link is built from it. **Privacy:** one HTTPS request a day to
+  `api.github.com` with the generic User-Agent `openwaf-update-check` (no install id, host name, version,
+  configuration or ETag); GitHub sees the server's IP address. New option `update_check` (default `true`); `false` =
+  no request at all. A blocked request, no internet or GitHub's rate limit only shows "could not check".
 - **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
   apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
   (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
@@ -42,47 +90,6 @@ All notable changes to this project are documented here. The format is based on
   rule that cannot be classified with certainty gives no route. An `app:` option is authoritative only on a file
   router with a file middleware; elsewhere it is an automatic claim, never for apps with `auto_join: false`.
   Suggested apps list why each route is in the group and flag routes linked only by Docker router names.
-
-### Upgrade notes
-- Rolling back to 0.1.3: remove `apps:` and `update_check:` first (0.1.3 refuses both keys). A file saved without
-  apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.
-- `ip_allow`, `ip_block` and access rules no longer accept an IPv6 zone (`fe80::1%eth0` - a zone means nothing to a
-  WAF rule), a netmask instead of a prefix length (also `/0.0.0.0`, which meant "everyone") or a prefix with a
-  leading zero. `ip_allow` and access rules with `action: only` no longer accept ranges wider than a /8 (IPv4) or a
-  /16 (IPv6). A config with such an entry is refused when it is loaded, so `openwaf ip del` cannot remove it:
-  **edit `openwaf.yml` by hand** (drop the `%...` part, or write the prefix length) before or after upgrading, then
-  run `openwaf apply`.
-- An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
-  update`" instead of being passed to the engine.
-- **Rate limits: counters and bans of rules in the `resource` collection start from zero once**, when 0.1.4's rules
-  are applied (`openwaf rate list` shows each rule's collection). The engine keeps those counters in a record with a
-  new name; the old records expire on their own. Rules in `session` and `user` keep their counters.
-
-### Fixed
-- **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
-  without its final boundary made the engine answer `500` before any rule ran. Now it answers `400` - **in monitor
-  mode too**: the phase-2 rules (custom deny rules among them) never ran for such a body, so it is never passed on.
-  It is logged as blocked, "Not fully inspected" (`4109025`; in monitor mode `4109026`, "malformed body: refused in
-  monitor mode too"). Another engine error at the same point is answered `400` the same way and logged as "engine
-  error before inspection" (`4109029`). A rule's own `status:500` still answers `500`. A client on `ip_allow` or an
-  `url_allow` path still gets the engine's `500` for such a body (as before). This needs the new
-  `engine/waf-vhosts.conf` (**re-create the engine container**, see the upgrade guide) and the answer files
-  `openwaf-body-refused.asis` and `openwaf-engine-error.asis` in the rules dir (`openwaf apply` writes them; an
-  engine without the backend copies them from `engine/rules/`).
-- **Rate limits keep counting after rules are replaced** (#20). A removed rule's counters stayed in each client's
-  record until they expired (up to the ban, 1 h). One record holds about 13 counters (measured again: an IPv6
-  client, every counter at its ban value), so replacing more than 3 rules of a collection could make a client's
-  record too large to store, and ModSecurity then silently stopped counting that client. Now the backend remembers
-  removed rules for 2 hours (`rate-removed.json` in its state directory, at most 300) and the generated rules delete
-  their counters (and expiry) when a client's collection is opened. Kept rules and rules re-added with the same name
-  keep their counters and bans. The e2e suite replaces all 30 rules for a client that still holds the old counters
-  and checks that each new rule bans, with all 30 bans stored at once.
-- **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
-  response: for requests it let through (not blocked, status below 400) `openwaf logs` now shows `pass` instead of
-  `200`, and the web UI's event page "passed to the app"; a 4xx no rule blocked (e.g. `408`) keeps its number. The
-  stored and API `status` is unchanged (the engine's answer) and documented as such.
-- **Custom rules: `setenv` with a macro in the variable name is refused** (e.g. `setenv:%{tx.n}=1`): it could
-  expand to one of OpenWAF's own `OPENWAF_*` markers, which custom rules may not set. A macro in the value is fine.
 
 ### Changed
 - **List updates are automatic for normal churn; only abnormal ones are held.** 0.1.3 refused routine X4BNet
@@ -133,59 +140,63 @@ All notable changes to this project are documented here. The format is based on
 - Backend image on Python 3.15 (`python:3.15-slim`, was 3.12); same Debian 13 base and SQLite 3.46.1. Every locked
   dependency installs from a wheel on 3.15 (amd64 and arm64). CI runs the backend tests on 3.12 (the supported floor)
   and 3.15.
-- **Multipart: a file part with an empty file name must be empty.** A part whose `filename` (or `filename*`) is
-  empty and that carries data is now refused with `400` (rule `4109023`, log category "Protocol violation"; monitor
-  mode logs it as `4109024`). Browsers send an empty file name only for a file input left empty, without content, so
-  ordinary forms are not affected. The check is a Lua script next to the rule files, `openwaf-multipart.lua`:
-  `openwaf apply` writes it; an engine without the backend needs it from `engine/rules/` (copy all files there, not
-  only `*.conf`).
 
-### Security
-- Input hardening for IP addresses and networks: every IP / CIDR - downloaded lists (Tor, VPN, datacenter, crawler
-  and Private Relay exemptions, the country database), `ip_allow` / `ip_block`, access rules, and values from the
-  CLI, REST API and MCP - must consist only of hex digits, `.`, `:` and `/` before it is parsed (no IPv6 zone,
-  whitespace, control characters or non-ASCII digits) and is always written in canonical form. The generator also
-  refuses any engine list file that is not one plain IP / CIDR per line.
-- Special-purpose address space refused in downloaded lists now follows the IANA IPv4 / IPv6 special-purpose
-  registries, plus the transition prefixes that embed IPv4 addresses: added the documentation ranges (192.0.2.0/24,
-  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32, 3fff::/20), benchmarking (198.18.0.0/15, 2001:2::/48), parts of
-  192.0.0.0/24, 192.88.99.0/24, 6to4 (2002::/16), Teredo (2001::/32), ORCHID (2001:10::/28), IPv4-compatible
-  (::/96) and SIIT (::ffff:0:0:0/96), 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64 and 5f00::/16. With today's lists
-  only four DB-IP rows exactly on these ranges are dropped; Tor, VPN, datacenter, crawlers, relay and user-country
-  lose nothing.
-- Events: rule metadata is read only from the engine's alerts (rule matches and interceptions); other engine
-  messages - e.g. about a request body it could not parse - can quote request data as it is. The texts that choose
-  the "Body limit" / "Too many fields" categories are matched only at the start of the engine's text.
-- A downloaded list in use that is not one plain IP / CIDR per line (stored by an older version) is compared with its
-  valid entries only (every change check still applies) and rewritten without the others by the next update.
-- **Rate limits: counters could be under-counted under concurrent requests** (all releases since 0.1.0).
-  - Rules in the `resource` counter collection (the first rule you create, and every third after it) did not
-    combine the counts of requests that ran at the same time, and a ban could end early. The collection is now
-    opened so that the engine combines parallel updates, like `session` and `user`. See the upgrade note: these
-    counters start from zero once.
-  - In every collection, a request counted by one rule could undo what requests running at the same time counted
-    for another rule in the same collection. Each request now updates all counters of the collection it opens,
-    so the engine combines them.
-  - New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`, `rate_engine.py`) send concurrent requests through
-    Traefik and at the engine for each collection.
-  - Known limits: see the rate-limits guide ("Good to know").
-- **Rate limits: a ban is re-armed by every refused request.** A client that keeps sending while banned stays
-  banned until `penalty` seconds after its last request (before: `penalty` seconds after the first refused one).
-  Why: a request already in progress when a ban starts can shorten the ban of a client that then stays silent,
-  down to the end of the current window (documented in the rate-limits guide).
-- **Rate limits: the "already logged" counter value is now 1100000** (was 9000000), so that many requests over the
-  limit at the same moment can never push the stored counter past its maximum value.
-- **Rate limits: a rule's window now starts with the client's first request in any rule of the same counter
-  collection** (`openwaf rate list` shows it), not only with its first request in that rule. Windows stay fixed;
-  each request still in progress when a window ends extends the client's next window by the time it ran past the
-  window's end plus 2 seconds; these add up. Through Traefik a request is in the engine only for its inspection
-  (long-polling and streaming requests too, see the rate-limits guide). A window never gets shorter.
-- UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
-  `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
-  the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.
-- `openwaf-allow` (deploy) and the e2e helper containers: `nginx:1.29-alpine` -> `nginx:1.30-alpine` (stable, nginx
-  1.30.9). The 1.29 mainline line gets no more releases. Same port (80), user and config; pull the new image with
-  `docker compose pull openwaf-allow && docker compose up -d openwaf-allow`.
+### Fixed
+- **A request body that is cut off gets `400`, not `500`** (#35). JSON or XML that ends early and a multipart body
+  without its final boundary made the engine answer `500` before any rule ran. Now it answers `400` - **in monitor
+  mode too**: such a body is never passed on. It is logged as blocked, "Not fully inspected" (`4109025`; in monitor mode `4109026`, "malformed body: refused in
+  monitor mode too"). Another engine error at the same point is answered `400` the same way and logged as "engine
+  error before inspection" (`4109029`). A rule's own `status:500` still answers `500`. A client on `ip_allow` or an
+  `url_allow` path still gets the engine's `500` for such a body (as before). This needs the new
+  `engine/waf-vhosts.conf` (**re-create the engine container**, see the upgrade guide) and the answer files
+  `openwaf-body-refused.asis` and `openwaf-engine-error.asis` in the rules dir (`openwaf apply` writes them; an
+  engine without the backend copies them from `engine/rules/`).
+- **Rate limits keep counting after rules are replaced** (#20). A removed rule's counters stayed in each client's
+  record until they expired (up to the ban, 1 h). One record holds about 13 counters (measured again: an IPv6
+  client, every counter at its ban value), so replacing more than 3 rules of a collection could make a client's
+  record too large to store, and ModSecurity then silently stopped counting that client. Now the backend remembers
+  removed rules for 2 hours (`rate-removed.json` in its state directory, at most 300) and the generated rules delete
+  their counters (and expiry) when a client's collection is opened. Kept rules and rules re-added with the same name
+  keep their counters and bans. The e2e suite replaces all 30 rules for a client that still holds the old counters
+  and checks that each new rule bans, with all 30 bans stored at once.
+- **Logs no longer show the engine's `200` as if it were the app's answer** (#38). The engine never sees the app's
+  response: for requests it let through (not blocked, status below 400) `openwaf logs` now shows `pass` instead of
+  `200`, and the web UI's event page "passed to the app"; a 4xx no rule blocked (e.g. `408`) keeps its number. The
+  stored and API `status` is unchanged (the engine's answer) and documented as such.
+- **Custom rules: `setenv` with a macro in the variable name is refused**, like `setenv:OPENWAF_*` (the
+  `OPENWAF_*` names are OpenWAF's own). A macro in the value is fine.
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.4` and `ghcr.io/zeeemughal/openwaf-ui:0.1.4`
+  (`deploy/docker-compose.yml`). The engine image is unchanged; **`engine/waf-vhosts.conf` changed** (a cut-off
+  request body gets `400`), so the engine container must be re-created. `openwaf-allow` moves to
+  `nginx:1.30-alpine`.
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.** `plugin/` has not
+  changed since 0.1.1.
+- Release asset `openwaf-traefik-0.1.4.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.4`
+  for the released images, in a folder `openwaf-traefik-0.1.4/`, built by `tools/release-bundle.sh` from the tag
+  (the same bytes on macOS and Linux).
+- Upgrade: `git checkout v0.1.4`, pull the images, `docker compose up -d`, **`docker compose up -d
+  --force-recreate openwaf-engine`**, `openwaf apply` - see the upgrade guide, which lists what to check:
+  - **refused at load** (edit `openwaf.yml` by hand first, then `openwaf apply`): an IPv6 zone (`%...`), a netmask
+    instead of a prefix length, or a prefix with a leading zero in `ip_allow`, `ip_block` or access rules;
+    `ip_allow` and access rules with `action: only` wider than a /8 (IPv4) or a /16 (IPv6); custom rules with
+    `setenv` and a macro in the variable name;
+  - `openwaf logs` prints `pass` instead of `200` for requests the engine let through (scripts that parse the CLI
+    output; the API value is unchanged);
+  - an engine list file that is not one plain IP / CIDR per line stops `openwaf apply` ("run `openwaf lists
+    update`");
+  - **apps:** app settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are enforced; `openwaf app set` /
+    `configure` / `confirm` move a host's `sites:` settings into the app;
+  - **rate limits:** counters and bans of rules in the `resource` collection start from zero once; a ban now runs
+    from the last refused request;
+  - **list updates:** held updates, and an accept needs the list's SHA-256 (`--accept-large-change NAME --sha256
+    HEX`; beyond the hard limit also `--beyond-hard-cap`) - breaking for scripts that accept without it;
+  - **update notice:** one request a day to GitHub's API; `update_check: false` turns it off;
+  - multipart: a new check refuses malformed file parts (rules `4109023` / `4109024`); see the body-limits guide.
+- **Rolling back to 0.1.3:** remove `apps:` and `update_check:` from `openwaf.yml` first (0.1.3 refuses both keys;
+  check the file with the released 0.1.3 image's `openwaf validate`, see the upgrade guide). A file saved without
+  apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.
 
 ## [0.1.3] - 2026-12-16
 

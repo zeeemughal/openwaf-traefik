@@ -361,8 +361,7 @@ check "logs: the engine's own field refusal (200002) is 'Too many fields'" \
   jq -e '[.[] | select(.category == "Too many fields" and .status == 400)] | length > 0' <<< "$def"
 
 echo "== multipart: a file part with an empty file name must be empty"
-# ModSecurity treats a part with a filename parameter as a file (content not inspected); several frameworks read a
-# part with an EMPTY file name as a form field. Browsers send one only for an empty file input, without content.
+# A file part with an empty file name must not carry data (browsers never send such a part with content).
 python3 - "$D" <<'EOF2'
 import sys
 d = sys.argv[1]

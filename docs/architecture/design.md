@@ -283,8 +283,9 @@ Made while building the backend (simplest secure option where the spec left a ch
   once; the engine runs at most 400 requests at a time). A request in
   progress across the end of a window loaded the old expiry (now or past - an expiry equal to now is already
   expired): a phase-5 rule sets every expiry already due to now + 2 s with `setvar`, a merged change: each such
-  request extends the next window by the time it ran past the window's end plus 2 s, and these add up (the
-  stored value is stored + ours - loaded; measured in CI: 3 requests ending in the same second, 6 s). Only an
+  request adds 2 s to the next window, however long it ran past; these add up (ModSecurity records the original of
+  a variable at a relative `setvar`, here the `+2` after `=%{TIME_EPOCH}`, and stores stored + ours - original;
+  measured: 3 requests, 6 s; a request held 8.5 s past its window's end, 2 s). Only an
   expiry already due: a margin
   ("due within 1 s") would move the end of every window forward for a client that sends steadily, so its counter
   would never reset. Left: a request whose phase 5 runs just before its window ends and whose record is stored just
@@ -363,7 +364,7 @@ Made while building the backend (simplest secure option where the spec left a ch
   - **Not done here:** per-upload-path "pass uninspected" (later PR), app presets, the UI.
 - **Update notice** (`updatecheck.py`): in `openwaf serve`, at most one request a day (plus up to 1 h jitter; the
   first 5-60 min after the start; a restart keeps the rhythm) to `api.github.com/repos/zeeemughal/openwaf-traefik/
-  releases/latest` - verified TLS, one 10 s deadline for the whole answer (read in chunks), no redirects, answer
+  releases/latest` - verified TLS, 10 s each to connect and for the headers, one 10 s deadline for the body (read in chunks), no redirects, answer
   capped at 64 KB, generic User-Agent, no ETag / If-None-Match (nothing server-chosen is sent back). The schedule
   runs on the monotonic clock; a `checked_at` in the future counts as now, damaged state values as never checked;
   status never fails because of this state. Only a strict `vX.Y.Z` tag is kept (state `data/state/update-check.json`);
