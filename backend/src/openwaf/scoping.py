@@ -182,9 +182,10 @@ def inspected(chain: list[str], openwaf: dict[str, Any]) -> bool:
     """Is there an inspecting (not settingsOnly) OpenWAF middleware in the router's chain (entrypoint ones first)?"""
     for name in chain:
         options = openwaf.get(name)
-        if options is not None and str(
-            next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")
-        ).lower() != "true":
+        if (
+            options is not None
+            and str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true"
+        ):
             return True
     return False
 
