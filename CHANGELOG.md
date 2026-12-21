@@ -168,7 +168,9 @@ All notable changes to this project are documented here. The format is based on
   limit at the same moment can never push the stored counter past its maximum value.
 - **Rate limits: a rule's window now starts with the client's first request in any rule of the same counter
   collection** (`openwaf rate list` shows it), not only with its first request in that rule. Windows stay fixed;
-  each request still in progress when a window ends makes the client's next window 2 s longer, never shorter.
+  each request still in progress when a window ends extends the client's next window by the time it ran past the
+  window's end plus 2 seconds; these add up. Through Traefik a request is in the engine only for its inspection
+  (long-polling and streaming requests too, see the rate-limits guide). A window never gets shorter.
 - UI image: base image moved to `nginx/nginx-unprivileged:1.30-alpine` (nginx 1.30.9, Alpine 3.24.4). The old
   `nginxinc/nginx-unprivileged` repository stopped receiving builds at nginx 1.30.6 (2026-10-19) when upstream moved
   the image to the `nginx` namespace, so the UI image missed the nginx 1.30.7-1.30.9 security fixes.

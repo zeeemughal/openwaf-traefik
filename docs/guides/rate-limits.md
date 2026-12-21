@@ -75,9 +75,16 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
   same client that was already in progress when the ban started can shorten it when it ends: if the client then
   stays silent, the ban can end when the current window ends instead; the client's next request is refused and
   sets the ban to `penalty` seconds again.
-- **Requests in progress across the end of a window** never reset a counter, a block or a ban: each request still
-  in progress when a window ends makes the client's next window 2 seconds longer (through Traefik a request is in
-  the engine for milliseconds, so this is rare).
+- **Requests in progress across the end of a window** do not reset a counter, a block or a ban: each request still
+  in progress when a window ends extends the client's next window by the time it ran past the window's end plus
+  2 seconds; these add up. Through Traefik a request is in the engine only for the milliseconds it takes to inspect
+  it, so this is rare and adds about 2 seconds each. The one exception is a race of microseconds: a request that is
+  being finished at the exact moment its window ends can still reset that client's counter once.
+- **Long-polling and streaming clients.** Through Traefik these do not stretch windows: the plugin reads the request
+  before it asks the engine and the app's answer never passes the engine, so a long-polling or streaming request is
+  in the engine only for its inspection. Only a request that takes long to inspect (a large body) can run past a
+  window's end by more than milliseconds. Many clients behind one shared IP address (an office, a carrier NAT) are
+  one client for a rate limit: set the limit for all of them together.
 - **When a window starts.** Windows are fixed, and a rule's window starts with the client's first request in any
   rule of the same counter collection (`openwaf rate list` shows each rule's collection), not necessarily with its
   first request in that rule. This only shifts the window; it does not let more requests through.

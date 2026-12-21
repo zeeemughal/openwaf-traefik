@@ -352,12 +352,10 @@ def test_a_request_from_the_previous_window_sets_its_old_expiry_to_now():
     key = generator.rate_key(config.parse({"rate_limits": [LOGIN]}).rate_limits[0])
     late = rule_lines(text, base + 5)
     assert ",phase:5," in late[0] and late[0].startswith('SecRule TX:OPENWAF_RL_RESOURCE "@eq 1"')
-    # due: now or past (equal to now = expired), or within the next second (the record may be stored a moment later)
-    assert f'RESOURCE:__EXPIRE_{key.upper()} "@le %{{tx.openwaf_rl_due}}"' in late[1]
-    due = rule_lines(text, ruleids.RATE_DUE)
-    assert len(due) == 1 and f"id:{ruleids.RATE_DUE},phase:5," in due[0]
-    assert due[0].endswith('setvar:tx.openwaf_rl_due=%{TIME_EPOCH},setvar:tx.openwaf_rl_due=+1"')
-    assert text.index(due[0]) < text.index(late[0])
+    # only an expiry already due (equal to now = expired): a margin would move the end of every window forward for a
+    # client that sends steadily, so its counter would never reset (e2e: "a steady client below the limit")
+    assert f'RESOURCE:__EXPIRE_{key.upper()} "@le %{{TIME_EPOCH}}"' in late[1]
+    assert "openwaf_rl_due" not in text
     # now + 2 s: a variable whose own expiry has passed is not stored at all; not + window (parallel requests)
     expiry = f"resource.__expire_{key}"
     assert late[1].endswith(f'"t:none,setvar:{expiry}=%{{TIME_EPOCH}},setvar:{expiry}=+2"')
