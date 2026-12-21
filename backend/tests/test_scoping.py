@@ -761,7 +761,6 @@ def test_r3_a_stale_snapshot_keeps_conflict_hosts_strict(tmp_path):
     assert apps.load_conflicts(str(tmp_path)) == {"c": ["a"]}
 
 
-
 # ------------------------------------------------------------------ review of #74
 def test_f1_a_catch_all_inspected_through_a_chain_counts():
     """A catch-all whose only OpenWAF comes in through a `chain` still reaches the engine (fail closed)."""
