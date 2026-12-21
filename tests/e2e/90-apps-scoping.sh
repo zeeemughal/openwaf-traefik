@@ -39,6 +39,11 @@ without_rv7() { # R2: rv7's catch-all removed: the off app must switch the engin
   if ! ow app list >/dev/null || ! ow apply >/dev/null; then
     return 1
   fi
+  ow --json app list | jq -c '{source: .plan.source, hosts: [.plan.hosts[] | select(.host | test("^s[13]\\."))
+    | {host, ambiguous, prefixes: [.prefixes[] | {path, mode: .settings.mode, p: .settings.paranoia}]}]}'
+  dc exec -T backend python -c 'import json; d = json.load(open("/data/state/apps-plan.json"))
+print(d["source"], [(h["host"], [(p["path"], p["settings"]["mode"]) for p in h["prefixes"]]) for h in d["hosts"]
+       if h["host"].startswith("s1.")])'
   dc exec -T backend python - "$((${FUZZ_SEED:-4242} + 1))" "${FUZZ_COUNT:-300}" --fixed --no-rv7 --min-off 1 \
     < fuzz_scoping.py > "run/fuzz-no-rv7.json"
   local rc=$?
