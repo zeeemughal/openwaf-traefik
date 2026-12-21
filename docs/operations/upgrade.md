@@ -139,7 +139,8 @@ or an access rule has an IPv6 zone (`fe80::1%eth0`), a netmask instead of a pref
 leading zero, or if `ip_allow` or an access rule with `action: only` is wider than a /8 (IPv4) or a /16 (IPv6).
 `openwaf ip del` cannot remove such an entry then: **edit `openwaf.yml` by hand** (drop the `%...` part, write the
 prefix length, narrow the range) and run `openwaf apply`. **Custom rules** that use `setenv` with a macro in the
-variable name (e.g. `setenv:%{tx.name}=1`) are refused too: write the name out (a macro in the value is fine). Check the file before you switch, with the new image:
+variable name (e.g. `setenv:%{tx.name}=1`) are refused too: write the name out (a macro in the value is fine).
+Check the file before you switch, with the new image:
 
 ```sh
 docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.4

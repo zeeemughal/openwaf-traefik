@@ -83,8 +83,7 @@ local function check()
           is_file = true
           if param[2] == "" then empty = true end
         elseif param[1] == "filename*" and (param[2] == "" or param[2]:match("^[^']*'[^']*'$")) then
-          -- compared raw: a percent-encoded value that decodes to nothing (%00) counts as not empty here, as
-          -- ModSecurity uses `filename`, not `filename*`, to decide what is a file
+          -- compared raw (not percent-decoded)
           empty = true
         end
       end
