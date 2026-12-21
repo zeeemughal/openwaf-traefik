@@ -65,6 +65,13 @@ All notable changes to this project are documented here. The format is based on
   through a real Traefik v3.8.1 and engine (tests/e2e/90-apps-scoping.sh): the engine's settings are never looser
   than those of the router Traefik picked, and equal the model. Matcher names are case-insensitive everywhere
   (`host(`, `PATHPREFIX(`); a `Host()` value with a trailing dot or a port gives no route (checked live).
+- **Apps: follow-up checks** (#74). An app or route set to `off` turns the engine off for its paths (the e2e suite
+  tells `off`, `monitor` and `block` apart through a real Traefik). A router without a fixed host that no inspecting
+  OpenWAF middleware covers no longer makes a host ambiguous (the engine never sees its requests); `HostRegexp`
+  POSIX classes (`alpha`, `digit`, `alnum`, `lower`, `upper`, `xdigit`) are understood (others still give the host
+  the strictest settings); `openwaf app list` shows where an app's settings apply and why a host is ambiguous. Routes
+  in a conflict are kept in `data/state/apps.json`; a stale or incomplete snapshot gives their hosts the strictest
+  settings of the apps that claim them.
 - **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60
   minutes after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the
   REST API / MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last
