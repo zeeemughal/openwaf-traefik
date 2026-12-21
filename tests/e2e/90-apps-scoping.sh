@@ -29,33 +29,31 @@ check "fixed cases + seeded fuzz (seed ${FUZZ_SEED:-4242}, ${FUZZ_COUNT:-300} re
 jq -c '{requests, routed, skipped, engine_off, violations: (.violations | length),
   model_mismatches: (.model_mismatches | length)}' "run/fuzz-${FUZZ_SEED:-4242}.json" 2>/dev/null
 expect "an app in block mode blocks (s1 /api, SQLi)"   403 s1.fuzz.localhost "$U/api/x$SQLI_QS"
-without_rv7() { # R2: rv7's catch-all removed: the off app must switch the engine off for real (engine_off > 0)
-  sed '/rv7-/d' dynamic/scoping.yml > run/dynamic/scoping.yml
-  local _
-  for _ in $(seq 1 20); do
-    dc exec -T traefik wget -qO- http://127.0.0.1:8080/api/http/routers | grep -q 'rv7-catch' || break
-    sleep 1
-  done
-  if ! ow app list >/dev/null || ! ow apply >/dev/null; then
+routers_ready() { # WANT_RV7 (yes|no) - Traefik has the whole fuzz configuration, with or without rv7's routers
+  local all
+  all=$(dc exec -T traefik wget -qO- 'http://127.0.0.1:8080/api/http/routers?per_page=1000') || return 1
+  if ! grep -q '"name":"s1-root-web@file"' <<< "$all" || ! grep -q '"name":"rv9b@file"' <<< "$all"; then
     return 1
   fi
-  ow --json app list | jq -c '{source: .plan.source, hosts: [.plan.hosts[] | select(.host | test("^s[13]\\."))
-    | {host, ambiguous, prefixes: [.prefixes[] | {path, mode: .settings.mode, p: .settings.paranoia}]}]}'
-  dc exec -T backend python -c 'import json; d = json.load(open("/data/state/apps-plan.json"))
-print(d["source"], [(h["host"], [(p["path"], p["settings"]["mode"]) for p in h["prefixes"]]) for h in d["hosts"]
-       if h["host"].startswith("s1.")])'
-  dc exec -T backend python - "$((${FUZZ_SEED:-4242} + 1))" "${FUZZ_COUNT:-300}" --fixed --no-rv7 --min-off 1 \
-    < fuzz_scoping.py > "run/fuzz-no-rv7.json"
-  local rc=$?
-  cp dynamic/scoping.yml run/dynamic/scoping.yml
-  for _ in $(seq 1 20); do
-    dc exec -T traefik wget -qO- http://127.0.0.1:8080/api/http/routers | grep -q 'rv7-catch' && break
-    sleep 1
-  done
-  ow app list >/dev/null && ow apply >/dev/null
-  return $rc
+  if [ "$1" = yes ]; then grep -q '"name":"rv7-catch@file"' <<< "$all"; else ! grep -q 'rv7-catch' <<< "$all"; fi
 }
-check "fuzz without rv7: never looser, engine = model, and the off app switches the engine off" without_rv7
+dynamic_scoping() { # FILE WANT_RV7 - replace the fuzz routes atomically (a half-written file is never read)
+  local _
+  cp "$1" run/dynamic/scoping.tmp && mv run/dynamic/scoping.tmp run/dynamic/scoping.yml
+  for _ in $(seq 1 30); do routers_ready "$2" && break; sleep 1; done
+  routers_ready "$2" && ow app list >/dev/null && ow apply >/dev/null
+}
+# R2: rv7's catch-all removed - the off app must switch the engine off for real (engine_off > 0)
+sed '/rv7-/d' dynamic/scoping.yml > run/scoping-no-rv7.yml
+no_rv7_rc=1
+if dynamic_scoping run/scoping-no-rv7.yml no; then
+  ow --json app list | jq -c '{source: .plan.source, hosts: [.plan.hosts[] | select(.host | test("^s[123]\\."))
+    | {host, ambiguous, prefixes: [.prefixes[] | {path, mode: .settings.mode, p: .settings.paranoia}]}]}'
+  dc exec -T backend python - "$((${FUZZ_SEED:-4242} + 1))" "${FUZZ_COUNT:-300}" --fixed --no-rv7 --min-off 1 \
+    < fuzz_scoping.py > run/fuzz-no-rv7.json && no_rv7_rc=0
+fi
+dynamic_scoping dynamic/scoping.yml yes || echo "WARNING: the fuzz routes with rv7 did not come back"
+check "fuzz without rv7: never looser, engine = model, and the off app switches the engine off" test "$no_rv7_rc" = 0
 jq -c '{requests, routed, engine_off, violations: (.violations | length), model_mismatches: (.model_mismatches |
   length)}' run/fuzz-no-rv7.json 2>/dev/null
 jq -c '.violations[:4][] | {host, path, entrypoint, status, picked, engine, route, looser}' run/fuzz-no-rv7.json \
