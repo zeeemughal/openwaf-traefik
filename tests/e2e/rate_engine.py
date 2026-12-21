@@ -12,6 +12,7 @@ Expects these rules per collection C (resource, session, user), all for Host rat
   /rlx-C/w/  limit 5, window 10            (window boundary)
   /rlx-C/f/  limit 1, window 120, penalty 600   (many simultaneous first hits)
   /rlx-C/v/  limit 2, window 10, penalty 30     (a ban across a window boundary)
+  /rlx-C/k/  limit 15, window 10               (a steady client below the limit, across several windows)
 Usage: python3 rate_engine.py [collection,...]  - prints PASS/FAIL lines, then a JSON line with the measurements.
 """
 
@@ -241,7 +242,35 @@ def run(c: str) -> None:
         )
 
 
-for coll in (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(","):
+def steady(c: str, out: dict) -> None:
+    """One request every 0.8 s for 36 s (more than 3 windows of 10 s): at most 13 per window, below the limit of 15.
+    A fixed window must reset at its end, so such a client is never refused (a rule that moved the window's end
+    forward on every request near it would keep counting and refuse it)."""
+    k, ip = f"/rlx-{c}/k/", new_ip(c)
+    start, codes = time.time(), []
+    while time.time() - start < 36:
+        codes.append(req(k, ip)[0])
+        time.sleep(max(0.0, start + 0.8 * len(codes) - time.time()))
+    out[c] = codes
+
+
+colls = (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(",")
+for coll in colls:
     run(coll)
+# 9. a steady client below the limit, across several windows (the three collections at once, each its own client)
+steady_codes: dict = {}
+threads = [threading.Thread(target=steady, args=(c, steady_codes)) for c in colls]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+for coll in colls:
+    codes = steady_codes.get(coll, [])
+    results.setdefault(coll, {})["steady_below_limit"] = {"requests": len(codes), "refused": codes.count(429)}
+    check(
+        f"{coll}: a steady client below the limit (1 request / 0.8 s, limit 15 per 10 s) is never refused",
+        len(codes) >= 40 and 429 not in codes,
+        f"{len(codes)} requests, {codes.count(429)} refused, first at {codes.index(429) + 1 if 429 in codes else '-'}",
+    )
 print(json.dumps(results))
 sys.exit(1 if fails else 0)
