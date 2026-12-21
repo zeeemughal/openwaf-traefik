@@ -63,7 +63,7 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.3
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.4
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -126,17 +126,49 @@ start (its internal router starts before the file provider has loaded); ignore t
 
 ## Upgrading from 0.1.3 to 0.1.4
 
-The [steps](#steps) as usual. **Do not skip the `--force-recreate openwaf-engine` line** unless `up -d` printed
-"...openwaf-engine-1 Recreated": `engine/waf-vhosts.conf` changed (a cut-off request body gets `400` instead of
-`500`), and only a re-created engine loads it. Without it nothing breaks - such requests keep getting `500`.
-`openwaf apply` writes two new kinds of files next to the rule files (`openwaf-multipart.lua`, `openwaf-*.asis`);
-an engine without the backend copies them from `engine/rules/` (all files, not only `*.conf`).
+The [steps](#steps) as usual: `git checkout v0.1.4`, `wafc pull`, `wafc up -d`. **Do not skip the
+`--force-recreate openwaf-engine` line** unless `up -d` printed "...openwaf-engine-1 Recreated":
+`engine/waf-vhosts.conf` changed (a cut-off request body gets `400` instead of `500`), and only a re-created engine
+loads it. Without it nothing breaks - such requests keep getting `500`. `openwaf apply` writes two new kinds of
+files next to the rule files (`openwaf-multipart.lua`, `openwaf-*.asis`); an engine without the backend copies them
+from `engine/rules/` (all files, not only `*.conf`). The Traefik plugin is unchanged: no plugin update or Traefik
+restart.
+
+**Before the upgrade: entries 0.1.4 refuses.** `openwaf.yml` is refused when it is loaded if `ip_allow`, `ip_block`
+or an access rule has an IPv6 zone (`fe80::1%eth0`), a netmask instead of a prefix length, or a prefix with a
+leading zero, or if `ip_allow` or an access rule with `action: only` is wider than a /8 (IPv4) or a /16 (IPv6).
+`openwaf ip del` cannot remove such an entry then: **edit `openwaf.yml` by hand** (drop the `%...` part, write the
+prefix length, narrow the range) and run `openwaf apply`. Check the file before you switch, with the new image:
+
+```sh
+docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.4
+docker run --rm -i --entrypoint openwaf ghcr.io/zeeemughal/openwaf-backend:0.1.4 validate - < data/backend/openwaf.yml
+```
+
+An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
+update`".
+
+**Apps.** App settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are now enforced, path by path the way
+Traefik routes ([Apps](../guides/apps.md)). `openwaf app set`, `configure` and `confirm` move a host's `sites:`
+settings into the app (the strictest of each) and list anchor routes that would get looser settings. Without
+`apps:` nothing changes.
 
 **Rate limits start from zero once for some rules.** The counters and bans of rules in the `resource` collection
 (`openwaf rate list` shows each rule's collection) are reset when 0.1.4's rules are applied: the engine now keeps
 them in a record with another name, so that requests running at the same time are all counted. A client that was
 banned by such a rule can send again until it goes over the limit again. Rules in `session` and `user` are not
-affected. The old records expire on their own; nothing to clean up.
+affected. The old records expire on their own; nothing to clean up. A ban now lasts `penalty` seconds from the
+last refused request.
+
+**List updates.** Normal churn is applied by itself; only abnormal updates are held
+([Countries and networks](../guides/countries-networks.md)). An update that 0.1.3 refused needs nothing: the next
+automatic round checks it again. Accepting a held update now needs the SHA-256 of the list you reviewed:
+`openwaf lists update NAME --accept-large-change --sha256 HEX` (shown by `openwaf lists status`), and, for a list
+beyond the hard limit, also `--beyond-hard-cap`. **Breaking** for scripts that accept without `--sha256`.
+
+**Update notice.** The backend asks GitHub's API once a day for the latest release and shows a newer one in
+`openwaf status`, the API and the web UI. Nothing is downloaded or installed. `update_check: false` in
+`openwaf.yml` turns it off (no request at all).
 
 ## Upgrading from 0.1.2 to 0.1.3
 
@@ -217,7 +249,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.3` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.4` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
@@ -251,9 +283,11 @@ Other changes in 0.1.0:
 ## Roll back
 
 !!! warning "Back to 0.1.3 from 0.1.4"
-    0.1.3 refuses `apps:` in `openwaf.yml`. Remove every app first (`openwaf app remove <name>`, or delete the
-    `apps:` section), then check the file with the released 0.1.3 image as below. A file saved by 0.1.4 without
-    apps has no `apps:` key; `data/state/apps.json` is ignored by 0.1.3.
+    0.1.3 refuses `apps:` and `update_check:` in `openwaf.yml`. Remove every app first (`openwaf app remove
+    <name>`, or delete the `apps:` section) and the `update_check:` line, then check the file with the released
+    0.1.3 image as below (`ghcr.io/zeeemughal/openwaf-backend:0.1.3`). A file saved by 0.1.4 without apps has no
+    `apps:` key, and one with the default `update_check: true` has no `update_check:` key; `data/state/apps.json`
+    is ignored by 0.1.3. Counters of `resource` rate limits start from zero again.
 
 !!! warning "Back to 0.1.1 from 0.1.2"
     First remove every `limits:` mapping - at the top level **and** under each site - from

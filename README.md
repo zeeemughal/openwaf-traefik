@@ -1,6 +1,6 @@
 # OpenWAF for Traefik
 
-**Status: early development – not ready for production yet.** Version 0.1.3. Read the
+**Status: early development – not ready for production yet.** Version 0.1.4. Read the
 [known limitations](https://zeeemughal.github.io/openwaf-traefik/limitations/) first: request bodies over 128 KiB
 are refused in block mode at the default limits, so do not put OpenWAF in front of a WordPress site you edit without
 raising the limits for its editor paths.
@@ -31,7 +31,7 @@ Visitor -> Traefik -> OpenWAF plugin -> OpenWAF engine (OWASP CRS) -> allowed? -
   [Turn it off quickly](https://zeeemughal.github.io/openwaf-traefik/getting-started/turn-off/)
 
 What you install: the engine (the official `owasp/modsecurity-crs` image, pinned), the backend and the optional web
-UI (`ghcr.io/zeeemughal/openwaf-backend:0.1.3`, `ghcr.io/zeeemughal/openwaf-ui:0.1.3`; `deploy/docker-compose.build.yml`
+UI (`ghcr.io/zeeemughal/openwaf-backend:0.1.4`, `ghcr.io/zeeemughal/openwaf-ui:0.1.4`; `deploy/docker-compose.build.yml`
 builds them from source instead), and the Traefik plugin - the catalog plugin
 `github.com/zeeemughal/traefik-openwaf` **v0.2.0** (v0.1.0 sends no engine key and does not work with 0.1.0 and later) or this
 repository's `plugin/`.

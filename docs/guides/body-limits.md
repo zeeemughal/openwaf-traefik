@@ -146,10 +146,10 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
   framing (about 150 bytes per part).
 - Data sent as a file part (a part with a `filename`) counts as a file: it is not limited by `body_bytes` and the
   engine does not inspect it as a field.
-- **A file part with an empty file name must be empty** (since 0.1.4). Browsers send `filename=""` only for a file
-  input left empty, and then without content; some app frameworks read such a part as an ordinary form field. A
-  part whose `filename` or `filename*` is empty and that carries data is refused with `400` (rule `4109023`, log
-  category **Protocol violation**); monitor mode logs it (`4109024`). The engine checks it with a small Lua script
+- **A file part with an empty file name must be empty** (since 0.1.4). A part with an empty file name that carries
+  data is refused with `400` (rule `4109023`, log category **Protocol violation**); monitor mode logs it
+  (`4109024`). Ordinary forms are not affected: browsers send an empty file name only for a file input left empty,
+  without content. The engine checks it with a small Lua script
   next to the rule files (`openwaf-multipart.lua`, written by `openwaf apply`). A script that sends a file with an
   explicitly empty name (`FormData.append(name, blob, "")`) gets this `400` too; if an app of yours really does
   that, exclude the rule for its path: `openwaf exclusion add --rule 4109023 --site <host> --path <path>`.

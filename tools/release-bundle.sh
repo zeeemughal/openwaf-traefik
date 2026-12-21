@@ -3,7 +3,7 @@
 # The release asset: the files an install with the released images needs from the repository, plus its SHA-256.
 #
 # Usage: tools/release-bundle.sh [--untagged] REF [OUT_DIR]
-#   REF         the release tag v<version> (e.g. v0.1.3); <version> is read from backend/pyproject.toml at REF, and
+#   REF         the release tag v<version> (e.g. v0.1.4); <version> is read from backend/pyproject.toml at REF, and
 #               REF must be the commit of tag v<version>
 #   --untagged  build any commit (CI, testing): the name gets the short commit, openwaf-traefik-<version>-<sha>, so
 #               it can never be mistaken for a release asset
@@ -19,7 +19,7 @@
 set -euo pipefail
 untagged=0
 if [ "${1:-}" = "--untagged" ]; then untagged=1; shift; fi
-ref=${1:?usage: $0 [--untagged] REF [OUT_DIR]   (REF: the release tag, e.g. v0.1.3)}
+ref=${1:?usage: $0 [--untagged] REF [OUT_DIR]   (REF: the release tag, e.g. v0.1.4)}
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${2:-$here/dist}
 mkdir -p "$out"
