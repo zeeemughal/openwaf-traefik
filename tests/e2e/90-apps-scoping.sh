@@ -53,6 +53,8 @@ without_rv7() { # R2: rv7's catch-all removed: the off app must switch the engin
 check "fuzz without rv7: never looser, engine = model, and the off app switches the engine off" without_rv7
 jq -c '{requests, routed, engine_off, violations: (.violations | length), model_mismatches: (.model_mismatches |
   length)}' run/fuzz-no-rv7.json 2>/dev/null
+jq -c '.violations[:4][] | {host, path, entrypoint, status, picked, engine, route, looser}' run/fuzz-no-rv7.json \
+  2>/dev/null
 engine_mode() { # HOST PATH [CURL_ARGS...] - the mode the engine applied to a request the app answered (200):
   # off (the probe rule 1000 never ran), monitor or block; "error" when the request did not reach the app
   local host=$1 path=$2 marker="em$RANDOM$RANDOM" code line
