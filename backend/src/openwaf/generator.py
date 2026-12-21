@@ -892,11 +892,9 @@ MULTIPART_FLAG = "TX:OPENWAF_MULTIPART"
 
 
 def multipart_rules(build: _Build) -> list[str]:
-    """ModSecurity treats every multipart part with a `filename` parameter as a file: its content is not a field and
-    the CRS does not inspect it. Several frameworks read a part with an EMPTY file name as an ordinary form field, and
-    browsers send such a part only for a file input left empty, without content. So a file part whose file name is
-    empty must be empty: openwaf-multipart.lua (engine_files) matches every part's Content-Disposition with its size;
-    block mode refuses (400), monitor mode logs. Phase 2, before the CRS rules; the Lua script only runs for a body
+    """A file part with an empty file name must not carry data (browsers never send such a part with content):
+    openwaf-multipart.lua (engine_files) matches every part's Content-Disposition with its size; block mode refuses
+    (400), monitor mode logs. Phase 2, before the CRS rules; the Lua script only runs for a body
     with file parts. engine/rules/openwaf-before.conf has the same check (block only)."""
     return [
         f'SecRule &FILES "@eq 0" "id:{ruleids.MULTIPART_SKIP},phase:2,t:none,pass,nolog,skip:1"',

@@ -364,7 +364,7 @@ Made while building the backend (simplest secure option where the spec left a ch
   - **Not done here:** per-upload-path "pass uninspected" (later PR), app presets, the UI.
 - **Update notice** (`updatecheck.py`): in `openwaf serve`, at most one request a day (plus up to 1 h jitter; the
   first 5-60 min after the start; a restart keeps the rhythm) to `api.github.com/repos/zeeemughal/openwaf-traefik/
-  releases/latest` - verified TLS, one 10 s deadline for the whole answer (read in chunks), no redirects, answer
+  releases/latest` - verified TLS, 10 s each to connect and for the headers, one 10 s deadline for the body (read in chunks), no redirects, answer
   capped at 64 KB, generic User-Agent, no ETag / If-None-Match (nothing server-chosen is sent back). The schedule
   runs on the monotonic clock; a `checked_at` in the future counts as now, damaged state values as never checked;
   status never fails because of this state. Only a strict `vX.Y.Z` tag is kept (state `data/state/update-check.json`);

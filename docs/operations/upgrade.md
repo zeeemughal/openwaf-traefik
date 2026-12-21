@@ -138,7 +138,8 @@ restart.
 or an access rule has an IPv6 zone (`fe80::1%eth0`), a netmask instead of a prefix length, or a prefix with a
 leading zero, or if `ip_allow` or an access rule with `action: only` is wider than a /8 (IPv4) or a /16 (IPv6).
 `openwaf ip del` cannot remove such an entry then: **edit `openwaf.yml` by hand** (drop the `%...` part, write the
-prefix length, narrow the range) and run `openwaf apply`. Check the file before you switch, with the new image:
+prefix length, narrow the range) and run `openwaf apply`. **Custom rules** that use `setenv` with a macro in the
+variable name (e.g. `setenv:%{tx.name}=1`) are refused too: write the name out (a macro in the value is fine). Check the file before you switch, with the new image:
 
 ```sh
 docker pull ghcr.io/zeeemughal/openwaf-backend:0.1.4
@@ -146,7 +147,8 @@ docker run --rm -i --entrypoint openwaf ghcr.io/zeeemughal/openwaf-backend:0.1.4
 ```
 
 An engine list file that is not one plain IP / CIDR per line now stops `openwaf apply` with "run `openwaf lists
-update`".
+update`". `openwaf logs` prints `pass` instead of `200` for requests the engine let through; scripts that parse the
+CLI output may need a change (the REST API's `status` is unchanged).
 
 **Apps.** App settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are now enforced, path by path the way
 Traefik routes ([Apps](../guides/apps.md)). `openwaf app set`, `configure` and `confirm` move a host's `sites:`

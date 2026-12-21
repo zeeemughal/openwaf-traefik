@@ -3,9 +3,9 @@
 Traefik release exists. It only TELLS the admin (status, CLI, REST, MCP, web UI) - it never downloads or installs
 anything.
 
-What is sent: one HTTPS GET to api.github.com (TLS verified, no redirects followed, 10 s deadline for the whole
-answer) with a generic User-Agent - no install id, host name, version, config, cookie or ETag. GitHub sees the
-server's IP address. `update_check: false` in openwaf.yml = no request at all.
+What is sent: one HTTPS GET to api.github.com (TLS verified, no redirects followed, 10 s each to connect and for the
+headers, one 10 s deadline for the body) with a generic User-Agent - no install id, host name, version, config,
+cookie or ETag. GitHub sees the server's IP address. `update_check: false` in openwaf.yml = no request at all.
 
 What is kept from the answer: only the version, after a strict check (`vX.Y.Z`), and the publication date when it is
 a plain timestamp. The release-notes link is built here from that version - the answer's URLs and text are never used.

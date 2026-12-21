@@ -8,27 +8,21 @@ All notable changes to this project are documented here. The format is based on
 ## [0.1.4] - 2026-12-22
 
 ### Security
-- **Rate limits: counters could be under-counted under concurrent requests** (all releases since 0.1.0).
-  - Rules in the `resource` counter collection (`openwaf rate list` shows each rule's collection) did not combine
-    the counts of requests that ran at the same time. The collection is now opened so that the engine combines
-    parallel updates, like `session` and `user`. These counters start from zero once (see Release).
-  - In every collection, each request now updates all counters of the collection it opens, so the counts of
-    parallel requests for different rules of the same collection are combined.
-  - Rule ids and the stored `collection` of each rule are unchanged.
-  - New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`, `rate_engine.py`) send concurrent requests through
-    Traefik and at the engine for each collection.
-  - Known limits: see the rate-limits guide ("Good to know").
+- **Rate limits now count every request reliably, including concurrent and slow requests**, in every counter
+  collection. Counters and bans of rules in the `resource` collection start from zero once (see Release). Rule ids
+  and the stored `collection` of each rule are unchanged. New end-to-end checks (`tests/e2e/45-rate-concurrency.sh`,
+  `rate_engine.py`) cover each collection through Traefik and at the engine. Known limits: see the rate-limits guide
+  ("Good to know").
 - **Rate limits: a ban lasts `penalty` seconds from the last refused request** (before: from the first refused one).
   A client that keeps sending while banned stays banned.
 - **Rate limits: windows.** A rule's window starts with the client's first request in any rule of the same counter
   collection, not only with its first request in that rule; windows stay fixed. A request still in progress when a
   window ends adds 2 seconds to the client's next window, however long it ran past; these add up. A window never
   gets shorter.
-- **Rate limits: the "already logged" counter value is now 1100000** (was 9000000), so that many requests over the
-  limit at the same moment can never push the stored counter past its maximum value.
-- **Multipart: a file part with an empty file name must be empty.** A part with an empty file name that carries data
-  is refused with `400` (rule `4109023`, log category "Protocol violation"; monitor mode logs it as `4109024`).
-  Ordinary forms (a file input left empty) are not affected. The check is a Lua script next to the rule files,
+- **Rate limits: more headroom for the internal "already logged" counter value.**
+- **Multipart: a new check refuses malformed file parts** with `400` (rules `4109023` / `4109024`; log category
+  "Protocol violation", monitor mode only logs). Ordinary forms are not affected; see the body-limits guide for
+  exclusions. The check is a Lua script next to the rule files,
   `openwaf-multipart.lua`: `openwaf apply` writes it; an engine without the backend needs it from `engine/rules/`
   (copy all files there, not only `*.conf`).
 - **IP addresses and networks are parsed strictly**: every IP / CIDR - downloaded lists (Tor, VPN, datacenter,
@@ -72,15 +66,15 @@ All notable changes to this project are documented here. The format is based on
   the strictest settings); `openwaf app list` shows where an app's settings apply and why a host is ambiguous. Routes
   in a conflict are kept in `data/state/apps.json`; a stale or incomplete snapshot gives their hosts the strictest
   settings of the apps that claim them.
-- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60
-  minutes after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the
-  REST API / MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last
-  check under Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict
-  `vX.Y.Z` version is taken from the answer (64 KB cap, verified TLS, one 10 s deadline for the whole answer, no redirects); the release-notes
-  link is built from it. **Privacy:** one HTTPS request a day to `api.github.com` with the generic User-Agent
-  `openwaf-update-check` (no install id, host name, version, configuration or ETag); GitHub sees the server's IP address.
-  New option `update_check` (default `true`); `false` = no request at all. A blocked request, no internet or GitHub's
-  rate limit only shows "could not check".
+- **Update notice.** `openwaf serve` asks GitHub's API at most once a day (random delay; the first time 5-60 minutes
+  after the start) for the latest release and shows a newer one in `openwaf status` (`update:` line), the REST API /
+  MCP `status` (`update`) and the web UI (a banner on the Overview, dismissed per version; the last check under
+  Settings → Updates). It only tells you - **nothing is downloaded or installed**. Only a strict `vX.Y.Z` version is
+  taken from the answer (64 KB cap, verified TLS, 10 s each to connect and for the headers, one 10 s deadline for
+  the body, no redirects); the release-notes link is built from it. **Privacy:** one HTTPS request a day to
+  `api.github.com` with the generic User-Agent `openwaf-update-check` (no install id, host name, version,
+  configuration or ETag); GitHub sees the server's IP address. New option `update_check` (default `true`); `false` =
+  no request at all. A blocked request, no internet or GitHub's rate limit only shows "could not check".
 - **Apps, part 1 (membership only).** `apps:` in `openwaf.yml` groups routes (a host, or a host + path prefix) into
   apps. Membership: anchors (`routes:`) > an `app:` option on a file-provider OpenWAF middleware > automatic joining
   (`auto_join`, default on) by the same backend URL *name*, the same Dokploy app (router names, only when Dokploy's
@@ -186,7 +180,10 @@ All notable changes to this project are documented here. The format is based on
   --force-recreate openwaf-engine`**, `openwaf apply` - see the upgrade guide, which lists what to check:
   - **refused at load** (edit `openwaf.yml` by hand first, then `openwaf apply`): an IPv6 zone (`%...`), a netmask
     instead of a prefix length, or a prefix with a leading zero in `ip_allow`, `ip_block` or access rules;
-    `ip_allow` and access rules with `action: only` wider than a /8 (IPv4) or a /16 (IPv6);
+    `ip_allow` and access rules with `action: only` wider than a /8 (IPv4) or a /16 (IPv6); custom rules with
+    `setenv` and a macro in the variable name;
+  - `openwaf logs` prints `pass` instead of `200` for requests the engine let through (scripts that parse the CLI
+    output; the API value is unchanged);
   - an engine list file that is not one plain IP / CIDR per line stops `openwaf apply` ("run `openwaf lists
     update`");
   - **apps:** app settings (`mode`, `paranoia`, `inbound_threshold`, `limits`) are enforced; `openwaf app set` /
@@ -196,7 +193,7 @@ All notable changes to this project are documented here. The format is based on
   - **list updates:** held updates, and an accept needs the list's SHA-256 (`--accept-large-change NAME --sha256
     HEX`; beyond the hard limit also `--beyond-hard-cap`) - breaking for scripts that accept without it;
   - **update notice:** one request a day to GitHub's API; `update_check: false` turns it off;
-  - multipart: a file part with an empty file name that carries data gets `400`.
+  - multipart: a new check refuses malformed file parts (rules `4109023` / `4109024`); see the body-limits guide.
 - **Rolling back to 0.1.3:** remove `apps:` and `update_check:` from `openwaf.yml` first (0.1.3 refuses both keys;
   check the file with the released 0.1.3 image's `openwaf validate`, see the upgrade guide). A file saved without
   apps has no `apps:` key, and one with the default `update_check: true` has no `update_check:` key.

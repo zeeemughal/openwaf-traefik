@@ -211,9 +211,9 @@ def run(c: str) -> None:
     )
 
     # 8. requests in progress across the end of a window (window 10 s) do not end the new window's block, and make it
-    # only a little longer: each adds how long it ran past the old window's end + 2 s (3 requests here, about 1.5 s
-    # late: Retry-After at most 25, while + window each would give about 40). Timed to the clock: expiries are whole
-    # seconds.
+    # only a little longer: each adds 2 s, however long it ran past (3 requests here: Retry-After at most 25, while
+    # + window each would give about 40; 10. checks the flat 2 s with a long overrun). Timed to the clock: expiries
+    # are whole seconds.
     # "crossing": the held requests end a second or more after the old window's end; "same second": they end in the
     # second the old window ends (an expiry equal to now is already expired for ModSecurity)
     for case, start, until in (("crossing", 0.4, 10.8), ("same second", 0.05, 10.05)):
@@ -254,6 +254,29 @@ def steady(c: str, out: dict) -> None:
     out[c] = codes
 
 
+def overrun(c: str, out: dict) -> None:
+    """A request held about 8.5 s past its window's end (window 10 s): the new window's block ends about 2 s after
+    that window would have ended (a flat 2 s, however long the request ran past), never earlier, never by the
+    overrun (about 9 s later)."""
+    w, ip = f"/rlx-{c}/w/", new_ip(c)
+    time.sleep((0.4 - time.time() % 1) % 1)
+    t0 = time.time()
+    req(w, ip)  # the window: expiry at the whole second t0 + 10 (rounded down)
+    time.sleep(max(0.0, t0 + 9.3 - time.time()))
+    s = held(w, ip)
+    time.sleep(max(0.0, t0 + 10.8 - time.time()))  # the old window has ended: a new one starts
+    seq = [req(w, ip)[0] for _ in range(6)]  # limit 5: the 6th is refused; the new window ends at about t0 + 21
+    time.sleep(max(0.0, t0 + 19.0 - time.time()))  # the held request ends 8-9 s after the old window's end
+    finish(s)
+    released = None
+    while time.time() - t0 < 40:
+        if req(w, ip)[0] == 200:
+            released = round(time.time() - t0, 1)
+            break
+        time.sleep(0.25)
+    out[c] = {"seq": seq, "released_after": released}
+
+
 colls = (sys.argv[1] if len(sys.argv) > 1 else "resource,session,user").split(",")
 for coll in colls:
     run(coll)
@@ -271,6 +294,22 @@ for coll in colls:
         f"{coll}: a steady client below the limit (1 request / 0.8 s, limit 15 per 10 s) is never refused",
         len(codes) >= 40 and 429 not in codes,
         f"{len(codes)} requests, {codes.count(429)} refused, first at {codes.index(429) + 1 if 429 in codes else '-'}",
+    )
+# 10. a request held about 8.5 s past its window's end (the three collections at once, each its own client)
+overrun_res: dict = {}
+threads = [threading.Thread(target=overrun, args=(c, overrun_res)) for c in colls]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+for coll in colls:
+    r = overrun_res.get(coll, {})
+    results.setdefault(coll, {})["held_8s_past_window_end"] = r
+    rel = r.get("released_after")
+    check(
+        f"{coll}: a request held 8.5 s past the window's end adds 2 s, not its overrun (block released 21-24.5 s)",
+        r.get("seq", [0])[-1:] == [429] and rel is not None and 21 <= rel <= 24.5,
+        r,
     )
 print(json.dumps(results))
 sys.exit(1 if fails else 0)

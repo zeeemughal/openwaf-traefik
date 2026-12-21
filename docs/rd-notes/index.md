@@ -5,7 +5,7 @@ time**, not how the current version works. For that, see [Architecture](../archi
 
 | Note | What |
 |---|---|
-| [Prototype results (steps 1-2)](research-step1-2.md) | The first stack with an existing forwarder plugin, the WebSocket bypass found there, the own plugin, speed measurements. |
+| [Prototype results (steps 1-2)](research-step1-2.md) | The first stack with an existing forwarder plugin, why a new plugin was written, the own plugin, speed measurements. |
 
 Names in these notes may be out of date (for example the early module path `openwaftraefik`, or `dummy.conf`, now
 `engine/allow-nginx.conf`). Ideas listed under "Later" are ideas, not features.
