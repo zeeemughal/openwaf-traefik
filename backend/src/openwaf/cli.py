@@ -345,6 +345,16 @@ def render_apps(result: dict[str, Any]) -> str:
         for item in app.get("possible_members") or []:
             lines.append(f"  possible member {item['route']} (same backend {item['backend']} right now - never "
                          f"automatic: openwaf app set {app['name']} --route {item['route']})")  # fmt: skip
+    plan = result.get("plan") or {}
+    if plan.get("hosts"):
+        lines.append("where the settings apply (" + str(plan.get("source", "")) + "):")
+        for hp in plan["hosts"]:
+            if hp.get("ambiguous"):
+                lines.append(f"  {hp['host']:<40} ambiguous - every path the strictest ({_settings_text(hp['base'])}): "
+                             f"{hp['ambiguous']}")  # fmt: skip
+                continue
+            for prefix in hp.get("prefixes") or []:
+                lines.append(f"  {hp['host'] + (prefix['path'] or '/'):<40} {_settings_text(prefix['settings'])}")
     for info in result.get("conflicts") or []:
         lines.append(
             f"conflict: {info['route']} claimed by {', '.join(info.get('claimants') or [])} - joins none, gets the "

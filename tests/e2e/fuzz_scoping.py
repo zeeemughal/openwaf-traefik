@@ -10,7 +10,9 @@ Checks:
 1. NEVER LOOSER: per setting, the engine's settings are at least as strict as those of the app of the route Traefik
    picked (mode block > monitor > off, paranoia higher, threshold / body / args lower);
 2. the engine == the model (openwaf.scoping.effective with the applied plan) for every logged request.
-Usage: python fuzz_scoping.py SEED COUNT [--fixed]  ->  JSON summary on stdout, exit 1 on any violation.
+Usage: python fuzz_scoping.py SEED COUNT [--fixed] [--no-rv7] [--min-off N]  ->  JSON summary on stdout, exit 1 on
+any violation. --no-rv7: rv7's routers were removed (no request to it); --min-off N: at least N requests must have
+been answered with the engine off (an app in mode off really switches the engine off).
 """
 
 import http.client
@@ -105,7 +107,7 @@ def send(host: str, path: str, entrypoint: str, marker: str) -> tuple[int, str]:
 
 
 def random_case(rng: random.Random) -> tuple[str, str, str]:
-    special = rng.choice(["bare", "stream"]) if rng.random() < 0.12 else ""
+    special = rng.choice(["bare", "stream"] if STREAM_HOSTS else ["bare"]) if rng.random() < 0.12 else ""
     host = rng.choice({"bare": BARE_HOSTS, "stream": STREAM_HOSTS}.get(special, HOSTS))
     if rng.random() < 0.2:
         host = "".join(c.upper() if rng.random() < 0.5 else c for c in host)
@@ -167,7 +169,11 @@ def looser(engine: dict[str, object], want: dict[str, object]) -> list[str]:
 def main() -> int:
     seed, count = int(sys.argv[1]), int(sys.argv[2])
     rng = random.Random(seed)
-    cases = list(FIXED) if "--fixed" in sys.argv else []
+    no_rv7 = "--no-rv7" in sys.argv
+    if no_rv7:
+        STREAM_HOSTS.clear()
+    min_off = int(sys.argv[sys.argv.index("--min-off") + 1]) if "--min-off" in sys.argv else 0
+    cases = [c for c in FIXED if not (no_rv7 and c[0].startswith("rv7."))] if "--fixed" in sys.argv else []
     cases += [random_case(rng) for _ in range(count)]
     cfg = config.load(CONFIG)
     plan = scoping.load_applied(STATE)
@@ -216,6 +222,7 @@ def main() -> int:
     stats["model_mismatches"] = stats["model_mismatches"][:20]
     print(json.dumps(stats, indent=1))
     ok = not stats["violations"] and not stats["model_mismatches"] and stats["routed"] >= len(sent) // 3
+    ok = ok and stats["engine_off"] >= min_off
     return 0 if ok else 1
 
 

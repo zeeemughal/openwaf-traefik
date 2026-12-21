@@ -81,7 +81,9 @@ def _route_settings(info: apps.RouteInfo) -> dict[str, Any]:
     return settings
 
 
-def _anchors_plan(cfg: Config, previous: dict[str, dict[str, Any]], why: str) -> Plan:
+def _anchors_plan(
+    cfg: Config, previous: dict[str, dict[str, Any]], why: str, conflicts: dict[str, list[str]] | None = None
+) -> Plan:
     """No usable Traefik snapshot: every host with an anchor or a last-known member is ambiguous (its strictest:
     its apps', its own and the global settings - tighten only)."""
     by_host: dict[str, list[dict[str, Any]]] = {}
@@ -91,6 +93,10 @@ def _anchors_plan(cfg: Config, previous: dict[str, dict[str, Any]], why: str) ->
     for key, entry in previous.items():
         if entry.get("app") in cfg.apps:
             by_host.setdefault(key.split("/", 1)[0], []).append(apps.app_settings(cfg, entry["app"]))
+    for key, claimants in (conflicts or {}).items():  # routes two apps claimed in the last read (R3)
+        for name in claimants:
+            if name in cfg.apps:
+                by_host.setdefault(key.split("/", 1)[0], []).append(apps.app_settings(cfg, name))
     hosts: list[HostPlan] = []
     for host in sorted(by_host):
         settings = strictest([*by_host[host], apps.host_settings(cfg, host), apps.global_settings(cfg)])
@@ -111,9 +117,24 @@ SAFE_MIDDLEWARE_TYPES = frozenset({
 UNSAFE_REGEXP_RE = re.compile(r"\[:|\\[zpPCQE]|\(\?[^:P]")
 
 
+# POSIX classes inside a bracket expression that Python can read as plain ranges (RE2 has the same sets; the
+# pattern is compiled case-insensitively anyway, so [[:lower:]] matching upper case too only over-matches)
+POSIX_CLASSES = {"alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "lower": "a-z", "upper": "A-Z",
+                 "xdigit": "0-9A-Fa-f"}  # fmt: skip
+POSIX_RE = re.compile(r"\[:([a-z]+):\]")
+
+
+def translate_posix(pattern: str) -> str:
+    """[[:alpha:]] -> [A-Za-z] and the other classes of POSIX_CLASSES; unknown classes are left (the pattern then
+    stays unsafe: may match)."""
+    return POSIX_RE.sub(lambda m: POSIX_CLASSES.get(m.group(1), m.group(0)), pattern)
+
+
 def regexp_may_match(pattern: str, host: str) -> bool:
     """Can a Traefik HostRegexp match the host? True unless Python reads the pattern exactly like RE2 and it does not
-    match the host (any case, with or without one trailing dot). Fails closed."""
+    match the host (any case, with or without one trailing dot). Known POSIX classes are translated first. Fails
+    closed."""
+    pattern = translate_posix(pattern)
     if UNSAFE_REGEXP_RE.search(pattern):
         return True
     try:
@@ -157,6 +178,17 @@ def _channels(router: Mapping[str, Any]) -> set[tuple[str, bool]]:
     return {(str(e), router.get("tls") not in (None, False)) for e in entrypoints}
 
 
+def inspected(chain: list[str], openwaf: dict[str, Any]) -> bool:
+    """Is there an inspecting (not settingsOnly) OpenWAF middleware in the router's chain (entrypoint ones first)?"""
+    for name in chain:
+        options = openwaf.get(name)
+        if options is not None and str(
+            next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")
+        ).lower() != "true":
+            return True
+    return False
+
+
 def _rewrites_before_waf(chain: list[str], openwaf: dict[str, Any], types: dict[str, dict[str, Any]]) -> bool:
     """Could a middleware before the first inspecting OpenWAF middleware change the path or Host the engine sees?"""
     for name in chain:
@@ -177,6 +209,7 @@ def build_plan(
     previous: dict[str, dict[str, Any]],
     now: float | None = None,
     grace: float = apps.GRACE_SECONDS,
+    conflicts: dict[str, list[str]] | None = None,
 ) -> Plan:
     """The plan from openwaf.yml, the last Traefik snapshot ({time, complete, routers, services, middlewares,
     middleware_types}) and the last-known membership. Pure: reads nothing, saves nothing."""
@@ -185,9 +218,9 @@ def build_plan(
         return empty()
     when = float(snapshot.get("time") or 0) if snapshot else 0.0
     if not snapshot or now - when > grace or when > now + CLOCK_SKEW:
-        return _anchors_plan(cfg, previous, "no fresh routing information from Traefik")
+        return _anchors_plan(cfg, previous, "no fresh routing information from Traefik", conflicts)
     if snapshot.get("complete") is False:
-        return _anchors_plan(cfg, previous, "Traefik's routers were not read completely")
+        return _anchors_plan(cfg, previous, "Traefik's routers were not read completely", conflicts)
     routers = [r for r in snapshot.get("routers") or [] if isinstance(r, dict)]
     openwaf = dict(snapshot.get("middlewares") or {})
     types = dict(snapshot.get("middleware_types") or {})
@@ -265,6 +298,8 @@ def _ambiguity(
             return f"router {item.get('name', '')} names the host with a rule that is not Host() [&& PathPrefix()]", []
         if not (info["any_host"] or any(regexp_may_match(p, host) for p in info["regexps"])):
             continue
+        if not inspected([str(m) for m in item.get("middlewares") or []], openwaf):
+            continue  # no OpenWAF inspects what it takes: the engine never sees those requests (R1)
         priority = apps.router_priority(item)
         for channel in _channels(item):
             if any(r["priority"] <= priority for _p, r in mine if channel in _channels(r)):

@@ -441,9 +441,9 @@ class Service:
         written by `apps()`, i.e. `openwaf app list`, the REST API / MCP and `openwaf serve` every APPS_EVERY s) -
         never a request to Traefik: external state never fails or slows an apply. A damaged snapshot = none."""
         try:
-            return scoping.build_plan(
-                cfg, scoping.load_snapshot(self.settings.state_dir), appsmod.load_state(self.settings.state_dir)
-            )
+            state_dir = self.settings.state_dir
+            return scoping.build_plan(cfg, scoping.load_snapshot(state_dir), appsmod.load_state(state_dir),
+                                      conflicts=appsmod.load_conflicts(state_dir))  # fmt: skip
         except (ValueError, TypeError, KeyError) as error:  # a damaged snapshot: anchors only (strictest)
             log.warning("apps: the Traefik snapshot is not usable (%s) - every anchored host gets its strictest", error)
             return scoping.build_plan(cfg, None, {})
@@ -1375,7 +1375,8 @@ class Service:
                     complete = not any(discovery.truncated(x) for x in (routers, services, raw_middlewares))
                     types = scoping.middleware_types(raw_middlewares)
                     scoping.save_snapshot(state_dir, routers, services, middlewares, types=types, complete=complete)
-                    appsmod.save_state(state_dir, state)
+                    conflicts = {r["route"]: list(r.get("claimants") or []) for r in result["conflicts"]}
+                    appsmod.save_state(state_dir, state, conflicts)
                 except OSError as error:  # the events are recorded once the state they lead to is saved
                     log.error("apps: could not save the membership state (joins / leaves not recorded): %s", error)
                     result["events"] = []

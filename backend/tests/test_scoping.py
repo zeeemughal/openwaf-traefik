@@ -27,7 +27,7 @@ GLOBAL = {"mode": "block", "paranoia": 1, "inbound_threshold": 5, "body_bytes": 
 
 
 def router(name, rule, entrypoints=("web",), priority=None, provider="file", status="enabled", tls=False,
-           middlewares=()):  # fmt: skip
+           middlewares=("waf@file",)):  # fmt: skip
     out = {"name": f"{name}@{provider}", "rule": rule, "service": name, "provider": provider, "status": status,
            "entryPoints": list(entrypoints), "priority": priority or len(rule),
            "middlewares": list(middlewares)}  # fmt: skip
@@ -36,8 +36,11 @@ def router(name, rule, entrypoints=("web",), priority=None, provider="file", sta
     return out
 
 
+WAF = {"waf@file": {"wafUrl": "http://openwaf-engine:8080"}}  # the inspecting entrypoint middleware
+
+
 def snapshot(*routers, when=NOW):
-    return {"time": when, "routers": list(routers), "services": [], "middlewares": {}}
+    return {"time": when, "routers": list(routers), "services": [], "middlewares": dict(WAF)}
 
 
 def plan_of(yaml_text, *routers, when=NOW):
@@ -539,7 +542,8 @@ def test_f3_a_rewrite_before_a_router_level_waf_makes_the_host_ambiguous():
 
 @pytest.mark.parametrize(
     "pattern",
-    ["^(rv6|zz6)\\.example\\.com$", "^[[:alpha:]]+\\.example\\.com$", "^(?P<x>rv6)\\.example\\.com$",
+    ["^(rv6|zz6)\\.example\\.com$", "^[[:alnum:]]+\\.example\\.com$", "^[[:punct:]a-z0-9]+\\.example\\.com$",
+     "^(?P<x>rv6)\\.example\\.com$",
      "^rv6\\.example\\.com\\z", "^(?i)RV6\\.example\\.com$", "("],
 )  # fmt: skip
 def test_f12_hostregexp_that_may_match_makes_the_host_ambiguous(pattern):
@@ -705,3 +709,40 @@ def test_the_property_test_kills_the_mutants(name):
                         if not not_looser(got, want):
                             return  # killed
     pytest.fail(f"mutant {name} survived")
+
+
+# ------------------------------------------------------------------ follow-up of #68 (R1, R3)
+def test_r1_a_catch_all_no_openwaf_inspects_does_not_make_a_host_ambiguous():
+    plan = plan_of(SPLIT, *SPLIT_ROUTERS, router("catch", "PathPrefix(`/`)", priority=1000, middlewares=()))
+    assert host_plan(plan, "a.example.com")["ambiguous"] == ""
+    inspected = plan_of(SPLIT, *SPLIT_ROUTERS, router("catch", "PathPrefix(`/`)", priority=1000))
+    assert "no fixed host" in host_plan(inspected, "a.example.com")["ambiguous"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "host", "may"),
+    [
+        ("^[[:alpha:]]+7\\.rv\\.localhost$", "rv7.rv.localhost", True),
+        ("^[[:alpha:]]+7\\.rv\\.localhost$", "s1.fuzz.localhost", False),  # translated: evaluated exactly
+        ("^[[:digit:]]+\\.example\\.com$", "a.example.com", False),
+        ("^[[:space:]]?a\\.example\\.com$", "b.example.com", True),  # not translated: may match
+    ],
+)
+def test_r1_posix_classes_are_translated_where_safe(pattern, host, may):
+    assert scoping.translate_posix("[[:alpha:][:digit:]]") == "[A-Za-z0-9]"
+    assert scoping.regexp_may_match(pattern, host) is may
+
+
+def test_r3_a_stale_snapshot_keeps_conflict_hosts_strict(tmp_path):
+    """A route two apps claimed in the last read gets the strictest of the claimants when Traefik goes stale."""
+    cfg = config.loads("mode: monitor\napps: {a: {routes: [a.example.com], mode: block, paranoia: 4}, "
+                       "b: {routes: [b.example.com]}}")  # fmt: skip
+    apps.save_state(str(tmp_path), {}, {"c.example.com": ["a", "b"]})
+    conflicts = apps.load_conflicts(str(tmp_path))
+    assert conflicts == {"c.example.com": ["a", "b"]}
+    plan = scoping.build_plan(cfg, None, {}, now=NOW, conflicts=conflicts)
+    got = scoping.effective(plan, "c.example.com", "/")
+    assert (got["mode"], got["paranoia"]) == ("block", 4)
+    assert apps.load_state(str(tmp_path)) == {}
+    (tmp_path / apps.STATE_FILE).write_text('{"routes": {}, "conflicts": {"x": [1], "y": "z", "c": ["a"]}}')
+    assert apps.load_conflicts(str(tmp_path)) == {"c": ["a"]}

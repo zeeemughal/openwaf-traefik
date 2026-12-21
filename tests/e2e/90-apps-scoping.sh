@@ -29,10 +29,45 @@ check "fixed cases + seeded fuzz (seed ${FUZZ_SEED:-4242}, ${FUZZ_COUNT:-300} re
 jq -c '{requests, routed, skipped, engine_off, violations: (.violations | length),
   model_mismatches: (.model_mismatches | length)}' "run/fuzz-${FUZZ_SEED:-4242}.json" 2>/dev/null
 expect "an app in block mode blocks (s1 /api, SQLi)"   403 s1.fuzz.localhost "$U/api/x$SQLI_QS"
-expect "an app in monitor mode logs only (s1 /, SQLi)" 200 s1.fuzz.localhost "$U/x$SQLI_QS"
-expect "an app switched off (s1 /api/admin, SQLi)"      200 s1.fuzz.localhost "$U/api/admin$SQLI_QS"
+without_rv7() { # R2: rv7's catch-all removed: the off app must switch the engine off for real (engine_off > 0)
+  sed '/rv7-/d' dynamic/scoping.yml > run/dynamic/scoping.yml
+  local _
+  for _ in $(seq 1 20); do
+    dc exec -T traefik wget -qO- http://127.0.0.1:8080/api/http/routers | grep -q 'rv7-catch' || break
+    sleep 1
+  done
+  if ! ow app list >/dev/null || ! ow apply >/dev/null; then
+    return 1
+  fi
+  dc exec -T backend python - "$((${FUZZ_SEED:-4242} + 1))" "${FUZZ_COUNT:-300}" --fixed --no-rv7 --min-off 1 \
+    < fuzz_scoping.py > "run/fuzz-no-rv7.json"
+  local rc=$?
+  cp dynamic/scoping.yml run/dynamic/scoping.yml
+  for _ in $(seq 1 20); do
+    dc exec -T traefik wget -qO- http://127.0.0.1:8080/api/http/routers | grep -q 'rv7-catch' && break
+    sleep 1
+  done
+  ow app list >/dev/null && ow apply >/dev/null
+  return $rc
+}
+check "fuzz without rv7: never looser, engine = model, and the off app switches the engine off" without_rv7
+jq -c '{requests, routed, engine_off, violations: (.violations | length), model_mismatches: (.model_mismatches |
+  length)}' run/fuzz-no-rv7.json 2>/dev/null
+engine_mode() { # HOST PATH [CURL_ARGS...] - the mode the engine applied to a request the app answered (200):
+  # off (the probe rule 1000 never ran), monitor or block; "error" when the request did not reach the app
+  local host=$1 path=$2 marker="em$RANDOM$RANDOM" code line
+  shift 2
+  code=$(http_code -H "Host: $host" "$@" "$U$path?em=$marker")
+  [ "$code" = 200 ] || { echo "error $code"; return; }
+  sleep 1
+  line=$(grep -a "em=$marker" run/logs/audit.log | grep -a "scoping probe" | tail -1)
+  if [ -z "$line" ]; then echo off; elif grep -q 'm=1' <<< "$line"; then echo monitor; else echo block; fi
+}
+check "an app in monitor mode: the engine monitors (s1 /)" test "$(engine_mode s1.fuzz.localhost /x)" = monitor
+check "an app switched off: the engine is off (s1 /api/admin)" test "$(engine_mode s1.fuzz.localhost /api/admin)" = off
 # Traefik cleans //api/admin to /api/admin and routes it to the admin app (off): the engine follows
-expect "s1 //api/admin: cleaned by Traefik -> admin (off)" 200 s1.fuzz.localhost "$U//api/admin$SQLI_QS" --path-as-is
+check "s1 //api/admin: cleaned by Traefik -> admin (off)" \
+  test "$(engine_mode s1.fuzz.localhost //api/admin --path-as-is)" = off
 expect "ambiguous host s4: the strictest (block)"       403 s4.fuzz.localhost "$U/x$SQLI_QS"
 https_code() { # HOST PATH - HTTPS status with the host's SNI
   curl -sk -o /dev/null -w '%{http_code}' --resolve "$1:8443:127.0.0.1" "https://$1:8443$2"
