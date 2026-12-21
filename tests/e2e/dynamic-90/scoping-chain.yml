@@ -1,0 +1,13 @@
+# Section 90 only (copied in by 90-apps-scoping.sh, removed at its end): the review of #74 F1 - rv10's root (off) on
+# web and websecure; on bare (no entrypoint WAF) only a catch-all whose WAF comes through a chain. Its requests reach
+# the engine, so the bare channel adds the host's own settings. (Not in dynamic/: the 0.1.3 sites view does not
+# resolve chains and would list it as an uninspected catch-all in section 30.)
+http:
+  middlewares:
+    rt-rv10-root: {headers: {customResponseHeaders: {X-Route: "rv10.rv.localhost"}}}
+    rt-rv10-catch: {headers: {customResponseHeaders: {X-Route: "catch:rv10.rv.localhost"}}}
+    chain-waf: {chain: {middlewares: [waf@file]}}   # the WAF only through a chain (review of #74, F1)
+  routers:
+    rv10-root-web: {rule: "Host(`rv10.rv.localhost`)", entryPoints: [web], service: fuzz, middlewares: [rt-rv10-root]}
+    rv10-root-websecure: {rule: "Host(`rv10.rv.localhost`)", entryPoints: [websecure], tls: {}, service: fuzz, middlewares: [rt-rv10-root]}
+    rv10-catch: {rule: "HostRegexp(`^rv10\\.rv\\.localhost$`)", priority: 1, entryPoints: [bare], service: fuzz, middlewares: [rt-rv10-catch, chain-waf]}

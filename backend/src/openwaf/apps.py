@@ -706,6 +706,23 @@ def load_state(state_dir: str) -> dict[str, dict[str, Any]]:
     return out
 
 
+def load_conflicts(state_dir: str) -> dict[str, list[str]]:
+    """{route: claimants} of the last read (save_state); anything malformed is left out."""
+    try:
+        with open(state_path(state_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    conflicts = data.get("conflicts") if isinstance(data, dict) else None
+    if not isinstance(conflicts, dict):
+        return {}
+    out = {}
+    for key, claimants in list(conflicts.items())[:MAX_STATE_ROUTES]:
+        if isinstance(key, str) and isinstance(claimants, list) and all(isinstance(c, str) for c in claimants):
+            out[key] = list(claimants)
+    return out
+
+
 def _number(value: Any) -> float | None:
     """A finite number (not a bool), else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -733,13 +750,18 @@ def _state_entry(key: Any, entry: Any) -> dict[str, Any] | None:
     return out
 
 
-def save_state(state_dir: str, routes: dict[str, dict[str, Any]]) -> None:
+def save_state(
+    state_dir: str, routes: dict[str, dict[str, Any]], conflicts: dict[str, list[str]] | None = None
+) -> None:
+    """The last-known members (`routes`) and the routes in a conflict ({route: claimants}) of the last read: a stale
+    snapshot keeps both strict (scoping._anchors_plan)."""
     os.makedirs(state_dir, exist_ok=True)
     path = state_path(state_dir)
     tmp = path + ".tmp"
     items = dict(sorted(routes.items(), key=lambda kv: -kv[1]["last_seen"])[:MAX_STATE_ROUTES])
+    kept = dict(sorted((conflicts or {}).items())[:MAX_STATE_ROUTES])
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": STATE_VERSION, "routes": items}, f, indent=1, sort_keys=True)
+        json.dump({"version": STATE_VERSION, "routes": items, "conflicts": kept}, f, indent=1, sort_keys=True)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 

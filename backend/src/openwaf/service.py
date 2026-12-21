@@ -440,13 +440,13 @@ class Service:
         """Where app settings apply: from openwaf.yml, the last Traefik snapshot and the last-known membership (both
         written by `apps()`, i.e. `openwaf app list`, the REST API / MCP and `openwaf serve` every APPS_EVERY s) -
         never a request to Traefik: external state never fails or slows an apply. A damaged snapshot = none."""
+        state_dir = self.settings.state_dir
+        previous, conflicts = appsmod.load_state(state_dir), appsmod.load_conflicts(state_dir)
         try:
-            return scoping.build_plan(
-                cfg, scoping.load_snapshot(self.settings.state_dir), appsmod.load_state(self.settings.state_dir)
-            )
-        except (ValueError, TypeError, KeyError) as error:  # a damaged snapshot: anchors only (strictest)
-            log.warning("apps: the Traefik snapshot is not usable (%s) - every anchored host gets its strictest", error)
-            return scoping.build_plan(cfg, None, {})
+            return scoping.build_plan(cfg, scoping.load_snapshot(state_dir), previous, conflicts=conflicts)
+        except (ValueError, TypeError, KeyError) as error:  # a damaged snapshot: no routing information
+            log.warning("apps: the Traefik snapshot is not usable (%s) - every app host gets its strictest", error)
+            return scoping.build_plan(cfg, None, previous, conflicts=conflicts)
 
     def _audit(self, command: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
         try:
@@ -1375,7 +1375,8 @@ class Service:
                     complete = not any(discovery.truncated(x) for x in (routers, services, raw_middlewares))
                     types = scoping.middleware_types(raw_middlewares)
                     scoping.save_snapshot(state_dir, routers, services, middlewares, types=types, complete=complete)
-                    appsmod.save_state(state_dir, state)
+                    conflicts = {r["route"]: list(r.get("claimants") or []) for r in result["conflicts"]}
+                    appsmod.save_state(state_dir, state, conflicts)
                 except OSError as error:  # the events are recorded once the state they lead to is saved
                     log.error("apps: could not save the membership state (joins / leaves not recorded): %s", error)
                     result["events"] = []

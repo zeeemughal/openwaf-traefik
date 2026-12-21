@@ -27,7 +27,7 @@ GLOBAL = {"mode": "block", "paranoia": 1, "inbound_threshold": 5, "body_bytes": 
 
 
 def router(name, rule, entrypoints=("web",), priority=None, provider="file", status="enabled", tls=False,
-           middlewares=()):  # fmt: skip
+           middlewares=("waf@file",)):  # fmt: skip
     out = {"name": f"{name}@{provider}", "rule": rule, "service": name, "provider": provider, "status": status,
            "entryPoints": list(entrypoints), "priority": priority or len(rule),
            "middlewares": list(middlewares)}  # fmt: skip
@@ -36,8 +36,20 @@ def router(name, rule, entrypoints=("web",), priority=None, provider="file", sta
     return out
 
 
+WAF = {"waf@file": {"wafUrl": "http://openwaf-engine:8080"}}  # the inspecting entrypoint middleware
+
+
+# middleware types: a chain that contains the WAF, a chain that does not, a headers middleware
+TYPES = {
+    "chain-waf@file": {"type": "chain", "sets_host": False, "members": ["waf@file"]},
+    "chain-plain@file": {"type": "chain", "sets_host": False, "members": ["rt@file"]},
+    "rt@file": {"type": "headers", "sets_host": False},
+}
+
+
 def snapshot(*routers, when=NOW):
-    return {"time": when, "routers": list(routers), "services": [], "middlewares": {}}
+    return {"time": when, "routers": list(routers), "services": [], "middlewares": dict(WAF),
+            "middleware_types": dict(TYPES)}  # fmt: skip
 
 
 def plan_of(yaml_text, *routers, when=NOW):
@@ -208,7 +220,9 @@ def traefik_route(routers, raw_host, raw_path, entrypoint, tls=False):
             regexp = re.fullmatch(r"HostRegexp\(`([^`]*)`\)", r["rule"])
             matched = (found and path.startswith(found.group(1))) or (regexp and re.search(regexp.group(1), host))
             if matched and (best is None or r["priority"] > best[0]):
-                best = (r["priority"], "catch")
+                # requests a catch-all takes that no OpenWAF inspects never reach the engine
+                seen = scoping.inspected(r.get("middlewares") or [], WAF, TYPES)
+                best = (r["priority"], "catch" if seen else "uninspected")
             continue
         for h, p in routes:
             if h == host and path.startswith(p or "/") and (best is None or r["priority"] > best[0]):
@@ -243,8 +257,10 @@ def random_setup(rng):
     for n in range(rng.randint(0, 2)):  # routers without a fixed host
         rule = rng.choice(["PathPrefix(`/`)", "PathPrefix(`/api`)", "HostRegexp(`^a\\.example\\.com$`)",
                            "HostRegexp(`^(a|z)\\.example\\.com$`)"])  # fmt: skip
+        chain = rng.choice([("waf@file",), ("waf@file",), (), ("chain-waf@file",), ("chain-plain@file",)])
         routers.append(router(f"c{n}", rule, rng.choice([("web",), ("websecure",)]),
-                              priority=rng.choice([1, 15, 21, 30, 60]), tls=rng.random() < 0.3))  # fmt: skip
+                              priority=rng.choice([1, 15, 21, 30, 60]), tls=rng.random() < 0.3,
+                              middlewares=chain))  # fmt: skip
     sites = {}
     if rng.random() < 0.5:
         sites[rng.choice(HOSTS)] = {"mode": rng.choice(MODES), "paranoia": rng.randint(1, 4)}
@@ -276,7 +292,7 @@ def test_never_looser_than_the_route_traefik_picks(seed):
             for entrypoint in ("web", "websecure"):
                 for tls in (False, True):
                     picked = traefik_route(routers, raw_host, raw_path, entrypoint, tls)
-                    if picked is None:
+                    if picked in (None, "uninspected"):
                         continue
                     if picked == "catch":  # not an app: the host's own settings (as the engine sees the host)
                         want = apps.host_settings(cfg, scoping.engine_host(raw_host))
@@ -539,7 +555,8 @@ def test_f3_a_rewrite_before_a_router_level_waf_makes_the_host_ambiguous():
 
 @pytest.mark.parametrize(
     "pattern",
-    ["^(rv6|zz6)\\.example\\.com$", "^[[:alpha:]]+\\.example\\.com$", "^(?P<x>rv6)\\.example\\.com$",
+    ["^(rv6|zz6)\\.example\\.com$", "^[[:alnum:]]+\\.example\\.com$", "^[[:punct:]a-z0-9]+\\.example\\.com$",
+     "^(?P<x>rv6)\\.example\\.com$",
      "^rv6\\.example\\.com\\z", "^(?i)RV6\\.example\\.com$", "("],
 )  # fmt: skip
 def test_f12_hostregexp_that_may_match_makes_the_host_ambiguous(pattern):
@@ -698,10 +715,95 @@ def test_the_property_test_kills_the_mutants(name):
                 for entrypoint in ("web", "websecure"):
                     for tls in (False, True):
                         picked = traefik_route(routers, raw_host, raw_path, entrypoint, tls)
-                        if picked is None or scoping.PATH_CONFUSION_RE.search(uri):
+                        if picked in (None, "uninspected") or scoping.PATH_CONFUSION_RE.search(uri):
                             continue
                         want = (apps.host_settings(cfg, raw_host) if picked == "catch"
                                 else routes[config.route_key(*picked)]["settings"])  # fmt: skip
                         if not not_looser(got, want):
                             return  # killed
     pytest.fail(f"mutant {name} survived")
+
+
+# ------------------------------------------------------------------ follow-up of #68 (R1, R3)
+def test_r1_a_catch_all_no_openwaf_inspects_does_not_make_a_host_ambiguous():
+    plan = plan_of(SPLIT, *SPLIT_ROUTERS, router("catch", "PathPrefix(`/`)", priority=1000, middlewares=()))
+    assert host_plan(plan, "a.example.com")["ambiguous"] == ""
+    inspected = plan_of(SPLIT, *SPLIT_ROUTERS, router("catch", "PathPrefix(`/`)", priority=1000))
+    assert "no fixed host" in host_plan(inspected, "a.example.com")["ambiguous"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "host", "may"),
+    [
+        ("^[[:alpha:]]+7\\.rv\\.localhost$", "rv7.rv.localhost", True),
+        ("^[[:alpha:]]+7\\.rv\\.localhost$", "s1.fuzz.localhost", False),  # translated: evaluated exactly
+        ("^[[:digit:]]+\\.example\\.com$", "a.example.com", False),
+        ("^[[:space:]]?a\\.example\\.com$", "b.example.com", True),  # not translated: may match
+    ],
+)
+def test_r1_posix_classes_are_translated_where_safe(pattern, host, may):
+    assert scoping.translate_posix("[[:alpha:][:digit:]]") == "[A-Za-z0-9]"
+    assert scoping.regexp_may_match(pattern, host) is may
+
+
+def test_r3_a_stale_snapshot_keeps_conflict_hosts_strict(tmp_path):
+    """A route two apps claimed in the last read gets the strictest of the claimants when Traefik goes stale."""
+    cfg = config.loads("mode: monitor\napps: {a: {routes: [a.example.com], mode: block, paranoia: 4}, "
+                       "b: {routes: [b.example.com]}}")  # fmt: skip
+    apps.save_state(str(tmp_path), {}, {"c.example.com": ["a", "b"]})
+    conflicts = apps.load_conflicts(str(tmp_path))
+    assert conflicts == {"c.example.com": ["a", "b"]}
+    plan = scoping.build_plan(cfg, None, {}, now=NOW, conflicts=conflicts)
+    got = scoping.effective(plan, "c.example.com", "/")
+    assert (got["mode"], got["paranoia"]) == ("block", 4)
+    assert apps.load_state(str(tmp_path)) == {}
+    (tmp_path / apps.STATE_FILE).write_text('{"routes": {}, "conflicts": {"x": [1], "y": "z", "c": ["a"]}}')
+    assert apps.load_conflicts(str(tmp_path)) == {"c": ["a"]}
+
+
+# ------------------------------------------------------------------ review of #74
+def test_f1_a_catch_all_inspected_through_a_chain_counts():
+    """A catch-all whose only OpenWAF comes in through a `chain` still reaches the engine (fail closed)."""
+    assert scoping.inspected(["chain-waf@file"], WAF, TYPES)
+    assert not scoping.inspected(["chain-plain@file"], WAF, TYPES)
+    assert not scoping.inspected(["rt@file"], WAF, TYPES)
+    assert scoping.inspected(["mystery@docker"], WAF, TYPES)  # unknown: may be one
+    assert scoping.inspected(["plug@file"], WAF, {"plug@file": {"type": "someplugin"}})
+    loop = {"a@file": {"type": "chain", "members": ["b@file"]}, "b@file": {"type": "chain", "members": ["a@file"]}}
+    assert scoping.inspected(["a@file"], WAF, loop)  # a cycle: fail closed
+    assert scoping.inspected(["c@file"], WAF, {"c@file": {"type": "chain", "members": None}})
+    yaml_text = "mode: monitor\napps: {open: {routes: [h.example.com], mode: off}}"
+    routers = [router("root", "Host(`h.example.com`)", ("web",)),
+               router("catch", "HostRegexp(`^h\\.example\\.com$`)", ("bare",), priority=1,
+                      middlewares=["chain-waf@file"])]  # fmt: skip
+    plan = plan_of(yaml_text, *routers)
+    assert scoping.effective(plan, "h.example.com", "/x")["mode"] == "monitor"  # the bare channel adds own
+    routers[1]["middlewares"] = ["chain-plain@file"]
+    assert scoping.effective(plan_of(yaml_text, *routers), "h.example.com", "/x")["mode"] == "off"
+
+
+def test_middleware_types_resolve_chain_members():
+    types = scoping.middleware_types([
+        {"name": "c@file", "type": "chain", "chain": {"middlewares": ["waf", "x@docker"]}},
+        {"name": "h@file", "type": "headers", "headers": {"customRequestHeaders": {"Host": "x"}}},
+    ])  # fmt: skip
+    assert types["c@file"]["members"] == ["waf@file", "x@docker"]
+    assert types["h@file"]["sets_host"] is True
+
+
+def test_f2_negated_classes_are_not_under_matched():
+    assert scoping.regexp_may_match("^[^[:upper:]]+\\.example\\.com$", "api.example.com")
+    assert scoping.regexp_may_match("^[^A-Z]+\\.example\\.com$", "api.example.com")
+    assert not scoping.regexp_may_match("^[[:digit:]]+\\.example\\.com$", "api.example.com")
+
+
+def test_f4_a_damaged_snapshot_keeps_members_and_conflicts_strict(settings):
+    cfg = config.loads("mode: monitor\napps: {a: {routes: [a.example.com], mode: block, paranoia: 4}, "
+                       "b: {routes: [b.example.com]}}")  # fmt: skip
+    member = {"app": "a", "via": "automatic", "since": 1.0, "last_seen": 1.0}
+    apps.save_state(settings.state_dir, {"m.example.com": member}, {"c.example.com": ["a", "b"]})
+    with open(f"{settings.state_dir}/{scoping.SNAPSHOT_FILE}", "w") as f:
+        f.write('{"time": 1, "routers": [{"rule": 5}], "services": [], "middlewares": {}}')
+    plan = Service(settings).app_plan(cfg)
+    for host in ("m.example.com", "c.example.com"):
+        assert scoping.effective(plan, host, "/")["paranoia"] == 4, host
