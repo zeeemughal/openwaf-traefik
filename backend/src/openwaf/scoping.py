@@ -138,10 +138,12 @@ def regexp_may_match(pattern: str, host: str) -> bool:
     if UNSAFE_REGEXP_RE.search(pattern):
         return True
     try:
-        compiled = re.compile(pattern, re.I)
+        exact = re.compile(pattern)  # Traefik: case-sensitive, on the lower-cased host
+        folded = re.compile(pattern, re.I)  # ... and any case: the union only over-matches ([^A-Z] stays right)
     except re.error:
         return True
-    return any(compiled.search(h) for h in (host, host + "."))
+    hosts = (host.lower(), host.lower() + ".")
+    return any(compiled.search(h) for compiled in (exact, folded) for h in hosts)
 
 
 class _RuleInfo(TypedDict):
@@ -178,15 +180,38 @@ def _channels(router: Mapping[str, Any]) -> set[tuple[str, bool]]:
     return {(str(e), router.get("tls") not in (None, False)) for e in entrypoints}
 
 
-def inspected(chain: list[str], openwaf: dict[str, Any]) -> bool:
-    """Is there an inspecting (not settingsOnly) OpenWAF middleware in the router's chain (entrypoint ones first)?"""
+# middleware types that never contain an OpenWAF middleware (the plugin's own instances are told apart by their
+# options, `openwaf`; a `chain` is resolved; every other type - plugins, unknown - may be one)
+NOT_OPENWAF_TYPES = SAFE_MIDDLEWARE_TYPES | frozenset({
+    "stripprefix", "stripprefixregex", "replacepath", "replacepathregex", "addprefix",
+})  # fmt: skip
+MAX_CHAIN_DEPTH = 8
+
+
+def inspected(
+    chain: list[str], openwaf: dict[str, Any], types: dict[str, dict[str, Any]] | None = None, depth: int = 0
+) -> bool:
+    """Could an inspecting OpenWAF middleware be in the router's chain (entrypoint ones first)? Fails closed: False
+    only when every middleware is a known type that is not OpenWAF; `chain` middlewares are resolved (an unknown
+    member, a cycle or too deep: inspected)."""
+    if depth > MAX_CHAIN_DEPTH:
+        return True
     for name in chain:
         options = openwaf.get(name)
-        if (
-            options is not None
-            and str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true"
-        ):
-            return True
+        if options is not None:
+            if str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true":
+                return True
+            continue
+        kind = (types or {}).get(name)
+        if not kind:
+            return True  # unknown middleware: may be (or contain) one
+        if kind.get("type") == "chain":
+            members = kind.get("members")
+            if not isinstance(members, list) or inspected([str(m) for m in members], openwaf, types, depth + 1):
+                return True
+            continue
+        if kind.get("type") not in NOT_OPENWAF_TYPES:
+            return True  # a plugin or a type OpenWAF does not know
     return False
 
 
@@ -299,7 +324,7 @@ def _ambiguity(
             return f"router {item.get('name', '')} names the host with a rule that is not Host() [&& PathPrefix()]", []
         if not (info["any_host"] or any(regexp_may_match(p, host) for p in info["regexps"])):
             continue
-        if not inspected([str(m) for m in item.get("middlewares") or []], openwaf):
+        if not inspected([str(m) for m in item.get("middlewares") or []], openwaf, types):
             continue  # no OpenWAF inspects what it takes: the engine never sees those requests (R1)
         priority = apps.router_priority(item)
         for channel in _channels(item):
@@ -392,6 +417,15 @@ def middleware_types(raw: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         request_headers = headers.get("customRequestHeaders") if isinstance(headers, dict) else None
         sets_host = isinstance(request_headers, dict) and any(str(k).lower() == "host" for k in request_headers)
         out[name] = {"type": kind, "sets_host": sets_host}
+        if kind == "chain":  # its members, qualified with the chain's provider (scoping.inspected resolves them)
+            chain = item.get("chain") if isinstance(item.get("chain"), dict) else {}
+            provider = name.rpartition("@")[2] if "@" in name else ""
+            members = chain.get("middlewares") if isinstance(chain, dict) else None
+            out[name]["members"] = (
+                [str(m) if "@" in str(m) or not provider else f"{m}@{provider}" for m in members]
+                if isinstance(members, list)
+                else None
+            )
     return out
 
 

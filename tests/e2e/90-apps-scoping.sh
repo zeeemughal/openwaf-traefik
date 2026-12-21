@@ -16,7 +16,7 @@ backend_config scoping.yml
 check "app list reads the routers (snapshot)" ow app list
 check "apply with the app plan" ow apply
 # the second host of s3's OR rule shares the `fuzz` service with every app: a conflict (strictest), in the plan too
-want="rv1.rv.localhost false rv2.rv.localhost false rv5.rv.localhost true rv6.rv.localhost true \
+want="rv1.rv.localhost false rv10.rv.localhost false rv2.rv.localhost false rv5.rv.localhost true rv6.rv.localhost true \
 rv7.rv.localhost true rv8.rv.localhost true rv9a.rv.localhost false rv9b.rv.localhost false s1.fuzz.localhost false \
 s2.fuzz.localhost false s3-long-second-name-for-priority.fuzz.localhost false s3.fuzz.localhost false \
 s4.fuzz.localhost true"
@@ -47,8 +47,6 @@ dynamic_scoping() { # FILE WANT_RV7 - replace the fuzz routes atomically (a half
 sed '/rv7-/d' dynamic/scoping.yml > run/scoping-no-rv7.yml
 no_rv7_rc=1
 if dynamic_scoping run/scoping-no-rv7.yml no; then
-  ow --json app list | jq -c '{source: .plan.source, hosts: [.plan.hosts[] | select(.host | test("^s[123]\\."))
-    | {host, ambiguous, prefixes: [.prefixes[] | {path, mode: .settings.mode, p: .settings.paranoia}]}]}'
   dc exec -T backend python - "$((${FUZZ_SEED:-4242} + 1))" "${FUZZ_COUNT:-300}" --fixed --no-rv7 --min-off 1 \
     < fuzz_scoping.py > run/fuzz-no-rv7.json && no_rv7_rc=0
 fi
@@ -56,14 +54,22 @@ dynamic_scoping dynamic/scoping.yml yes || echo "WARNING: the fuzz routes with r
 check "fuzz without rv7: never looser, engine = model, and the off app switches the engine off" test "$no_rv7_rc" = 0
 jq -c '{requests, routed, engine_off, violations: (.violations | length), model_mismatches: (.model_mismatches |
   length)}' run/fuzz-no-rv7.json 2>/dev/null
-jq -c '.violations[:4][] | {host, path, entrypoint, status, picked, engine, route, looser}' run/fuzz-no-rv7.json \
-  2>/dev/null
 engine_mode() { # HOST PATH [CURL_ARGS...] - the mode the engine applied to a request the app answered (200):
-  # off (the probe rule 1000 never ran), monitor or block; "error" when the request did not reach the app
-  local host=$1 path=$2 marker="em$RANDOM$RANDOM" code line
+  # off (the probe rule 1000 never ran for it), monitor or block; "unknown" when the audit log is not current (a
+  # second request to a monitor route, sent right after, must be logged first - so a missing entry is evidence)
+  local host=$1 path=$2 marker="em$RANDOM$RANDOM" code line _
   shift 2
   code=$(http_code -H "Host: $host" "$@" "$U$path?em=$marker")
   [ "$code" = 200 ] || { echo "error $code"; return; }
+  http_code -H "Host: s1.fuzz.localhost" "$U/x?em=$marker-after" >/dev/null
+  for _ in $(seq 1 10); do
+    grep -aq "em=$marker-after" run/logs/audit.log && break
+    sleep 1
+  done
+  grep -aq "em=$marker-after" run/logs/audit.log || { echo unknown; return; }
+  line=$(grep -a "em=$marker[^-]" run/logs/audit.log | grep -a "scoping probe" | tail -1)
+  if [ -z "$line" ]; then echo off; elif grep -q 'm=1' <<< "$line"; then echo monitor; else echo block; fi
+}
   sleep 1
   line=$(grep -a "em=$marker" run/logs/audit.log | grep -a "scoping probe" | tail -1)
   if [ -z "$line" ]; then echo off; elif grep -q 'm=1' <<< "$line"; then echo monitor; else echo block; fi

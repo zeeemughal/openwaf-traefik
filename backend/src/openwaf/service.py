@@ -440,13 +440,13 @@ class Service:
         """Where app settings apply: from openwaf.yml, the last Traefik snapshot and the last-known membership (both
         written by `apps()`, i.e. `openwaf app list`, the REST API / MCP and `openwaf serve` every APPS_EVERY s) -
         never a request to Traefik: external state never fails or slows an apply. A damaged snapshot = none."""
+        state_dir = self.settings.state_dir
+        previous, conflicts = appsmod.load_state(state_dir), appsmod.load_conflicts(state_dir)
         try:
-            state_dir = self.settings.state_dir
-            return scoping.build_plan(cfg, scoping.load_snapshot(state_dir), appsmod.load_state(state_dir),
-                                      conflicts=appsmod.load_conflicts(state_dir))  # fmt: skip
-        except (ValueError, TypeError, KeyError) as error:  # a damaged snapshot: anchors only (strictest)
-            log.warning("apps: the Traefik snapshot is not usable (%s) - every anchored host gets its strictest", error)
-            return scoping.build_plan(cfg, None, {})
+            return scoping.build_plan(cfg, scoping.load_snapshot(state_dir), previous, conflicts=conflicts)
+        except (ValueError, TypeError, KeyError) as error:  # a damaged snapshot: no routing information
+            log.warning("apps: the Traefik snapshot is not usable (%s) - every app host gets its strictest", error)
+            return scoping.build_plan(cfg, None, previous, conflicts=conflicts)
 
     def _audit(self, command: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
         try:

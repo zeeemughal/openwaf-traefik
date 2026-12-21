@@ -32,7 +32,7 @@ TRAEFIK = "traefik"
 HOSTS = ["s1.fuzz.localhost", "s2.fuzz.localhost", "s3.fuzz.localhost", "s4.fuzz.localhost", "rv1.rv.localhost",
          "rv2.rv.localhost", "rv6.rv.localhost", "rv8.rv.localhost", "rv9a.rv.localhost",
          "rv9b.rv.localhost"]  # fmt: skip
-BARE_HOSTS = ["rv5.rv.localhost"]  # a router-level WAF on the bare entrypoint (no entrypoint WAF)
+BARE_HOSTS = ["rv5.rv.localhost", "rv10.rv.localhost"]  # a router-level WAF on the bare entrypoint (no entrypoint WAF)
 STREAM_HOSTS = ["rv7.rv.localhost"]  # the stream entrypoint (WAF): a HostRegexp OpenWAF cannot evaluate
 PREFIXES = ["", "/api", "/API", "/api/admin", "/api/adminx", "/apiary", "/pub", "/pubx", "/Pub", "/x", "/x/yy",
             "/x/yyz", "/X/yy", "/xy", "/zzz"]  # fmt: skip
@@ -70,6 +70,8 @@ FIXED = [
     ("rv7.rv.localhost", "/x", "stream"),  # F12: a POSIX class
     ("rv8.rv.localhost", "/x", "web"),  # F11: a catch-all with the same priority
     ("rv9b.rv.localhost", "/x", "web"),  # F13: an automatic member
+    ("rv10.rv.localhost", "/x", "bare"),  # review of #74 F1: a catch-all inspected through a chain
+    ("rv10.rv.localhost", "/api/x", "bare"),
 ]
 MODE_OFF = "off"
 

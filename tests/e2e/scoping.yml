@@ -24,5 +24,6 @@ apps:
   rv7: {routes: [rv7.rv.localhost], mode: off, auto_join: false}
   rv8: {routes: [rv8.rv.localhost], mode: off, auto_join: false}
   strict9: {routes: [rv9a.rv.localhost], mode: block, paranoia: 4}
+  rv10: {routes: [rv10.rv.localhost], mode: off, auto_join: false}
 custom_rules: |
   SecAction "id:1000,phase:1,pass,log,auditlog,msg:'scoping probe',logdata:'m=%{tx.openwaf_monitor} p=%{tx.blocking_paranoia_level} t=%{tx.inbound_anomaly_score_threshold} b=%{tx.openwaf_body_limit} a=%{tx.openwaf_args_limit}'"
