@@ -108,13 +108,15 @@ def run(c: str) -> None:
     m: dict = results.setdefault(c, {})
 
     # 1. N plain concurrent requests count N: 30 at once on a limit of 40 leave exactly 10
-    rounds = []
+    rounds, answers = [], []
     for _ in range(3):
         ip = new_ip(c)
-        parallel(30, req, p, ip, "POST")
+        answers.append(sorted(status for status, _ in parallel(30, req, p, ip, "POST")))
         rounds.append(allowed_before_429(p, ip))
     m["burst30_then_allowed"] = rounds
-    check(f"{c}: 30 concurrent requests count 30 (limit 40: 10 more allowed, 3 rounds)", rounds == [10] * 3, rounds)
+    # with the burst's answers: a round that allowed more is told apart from one whose burst was not all answered 200
+    detail = {"allowed": rounds, "burst answers": [{s: a.count(s) for s in set(a)} for a in answers]}
+    check(f"{c}: 30 concurrent requests count 30 (limit 40: 10 more allowed, 3 rounds)", rounds == [10] * 3, detail)
 
     # 2. requests in progress on another rule of the same record do not undo this rule's counting
     ip = new_ip(c)
