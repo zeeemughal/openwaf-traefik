@@ -40,7 +40,7 @@ HOST_NORMALISER = 4100004  # TX:openwaf_host
 # a request the CRS could not fully inspect (TX:MSC_PCRE_LIMITS_EXCEEDED): blocked in block mode, logged in monitor mode
 NOT_INSPECTED = 4100005
 NOT_INSPECTED_MONITOR = 4100006
-MONITOR_NO_200005 = 4100007  # monitor mode: the image's 200005 (TX:/^MSC_/ -> deny) must not block; 4100006 logs
+MONITOR_NO_200005 = 4100007  # monitor mode: the image's 200005 must not block on PCRE flags; 4100006 logs
 # request body limits (generator.limit_rules): defaults, guards, checks - see generator.py for what each one does
 LIMIT_DEFAULTS = 4109001  # tx.openwaf_body_limit / tx.openwaf_args_limit = the global limits
 LIMIT_TE = 4109002  # phase 1: Transfer-Encoding (a body without Content-Length) -> 400

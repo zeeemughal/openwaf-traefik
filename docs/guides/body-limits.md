@@ -154,8 +154,17 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
   explicitly empty name (`FormData.append(name, blob, "")`) gets this `400` too; if an app of yours really does
   that, exclude the rule for its path: `openwaf exclusion add --rule 4109023 --site <host> --path <path>`.
 - A multipart body the engine cannot parse (no boundary, broken framing) is refused with `400` by the engine's own
-  rule (200002) before the size check.
-- A body that is **cut off** (JSON or XML that ends early, a multipart body without its final boundary) is refused
+  rule (200002) before the size check. The engine's strict multipart rules (`200003`, `200004`, `200016`) refuse
+  ambiguous part headers with `400`, in monitor mode too (log category **Protocol violation**).
+- **`filename` and `filename*` must agree.** When a file part carries both and they differ, the engine refuses the
+  request (rule `200005`, "ModSecurity internal error flagged: TX:MSC_MULTIPART_FILENAME_MISMATCH", log category
+  **Protocol violation**), in monitor mode too. Known false positive: .NET `HttpClient` uploads with a non-ASCII
+  file name send an encoded `filename` next to `filename*`. If such uploads reach your sites, add this line to the
+  custom rules (it applies to all sites):
+  `SecRuleUpdateTargetById 200005 "!TX:MSC_MULTIPART_FILENAME_MISMATCH"`.
+- A multipart body without its final boundary is refused with `400` by the engine's own rules (`200002` /
+  `200003`), in monitor mode too.
+- A body that is **cut off** (JSON or XML that ends early) is refused
   with `400` - **in monitor mode too**, logged as blocked, **Not fully inspected** (`4109025`; `4109026` in monitor
   mode: "malformed body: refused in monitor mode too"). The engine notices only after reading the whole body,
   before any phase-2 rule runs - including your phase-2 custom rules - so such a request is never passed on. The

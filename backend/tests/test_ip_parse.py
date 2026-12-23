@@ -290,8 +290,8 @@ def body_error(text):
 def test_quoted_request_data_does_not_choose_the_category(text):
     parsed = collector.parse_messages(body_error(text))
     assert parsed[1]["id"] == "200002"
-    assert collector.categorize(parsed) == "Other"
-    assert collector.categorize(parsed, parsed[0]["match"]) == "Other"
+    assert collector.categorize(parsed) == "Not fully inspected"
+    assert collector.categorize(parsed, parsed[0]["match"]) == "Not fully inspected"
 
 
 def test_the_engine_texts_still_choose_the_category():

@@ -89,7 +89,7 @@ check "logs: category 'Not fully inspected' ($cat)" test "$cat" = "Not fully ins
 
 # a phase-1 rule over the limit (a very long Content-Type header, CRS 921421): the image's own rule 200005
 # (TX:/^MSC_/, before the CRS phase-2 rules) blocks it in block mode; monitor mode only logs (OpenWAF removes 200005
-# per request, 4100006 logs)
+# per request: its PCRE flags, 4100006 logs)
 CT="x; $(printf 'application/%.0s' $(seq 1 600))"
 m="ph1-$RANDOM"
 expect "phase-1 rule over the PCRE limit, block mode: blocked" 403 $A -H "Content-Type: $CT" "$U/pcre/$m"
@@ -102,3 +102,18 @@ e=$(audit_entry "$m")
 check "phase-1 rule over the PCRE limit, monitor mode: the limit was hit" test "$(limit_errors "$e")" -gt 0
 check "phase-1 rule over the PCRE limit, monitor mode: logged by 4100006" matched "$e" 4100006
 check "phase-1 rule over the PCRE limit, monitor mode: 200005 removed" not_matched "$e" 200005
+
+# The published CRS advisories GHSA-r5qm-vwh2-5phm (942190) and GHSA-xf3w-pvhr-9rj8 (932xxx): one argument whose
+# inspection took about 1 s (942190, 128 KiB at our match limit) and about 10 s (932xxx, 64 KiB) per request before
+# CRS 4.32.0. Timed at the engine (no plugin timeout in the way); the bound is generous for shared runners.
+echo "== CPU cost of the published CRS 4.32.0 regex fixes"
+KEY=$(dc exec -T backend cat /engine-key/engine-key | tr -d '\r\n')
+python3 -c 'import json; print(json.dumps({"a": "exec x " * 18000}))' > run/cpu-942190.json
+python3 -c 'import json; print(json.dumps({"a": "'"'"'||'"'"'" * 16384}))' > run/cpu-932.json
+for name in 942190 932; do
+  dc exec -T waf sh -c "cat > /tmp/cpu-$name.json" < "run/cpu-$name.json"
+  r=$(dc exec -T waf curl -s -o /dev/null -w '%{http_code} %{time_total}' -H "X-OpenWAF-Key: $KEY" -H "Host: $A" \
+    -H "Content-Type: application/json" --data-binary "@/tmp/cpu-$name.json" "http://127.0.0.1:8080/cpu/$name")
+  check "$name case: inspected in under 1 s ($r s)" \
+    python3 -c "import sys; c, t = sys.argv[1].split(); sys.exit(not (c in ('200', '403') and float(t) < 1))" "$r"
+done
