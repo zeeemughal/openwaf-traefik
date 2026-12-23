@@ -935,14 +935,19 @@ def boom(*args):
     raise Killed
 
 
-def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor):
+@pytest.mark.parametrize("recorded", [True, False])
+def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, recorded):
     """The list in use is written first, its state entry after: an interruption in between leaves a list that passed
     every check without its entry - status and the next round record it (no list in use without its record, and the
-    hold it replaced is over)."""
+    hold it replaced is over). `recorded` False: a state from before 0.1.6 (no SHA-256 of the list in use yet)."""
     lst, serve, clock = tor
     clock.days(1)
     serve([*BASE, "25.0.0.0/8"])
     assert lst.update(["tor"])["tor"]["held"]
+    if not recorded:
+        state = lst.state()
+        del state["tor"]["sha256"]
+        lst._save_state(state)
     clock.days(1)
     serve([*BASE, "203.0.99.0/24"])  # a normal update: applied, then the process dies before the state is saved
     lst._save_state = boom
@@ -953,6 +958,8 @@ def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor):
     assert "203.0.99.0/24" in in_use and lst.state()["tor"].get("refused")  # the entry is behind the file
     shown = lst.summary()["tor"]  # status reads it as the files show it
     assert "refused" not in shown and shown["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
+    assert lst.held_text("tor") is None  # monitor mode does not use the hold the update ended
+    assert "nothing is held" in accept(lst, "tor")["tor"]["error"]
     assert lst.update(["tor"])["tor"]["updated"] is False  # the next round records it; the download is identical
     item = lst.state()["tor"]
     assert "refused" not in item and item["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()

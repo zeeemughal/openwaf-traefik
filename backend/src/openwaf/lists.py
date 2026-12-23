@@ -158,7 +158,7 @@ def _download(url: str, method: str, deadline: float) -> tuple[bytes, dict[str, 
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
     with urllib.request.urlopen(request, timeout=SOCKET_TIMEOUT) as response:  # fixed https URLs above
         body = bytearray()
-        while chunk := response.read(CHUNK):
+        while chunk := response.read1(CHUNK):  # what has arrived: the deadline is checked between reads
             body += chunk
             if time.monotonic() > deadline:  # the worker stops too (the caller stopped waiting already)
                 raise TimeoutError("download deadline passed")
@@ -625,7 +625,7 @@ class Lists:
         uses the list in use (text), the last accepted one."""
         if name not in MONITOR_HELD:
             return None
-        refused = self._item(name).get("refused") or {}
+        refused = self._reconciled(name, self._item(name)).get("refused") or {}  # not a hold an update ended
         digest = refused.get("sha256")
         if not digest or refused.get("monitor") is not True:
             return None
@@ -1204,12 +1204,16 @@ class Lists:
             item = state.get(name)
             if not item:
                 continue
+            text = self.text(name)
+            if text and not item.get("sha256") and list_text_ok(text):  # an entry from before 0.1.6: record it now,
+                item["sha256"] = _sha256(text)  # before this round writes any list (an interruption is then seen)
+                changed = True
             fixed = self._reconciled(name, item)
             if fixed is not item:
                 log.warning("%s: the list in use was written but its state entry was not (an interrupted update) - "
                             "recorded now", name)  # fmt: skip
                 snapshots = self._snapshots(name)
-                text = self.text(name) or ""
+                text = text or ""
                 if not snapshots or self._snapshot_text(snapshots[-1][1]) != text:
                     self._add_snapshot(name, text, int(fixed["updated"]))
                 item = state[name] = fixed
@@ -1301,7 +1305,7 @@ class Lists:
                         item["cooling"] = {"since": now}  # the last hold: cooling off from here
                         held_text = error.text
                     out[name].update(held=True, held_changed=error.held_changed)
-                elif name in ANON_SOURCES and not item.get("refused"):
+                elif name in ANON_SOURCES and not accept_large_change and not item.get("refused"):
                     # only network failures age the list in use: a source that serves a list failing the checks
                     # does not widen the allowance (the time since the last attempt is set aside)
                     last = max(_when(item.get("attempted"), now), _when(item.get("updated"), now))
