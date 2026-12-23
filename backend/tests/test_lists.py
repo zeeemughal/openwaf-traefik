@@ -1237,7 +1237,7 @@ def test_geo_an_equal_size_swap_between_countries_is_counted_16(geo):
     assert lists._countries_moved(old[4], new[4]) == (153600, 4249600)  # counted range by range, not from the totals
     result = run(swapped, ({"GB"}, {"RU"}))
     assert "GB (on an allow-only rule) loses 76,800 IPv4 addresses (100% of its IPv4)" in result["error"]
-    assert "RU (on a block rule) gains 76,800" in lists.geo_problem(old, new, (set(), {"RU"}), old)
+    assert "RU (on a block rule) loses 76,800" in lists.geo_problem(old, new, (set(), {"RU"}), old)
     assert lists.geo_problem(old, new, (set(), set()), old) == ""  # unused countries: under the 10% / 5% limits
 
 
@@ -1337,9 +1337,9 @@ def test_geo_ranges_added_to_an_allowed_country_are_held_wherever_they_come_from
 
 def test_geo_a_direct_move_into_an_allowed_country_is_held(geo):
     _lst, run, _clock = geo
-    run(FILLER + rows("US", 30, 1000) + rows("GB", 81, 1000), GB)
-    moved = run(FILLER + rows("GB", 30, 1000) + rows("GB", 81, 1000), GB)
-    assert "GB (on an allow-only rule) gains 256,000 IPv4 addresses (100% of its IPv4)" in moved["error"]
+    run(FILLER + rows("US", 30, 300) + rows("GB", 81, 1000), GB)
+    moved = run(FILLER + rows("GB", 30, 300) + rows("GB", 81, 1000), GB)  # 5.7% of all IPv4
+    assert "GB (on an allow-only rule) gains 76,800 IPv4 addresses (30% of its IPv4)" in moved["error"]
 
 
 def test_geo_a_watched_country_without_addresses_gets_only_the_floor(geo):
@@ -1347,7 +1347,8 @@ def test_geo_a_watched_country_without_addresses_gets_only_the_floor(geo):
     run(FILLER, (set(), {"GB"}))  # no GB yet
     assert run(FILLER + rows("GB", 81, 255), (set(), {"GB"}))["updated"]  # under a /16: applies
     result = run(FILLER + rows("GB", 81, 256), (set(), {"GB"}))  # a /16
-    assert "GB (on a block rule) gains 65,536 IPv4 addresses (it had no IPv4)" in result["error"]
+    expected = "GB (on a block rule) gains 65,536 IPv4 addresses (it had no IPv4, compared with 30 days ago)"
+    assert expected in result["error"]
 
 
 def test_geo_ipv6_is_checked_per_country_too(geo):
