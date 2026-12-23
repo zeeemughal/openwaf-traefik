@@ -1266,6 +1266,55 @@ def test_geo_the_weekly_copy_is_the_database_installed(geo):
     assert f"GB {81 << 24:x} {last:x}\n" in (lst._snapshot_text(snapshots[-1][1]) or "")
 
 
+def test_geo_a_failed_newer_dbip_month_keeps_the_hold(settings, monkeypatch):
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
+    lst = lists.Lists(settings.data_dir)
+    newest, previous = lst._months()[:2]
+    served: dict = {previous: FILLER + rows("GB", 81, 1000)}
+
+    def fake(url, method="GET", timeout=0):
+        for month, csv in served.items():
+            if month in url:
+                if isinstance(csv, Exception):
+                    raise csv
+                return gzip.compress(csv.encode()), {}
+        raise OSError("not published yet")
+
+    monkeypatch.setattr(lists, "http_get", fake)
+
+    def update():
+        return lst.update(["geo"], geo_source="dbip", geo_watch=GB_BLOCKED)["geo"]
+
+    assert update()["version"] == previous  # the newest month is not there yet
+    served[newest] = FILLER + rows("GB", 81, 1300)
+    assert update().get("held")
+    served[newest] = OSError("network down")
+    result = update()  # back at the month in use only because the newest failed: still held
+    assert result["updated"] is False and result["newer_failed"] is True
+    assert lst.state()["geo"]["refused"]["version"] == newest and lst.summary()["geo"]["refused"]
+    assert os.path.exists(lst.refused_path("geo"))
+
+
+def test_geo_status_does_not_hash_an_unchanged_held_file(geo, monkeypatch):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 1000), GB_BLOCKED)
+    run(FILLER + rows("GB", 81, 1300), GB_BLOCKED)
+    calls = []
+    real = lists._sha256
+
+    def counting(text):
+        calls.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(lists, "_sha256", counting)
+    assert lst.summary()["geo"]["refused"]
+    hashed = len(calls)
+    assert lst.summary()["geo"]["refused"] and len(calls) == hashed  # unchanged: not hashed again
+    with open(lst.refused_path("geo"), "a") as f:
+        f.write("x")
+    assert "stale_hold" in lst.summary()["geo"]  # changed: hashed again, and it no longer matches
+
+
 def test_geo_a_damaged_history_holds(geo):
     lst, run, _clock = geo
     run(FILLER + rows("GB", 81, 2000), GB)

@@ -653,6 +653,7 @@ class Lists:
         self.geo_dir = os.path.join(self.dir, "geo")
         self.state_file = os.path.join(self.dir, "state.json")
         self.lock_file = os.path.join(self.dir, ".update.lock")
+        self._held_hashes: dict[str, tuple[tuple[int, int, int], str]] = {}  # _held_ok: path -> (stat, SHA-256)
 
     # ---------------------------------------------------------------- state
     def state(self) -> dict[str, Any]:
@@ -721,11 +722,20 @@ class Lists:
         """The hold record of a list has its held list: <name>.refused.txt exists with the recorded SHA-256. Without
         it nothing is shown as held and nothing can be accepted (the record still freezes the age)."""
         digest = (item.get("refused") or {}).get("sha256")
+        path = self.refused_path(name)
         try:
-            with open(self.refused_path(name), newline="") as f:  # exactly the bytes written (CRLF too)
-                return bool(digest) and _sha256(f.read()) == digest
+            stat = os.stat(path)
+            key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            cached = self._held_hashes.get(path)
+            if cached and cached[0] == key:  # unchanged since it was hashed (a status call must not hash it again)
+                actual = cached[1]
+            else:
+                with open(path, newline="") as f:  # exactly the bytes written (CRLF too)
+                    actual = _sha256(f.read())
+                self._held_hashes[path] = (key, actual)
         except OSError:
             return False
+        return bool(digest) and actual == digest
 
     def _reconciled(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
         """The state entry of a list as the files show it. An update writes the list in use first and its state entry
@@ -1068,19 +1078,22 @@ class Lists:
                 year, month = year - 1, 12
         return out
 
-    def _download_dbip(self, have: str = "") -> tuple[str, str | None]:
-        """(version, csv text) of the newest DB-IP month, or (version, None) when that month is already built."""
+    def _download_dbip(self, have: str = "") -> tuple[str, str | None, bool]:
+        """(version, csv text, False) of the newest DB-IP month, or (version, None, newer_failed) when that month is
+        already built (`newer_failed`: a newer month could not be downloaded)."""
+        newer_failed = False
         for month in self._months():
             if month == have:
-                return month, None
+                return month, None, newer_failed
             url = DBIP_URL.format(month)
             log.info("downloading %s", url)
             try:
                 data, _ = http_get(url)
                 if data:
-                    return month, gzip.decompress(data).decode("utf-8")
+                    return month, gzip.decompress(data).decode("utf-8"), False
             except (OSError, EOFError, ValueError) as error:  # try the previous month
                 log.warning("%s failed: %s", url, error)
+            newer_failed = True
         raise RuntimeError("could not download the DB-IP country database")
 
     def _download_user(self, have: str = "") -> tuple[str, str | None]:
@@ -1290,9 +1303,13 @@ class Lists:
             version = str(refused.get("version") or "")
         else:
             have = state.get("version", "") if same and not force else ""
-            version, text = (self._download_dbip if source == "dbip" else self._download_user)(have)
-            if text is None:
-                return {"source": source, "version": version, "updated": False}
+            newer_failed = False
+            if source == "dbip":
+                version, text, newer_failed = self._download_dbip(have)
+            else:
+                version, text = self._download_user(have)
+            if text is None:  # the database in use is the newest (newer_failed: a newer one could not be downloaded)
+                return {"source": source, "version": version, "updated": False, "newer_failed": newer_failed}
         ranges, count = self.build_geo(text, previous=previous, accept_large_change=accept_large_change,
                                        version=version, source=source, watch=watch)  # fmt: skip
         result: dict[str, Any] = {"source": source, "version": version, "updated": True, "ranges": ranges,
@@ -1424,7 +1441,9 @@ class Lists:
                     state["geo"] = {"source": result["source"], "version": result["version"],
                                     "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
                     out[name] = result
-                    if previous.get("refused"):  # the hold ended (an update applied, or the source went back)
+                    if previous.get("refused") and result.get("newer_failed"):  # not checked again: still held
+                        state["geo"]["refused"] = previous["refused"]
+                    elif previous.get("refused"):  # the hold ended (an update applied, or the source went back)
                         out[name]["held_changed"] = True
                 elif name in ANON_SOURCES:
                     count, changed, note = self.update_anon(name, accept_large_change, beyond_hard_cap)

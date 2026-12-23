@@ -123,8 +123,16 @@ Before a new list is used, OpenWAF checks it:
     allowed (a country can be both). A country that you add to a rule is checked from the next download on, also
     against the database in use 30 days ago: if it changed a lot in that time while no rule used it, the next update
     is held - review it, or it applies by itself once the copy from before the change is more than 30 days old
-    (copies are kept at most once a week). The first download and a switch of the source (user-country / DB-IP)
-    are not compared with anything: the two sources differ by design, and switching is your choice.
+    (copies are kept at most once a week).
+
+    Unlike the other lists, a country database hold that only the 30-day check makes ends by itself: the copy it is
+    compared with is replaced by a copy of the database in use once that one is 30 days old (at most about 37 days
+    after the hold started). A change that is too large for one update stays held until a normal download or an
+    accept. If the newest DB-IP month cannot be downloaded, a hold
+    stays as it is until that month is checked again.
+
+    The first download and a switch of the source (user-country / DB-IP) are not compared with anything: the two
+    sources differ by design, and switching is your choice.
 
     The per-country limits are calibrated on user-country (75 daily versions, June - December 2026) and DB-IP (22
     monthly versions, February 2025 - December 2026). For countries of a million addresses or more, one update
