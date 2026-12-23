@@ -338,8 +338,9 @@
     <section class="card">
       <h2>Routers without a fixed host</h2>
       <p class="muted">
-        HostRegexp, path-only and catch-all rules: they can take requests for any host on their entrypoints
-        (Traefik picks a router by rule priority). Traefik's own routers (provider internal) are listed for
+        HostRegexp, path-only and catch-all rules, and rules with a negation (<code>!Host(a)</code> serves every
+        host but a): they can take requests for any host on their entrypoints (Traefik picks a router by rule
+        priority). Traefik's own routers (provider internal) are listed for
         completeness.
       </p>
       <div class="table-scroll">

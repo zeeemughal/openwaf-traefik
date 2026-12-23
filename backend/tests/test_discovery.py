@@ -39,3 +39,15 @@ def test_discover_with_mocked_api():
     out = discovery.discover("http://traefik:8080/", auth="Basic x", fetch=fetch)
     assert [d["host"] for d in out] == ["a.example.com", "app.example.com", "b.example.com"]
     assert seen[0] == ("http://traefik:8080/api/http/routers?per_page=500&page=1", "Basic x")
+
+
+def test_hosts_from_rule_leaves_negated_hosts_out():
+    """#42: `!Host(a)` serves every host but a - it names no fixed host."""
+    assert discovery.hosts_from_rule("!Host(`zzz.test`)") == []
+    assert discovery.hosts_from_rule("!(Host(`a.test`) || Host(`b.test`))") == []
+    assert discovery.hosts_from_rule("Host(`a.test`) && !Host(`b.test`)") == ["a.test"]
+    assert discovery.hosts_from_rule("!!Host(`a.test`)") == ["a.test"]  # a double negation is the host itself
+    assert discovery.hosts_from_rule("PathPrefix(`/Host(x)`) || Host(`a.test`)") == ["a.test"]  # matchers only
+    # a rule the parser cannot read: Host() calls by text, none when it has a negation
+    assert discovery.hosts_from_rule('Host("a.test") && Header("X", "a\\"b")') == ["a.test"]
+    assert discovery.hosts_from_rule('!Host("a.test") && Header("X", "a\\"b")') == []
