@@ -2,7 +2,7 @@
 # OpenWAF for Traefik - optional web UI: the built app served by unprivileged nginx, which also proxies /api/ to the
 # backend through its Unix sockets in /run/openwaf (a volume shared with the backend only). Base images pinned by digest (updated by dependabot); the
 # build stage runs on the build platform (its output is static files).
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /ui
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci --ignore-scripts
