@@ -113,12 +113,17 @@ Before a new list is used, OpenWAF checks it:
     - it has less than half or more than twice the ranges of the database in use,
     - more than 10% of all IPv4 addresses change country, or more than 5% compared with the database in use 30
       days ago,
-    - a country your rules use loses or gains more than 10% of its IPv4 or IPv6 addresses (20% compared with 30
-      days ago) **and** at least a `/16` (IPv4) / a `/32` (IPv6). Gains and losses are checked for every country a
-      rule uses, blocked or allowed, and are counted on the country's own ranges before and after - wherever they
-      went or came from,
-    - a country your rules use loses or gains a `/8` (IPv4) / a `/20` (IPv6) or more at once, or twice that within
-      30 days, whatever its size.
+    - a country your rules use loses or gains too much of its addresses, **and** at least a `/16` (IPv4) / a `/32`
+      (IPv6). Gains and losses are checked for every country a rule uses, blocked or allowed, and are counted on the
+      country's own ranges before and after - wherever they went or came from:
+
+      | Source | Per update | Compared with 30 days ago |
+      |---|---|---|
+      | user-country | more than 10%, or a `/8` (IPv4) / a `/20` (IPv6) or more | more than 20%, or two `/8`s / two `/20`s or more |
+      | DB-IP (IPv4 only) | more than 30%, or four `/8`s or more | the same (one release a month) |
+
+      DB-IP's IPv6 is checked by the ranges check only: its monthly releases move very large IPv6 blocks between
+      countries, so a per-country limit would hold almost every release.
 
     These checks catch wholesale changes to the countries your rules use. They cannot detect a small range being
     moved from one country to another: a change below the limits above applies like normal churn.
@@ -140,8 +145,9 @@ Before a new list is used, OpenWAF checks it:
     The limits were replayed on public history of both sources. user-country (60 daily updates and 33 30-day
     windows, October - December 2026), with every country in use: only VG and SC would have been held for IPv4 (small
     offshore registrations that change often) and five small countries once each for IPv6; no large country. DB-IP
-    releases move large parts of some countries at once (for example GB -27% of its IPv4 in one month, and large
-    IPv6 moves between European countries), so with DB-IP an update is held more often - review it and accept it.
+    (27 monthly releases, August 2024 - December 2026) moves large parts of some countries at once (GB -27% and CA
+    -26% of their IPv4, the US up to 3.1 `/8`s in one release); with the limits above 5 of the 27 releases would have
+    been held, for VG and four small countries.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
 datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27

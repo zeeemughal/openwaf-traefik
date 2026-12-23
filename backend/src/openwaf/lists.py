@@ -113,19 +113,32 @@ COOLING_DAYS = 30
 HISTORY_DIR = "history"
 # Lists whose held update a category in monitor mode uses (it cannot block anyone); never the exemption lists
 MONITOR_HELD = ("tor", "vpn", "datacenter")
-# Country database (geo_problem). Replayed on public history (ip-location-db git history: user-country 60 daily
-# updates, October - December 2026; DB-IP 27 monthly releases, August 2024 - December 2026), every country in use:
-# user-country holds only VG and SC (IPv4) and five small countries once each (IPv6). DB-IP releases move large parts
-# of countries (GB -27% of its IPv4, CA -26%, US -3.1 /8 in one release; IPv6 moves of very large blocks between DE,
-# NL, BE, AU, ...), so DB-IP updates are held more often. All IPv4 changing country: at most 0.2% in 30 days
-# (user-country), 1.9% in three months (DB-IP), measured from per-country totals (OpenWAF for aaPanel).
+# Country database (geo_problem). All IPv4 changing country: at most 0.2% in 30 days (user-country), 1.9% in three
+# months (DB-IP), measured from per-country totals (OpenWAF for aaPanel).
 GEO_MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
 GEO_MAX_MOVED_30D = 0.05  # ... compared with the database in use 30 days ago
-COUNTRY_MAX_SHARE = 0.10  # per update: a country a rule uses loses or gains more than this share of an IP version ...
-COUNTRY_MAX_SHARE_30D = 0.20  # ... or, compared with the database in use 30 days ago, more than this share ...
-COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # ... and at least a /16 / a /32 (a usual ISP allocation): held
-COUNTRY_CAP = {4: 2**24, 6: 2**108}  # a country a rule uses never loses or gains this much at once ...
-COUNTRY_CAP_30D = {4: 2 * 2**24, 6: 2 * 2**108}  # ... or in 30 days, whatever its size
+COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # a country's change below a /16 / a /32 (a usual ISP allocation): normal
+
+
+class CountryLimits(TypedDict):
+    share: float  # a country a rule uses loses or gains more than this share of an IP version in one update ...
+    share_30d: float  # ... or compared with the database in use 30 days ago (and at least COUNTRY_MIN_CHANGE) ...
+    cap: dict[int, int]  # ... or this much or more at once ...
+    cap_30d: dict[int, int]  # ... or in 30 days, whatever its size: held. IP versions not listed are not checked.
+
+
+# Per source, replayed on public history (ip-location-db git history and npm), every country in use:
+# - user-country, 60 daily updates and 33 30-day windows (October - December 2026): held only VG and SC (IPv4, small
+#   offshore registrations that change often) and five small countries once each (IPv6); no large country.
+# - DB-IP, 27 monthly releases (August 2024 - December 2026): releases move large parts of countries (GB -27% and CA
+#   -26% of their IPv4, US 1.3 - 3.1 /8 in one release). 30% and four /8s hold 5 of the 27 (VG twice, four small
+#   countries once); 10% and one /8 held 19 (US 9, CA 10). Its IPv6 moves very large blocks between countries (DE, NL,
+#   BE lose 87 - 99% in a month): no share or cap tells that from a wrong release (100% and a /8 still held 23 of
+#   27), so DB-IP's IPv6 is checked by the ranges check only. One release a month: the 30-day limits are the same.
+COUNTRY_LIMITS: dict[str, CountryLimits] = {
+    "user": {"share": 0.10, "share_30d": 0.20, "cap": {4: 2**24, 6: 2**108}, "cap_30d": {4: 2 * 2**24, 6: 2 * 2**108}},
+    "dbip": {"share": 0.30, "share_30d": 0.30, "cap": {4: 4 * 2**24}, "cap_30d": {4: 4 * 2**24}},
+}
 GEO_COPY_EVERY = 7 * DAY  # a copy of the database (every country, IPv4 + IPv6) for the 30-day budget, at most weekly
 LOGGED_REJECTS = 10  # rejected entries named in the log (the rest are counted)
 
@@ -560,16 +573,16 @@ def _countries_moved(old: dict[str, list[tuple[int, int]]], new: dict[str, list[
 def _country_problem(
     old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], share: float, caps: dict[int, int], label: str
 ) -> str:
-    """A country a rule uses changes too much ("" = fine): per IP version it loses, or gains, more than `share` of
-    its addresses and at least COUNTRY_MIN_CHANGE, or `caps` or more whatever its size. Losses and gains are the
-    country's own addresses before and after: wherever they went or came from."""
+    """A country a rule uses changes too much ("" = fine): per IP version in `caps` it loses, or gains, more than
+    `share` of its addresses and at least COUNTRY_MIN_CHANGE, or `caps` or more whatever its size. Losses and gains are
+    the country's own addresses before and after: wherever they went or came from."""
     allow, block = watch
     for code in sorted(allow | block):
         if code in allow and code in block:
             rule = "on allow-only and block rules"
         else:
             rule = "on an allow-only rule" if code in allow else "on a block rule"
-        for version in (4, 6):
+        for version in sorted(caps):
             before, after = old[version].get(code, []), new[version].get(code, [])
             size = _size(before)
             common = _overlap(before, after)
@@ -584,20 +597,24 @@ def _addresses(count: int, version: int) -> str:
     return f"{count:,} IPv4 addresses" if version == 4 else f"{describe_space(count, 6)} of IPv6"
 
 
-def geo_problem(old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], reference: CountryNets) -> str:
+def geo_problem(
+    old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], reference: CountryNets, source: str = "user"
+) -> str:
     """Why a new country database is held ("" = fine), compared with the database in use (`old`) and with the copy
     in use about 30 days ago (`reference`, the 30-day budget): more than GEO_MAX_MOVED / GEO_MAX_MOVED_30D of all
-    IPv4 addresses change country, or a watched country (countries.watched) changes too much (_country_problem)."""
+    IPv4 addresses change country, or a watched country (countries.watched) changes too much (_country_problem with
+    the COUNTRY_LIMITS of `source`)."""
+    limits = COUNTRY_LIMITS[source]
     moved, total = _countries_moved(old[4], new[4])
     if total and moved > GEO_MAX_MOVED * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country"
-    problem = _country_problem(old, new, watch, COUNTRY_MAX_SHARE, COUNTRY_CAP, "")
+    problem = _country_problem(old, new, watch, limits["share"], limits["cap"], "")
     if problem:
         return problem
     moved, total = _countries_moved(reference[4], new[4])
     if total and moved > GEO_MAX_MOVED_30D * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country compared with 30 days ago"
-    return _country_problem(reference, new, watch, COUNTRY_MAX_SHARE_30D, COUNTRY_CAP_30D,
+    return _country_problem(reference, new, watch, limits["share_30d"], limits["cap_30d"],
                             ", compared with 30 days ago")  # fmt: skip
 
 
@@ -1127,13 +1144,15 @@ class Lists:
         version: str = "",
         source: str = "user",
         watch: tuple[set[str], set[str]] | None = None,
+        history: bool = False,
     ) -> tuple[int, int]:
         """Build geo.db and per-country files from start,end,cc CSV. Returns (ranges, countries). Rows in special
         address space or wider than MIN_GEO_PREFIX are dropped. `previous`: the ranges of the database in use from the
         same `source` (0: the first download or a switch of the source - not compared with anything, a new baseline
         for the 30-day budget). Held unless `accept_large_change` (ChangeRefused with the SHA-256 of `text`, the
         database in use is kept): far fewer or far more ranges than the `previous` one, or geo_problem with the
-        countries the rules use (`watch`: allow-only, block). Accepting starts the 30-day budget afresh."""
+        countries the rules use (`watch`: allow-only, block). Accepting starts the 30-day budget afresh. `history`:
+        copies were kept before (the state says so) - none found then holds like a damaged history."""
         min_ranges = MIN_GEO_RANGES if min_ranges is None else min_ranges
         tmp_dir = self.geo_dir + ".new"
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1206,23 +1225,26 @@ class Lists:
         baseline = not previous or not self.geo_nets_available()
         summary = f"{ranges} ranges (in use: {previous})"
         old_nets: CountryNets | None = None
+        damaged = False
         if not baseline and not accept_large_change:
             old_nets = _geo_nets(self.geo_dir + "/cc")
-            if not self._snapshots("geo"):  # an install from before 0.1.6: the database in use is the first copy
-                self._keep_geo_copy(old_nets, source, now)
+            if not self._snapshots("geo") and not history:  # an install from before 0.1.6: the database in use is
+                self._keep_geo_copy(old_nets, source, now)  # the first copy (a lost history holds, see below)
             moved, total = _countries_moved(old_nets[4], new_nets[4])
             summary += f"; {moved:,} of {total:,} IPv4 addresses changed country"
             if not refusal:
                 reference = self._geo_reference(source, now)
-                if reference is None:  # a damaged history never widens the limit: held until an admin accepts
-                    refusal = f"the copies in {self._history_dir('geo')} are not readable (the 30-day budget)"
+                if reference is None:  # a damaged or lost history never widens the limit: held until an admin accepts
+                    damaged = True
+                    history_dir = self._history_dir("geo")
+                    refusal = f"the copies in {history_dir} are missing or not readable (the 30-day budget)"
                 else:
-                    refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference)
+                    refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference, source)
         if refusal and not accept_large_change:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             # held: the database in use stays, and gets its weekly copy too - so a hold that only the 30-day budget
             # makes ends once that copy is 30 days old
-            if old_nets is not None:
+            if old_nets is not None and not damaged:
                 self._keep_geo_copy(old_nets, source, now)
             digest = _sha256(text)
             raise ChangeRefused(
@@ -1320,7 +1342,8 @@ class Lists:
             if text is None:  # the database in use is the newest (newer_failed: a newer one could not be downloaded)
                 return {"source": source, "version": version, "updated": False, "newer_failed": newer_failed}
         ranges, count = self.build_geo(text, previous=previous, accept_large_change=accept_large_change,
-                                       version=version, source=source, watch=watch)  # fmt: skip
+                                       version=version, source=source, watch=watch,
+                                       history=bool(state.get("history")))  # fmt: skip
         result: dict[str, Any] = {"source": source, "version": version, "updated": True, "ranges": ranges,
                                   "countries": count}  # fmt: skip
         if accept_large_change:
@@ -1448,7 +1471,8 @@ class Lists:
                     previous = state.get("geo") or {}
                     ranges = result.get("ranges") or previous.get("ranges")
                     state["geo"] = {"source": result["source"], "version": result["version"],
-                                    "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
+                                    "updated": int(time.time()), "error": "", "ranges": ranges,
+                                    "history": bool(result["updated"] or previous.get("history"))}  # fmt: skip
                     out[name] = result
                     if previous.get("refused") and result.get("newer_failed"):  # not checked again: still held
                         state["geo"]["refused"] = previous["refused"]

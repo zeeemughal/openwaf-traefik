@@ -1287,7 +1287,7 @@ def test_geo_a_failed_newer_dbip_month_keeps_the_hold(settings, monkeypatch):
         return lst.update(["geo"], geo_source="dbip", geo_watch=GB_BLOCKED)["geo"]
 
     assert update()["version"] == previous  # the newest month is not there yet
-    served[newest] = FILLER + rows("GB", 81, 1300)
+    served[newest] = FILLER + rows("GB", 81, 1400)  # +40% (DB-IP: more than 30%)
     assert update().get("held")
     served[newest] = OSError("network down")
     result = update()  # back at the month in use only because the newest failed: still held
@@ -1369,7 +1369,32 @@ def test_geo_a_damaged_history_holds(geo):
     for _when, path in lst._snapshots("geo"):
         with open(path, "wb") as f:
             f.write(b"not gzip")
-    assert "are not readable (the 30-day budget)" in run(FILLER + rows("GB", 81, 1999), GB)["error"]
+    assert "are missing or not readable (the 30-day budget)" in run(FILLER + rows("GB", 81, 1999), GB)["error"]
+
+
+def test_geo_a_lost_history_holds_but_an_install_from_before_0_1_6_starts_one(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    shutil.rmtree(lst._history_dir("geo"))
+    lost = run(FILLER + rows("GB", 81, 1999), GB)
+    assert "are missing or not readable (the 30-day budget)" in lost["error"]
+    assert "missing or not readable" in run(FILLER + rows("GB", 81, 1999), GB, days=8)["error"]  # no new copy meanwhile
+    state = lst.state()
+    del state["geo"]["history"]  # as written by 0.1.5: no copies yet
+    del state["geo"]["refused"]
+    lst._save_state(state)
+    assert run(FILLER + rows("GB", 81, 1999), GB)["updated"]  # the database in use becomes the first copy
+    assert len(lst._snapshots("geo")) == 1
+
+
+def test_geo_db_ip_limits(geo, monkeypatch):
+    lst, run, _clock = geo
+    month = iter(["2026-10", "2026-11", "2026-12"])
+    monkeypatch.setattr(lst, "_months", lambda: [next(month)])  # one new release per round
+    v6 = "2a0f:db8::,2a0f:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n2a10::,2a10:0:ffff:ffff:ffff:ffff:ffff:ffff,US\n"
+    run(FILLER + rows("GB", 81, 1000), GB, source="dbip", v6=v6)
+    assert run(FILLER + rows("GB", 81, 750), GB, source="dbip", v6=v6.replace(",US", ",GB"))["updated"]
+    assert "GB (on an allow-only rule) loses 64,000" in run(FILLER + rows("GB", 81, 500), GB, source="dbip")["error"]
 
 
 def test_geo_a_hold_from_0_1_5_is_shown_as_stale(geo):
