@@ -380,8 +380,12 @@ def test_accept_large_change_needs_names_and_refusals_show_in_status(client, bas
     r = client.post("/api/lists/update", headers=H, json={"names": ["tor"], "accept_large_change": True})
     assert r.status_code == 400 and "SHA-256 of the held list you reviewed" in r.json()["error"]
     lst = lists.Lists(basic_config.data_dir)
-    lst._save_state({"tor": {"error": "x", "refused": {"time": 1, "reason": "tor: the new list changes too much",
-                                                     "sha256": hashlib.sha256(b"198.51.100.7\n").hexdigest()}}})
+    refused = {
+        "time": 1,
+        "reason": "tor: the new list changes too much",
+        "sha256": hashlib.sha256(b"198.51.100.7\n").hexdigest(),
+    }
+    lst._save_state({"tor": {"error": "x", "refused": refused}})
     assert "tor: the new list changes too much" not in client.get("/api/status", headers=H).json()["warnings"]
     assert any("its held list is missing" in w for w in client.get("/api/status", headers=H).json()["warnings"])
     with open(lst.refused_path("tor"), "w") as f:  # shown as held only with its held list (#77)
