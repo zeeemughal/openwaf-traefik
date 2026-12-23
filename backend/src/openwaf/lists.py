@@ -1189,9 +1189,11 @@ class Lists:
         new_v4 = _geo_v4(tmp_dir + "/cc")
         baseline = not previous or not self.geo_nets_available()
         summary = f"{ranges} ranges (in use: {previous})"
+        old_v4: CountryV4 | None = None
         if not baseline and not accept_large_change:
             old_v4 = _geo_v4(self.geo_dir + "/cc")
-            self._keep_geo_copy(old_v4, source, now)  # the database in use (also while an update is held)
+            if not self._snapshots("geo"):  # an install from before 0.1.6: the database in use is the first copy
+                self._keep_geo_copy(old_v4, source, now)
             moved, total = _countries_moved(old_v4, new_v4)
             summary += f"; {moved:,} of {total:,} IPv4 addresses changed country"
             if not refusal:
@@ -1202,6 +1204,10 @@ class Lists:
                     refusal = geo_problem(old_v4, new_v4, watch or (set(), set()), reference)
         if refusal and not accept_large_change:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+            # held: the database in use stays, and gets its weekly copy too - so a hold that only the 30-day budget
+            # makes ends once that copy is 30 days old
+            if old_v4 is not None:
+                self._keep_geo_copy(old_v4, source, now)
             digest = _sha256(text)
             raise ChangeRefused(
                 f"country database: update held - {refusal} ({summary}); the database in use is kept and the next "

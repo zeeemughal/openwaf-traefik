@@ -126,12 +126,15 @@ Before a new list is used, OpenWAF checks it:
     (copies are kept at most once a week). The first download and a switch of the source (user-country / DB-IP)
     are not compared with anything: the two sources differ by design, and switching is your choice.
 
-    The limits are calibrated on user-country (75 daily versions, June - December 2026) and DB-IP (22 monthly
-    versions, February 2025 - December 2026). For countries of a million addresses or more, one update removed less
-    than 1% (99% of the updates); real outliers were VG -73% and SC -57% (user-country) and GB -27% (DB-IP, one
-    month). Expect about one held update per country in use per thousand days on user-country (all in very small
-    offshore registrations) and about one in 170 months on DB-IP. A DB-IP release once added 3.1 `/8`s to the US: a
-    block rule with such a country holds that release for review.
+    The per-country limits are calibrated on user-country (75 daily versions, June - December 2026) and DB-IP (22
+    monthly versions, February 2025 - December 2026). For countries of a million addresses or more, one update
+    removed less than 1% (99% of the updates); real outliers were VG -73% and SC -57% (user-country) and GB -27%
+    (DB-IP, one month). Over 30 days, countries of 16 million addresses or more lost at most 5.1% and gained at most
+    10.9%; no country gained a quarter of a `/8`. A DB-IP release once added 3.1 `/8`s to the US: a block rule with
+    such a country holds that release for review. Addresses that change country are counted range by range (a swap
+    counts in full). The 10% / 5% limits on them come from OpenWAF for aaPanel, where the same calibration measured
+    at most 0.2% of all IPv4 in 30 days (user-country) and 1.9% in three months (DB-IP) from per-country totals; the
+    range-by-range count has not been calibrated separately.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
 datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27

@@ -1256,6 +1256,16 @@ def test_geo_a_country_added_to_a_rule_is_checked_against_30_days_ago(geo):
     assert gb_addresses(lst) == 1401 * 256
 
 
+def test_geo_the_weekly_copy_is_the_database_installed(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    run(FILLER + rows("GB", 81, 1990), GB, days=8)
+    snapshots = lst._snapshots("geo")
+    assert len(snapshots) == 2
+    last = (81 << 24) + 1990 * 256 - 1
+    assert f"GB {81 << 24:x} {last:x}\n" in (lst._snapshot_text(snapshots[-1][1]) or "")
+
+
 def test_geo_a_damaged_history_holds(geo):
     lst, run, _clock = geo
     run(FILLER + rows("GB", 81, 2000), GB)
