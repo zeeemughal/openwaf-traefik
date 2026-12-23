@@ -812,7 +812,7 @@ def test_f1_a_catch_all_inspected_through_a_chain_counts():
     assert scoping.effective(plan_of(yaml_text, *routers), "h.example.com", "/x")["mode"] == "off"
 
 
-@pytest.mark.parametrize("rule", NEGATED_RULES + ["! Host(`h.example.com`)", "!(!Host(`h.example.com`))"])
+@pytest.mark.parametrize("rule", [*NEGATED_RULES, "! Host(`h.example.com`)", "!(!Host(`h.example.com`))"])
 def test_a_negated_matcher_is_never_a_fixed_host(rule):
     """`!Host(h)` serves every host but h: it is never read as a route of h (no member, no app settings) and counts
     as a router that may take any host's requests - a host it can win on is ambiguous (its strictest)."""
