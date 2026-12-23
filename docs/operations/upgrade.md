@@ -10,7 +10,7 @@ configuration come from the Git repository: use the release tag, so they match t
 
 `openwaf serve` asks GitHub's API at most once a day whether a newer release exists. When there is one:
 
-- `openwaf status`: `update:     OpenWAF 0.1.5 is available (you run 0.1.4) - release notes https://github.com/...`
+- `openwaf status`: `update:     OpenWAF 0.1.6 is available (you run 0.1.5) - release notes https://github.com/...`
 - the REST API / MCP `status`: `update` (`enabled`, `current`, `latest`, `update_available`, `release_url`,
   `checked_at`, `ok`, `error`),
 - the web UI: a banner on the Overview. **Dismiss** hides it in that browser until a newer release appears;
@@ -63,7 +63,7 @@ stopped - every site `502` until you fix it ([stuck containers](#stuck-container
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.4
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.5
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -123,6 +123,27 @@ docker exec openwaf-backend openwaf test
 
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
+
+## Upgrading from 0.1.4 to 0.1.5
+
+The [steps](#steps) as usual: `git checkout v0.1.5`, `wafc pull`, `wafc up -d`. The engine image is new
+(CRS 4.32.0 on ModSecurity 2.9.17), so `up -d` re-creates the engine (skip the `--force-recreate` line when it
+printed "...openwaf-engine-1 Recreated"). `engine/allow-nginx.conf` now has `server_tokens off`; `openwaf-allow`
+loads it when it is re-created (`wafc up -d --force-recreate openwaf-allow`, optional). The Traefik plugin is
+unchanged: no plugin update or Traefik restart.
+
+- **Exclusions for rule 942190:** CRS 4.32.0 moved its `exec ... xp_cmdshell` and `select ... user(` checks to the
+  new rule 942570. An exclusion for 942190 needs 942570 as well.
+- **Multipart is checked more strictly**, in monitor mode too: ambiguous part headers are refused with `400`, and a
+  file part whose `filename` and `filename*` differ is refused (rule `200005`). Some clients send that for
+  non-ASCII file names (e.g. .NET `HttpClient`): see the [body-limits guide](../guides/body-limits.md#good-to-know)
+  for an exception scoped to one upload path. A multipart body without its final boundary is now refused by the
+  engine's own rules (`400`, both modes) instead of `4109025` / `4109026`.
+- **Log categories:** the engine's refusals of malformed requests (`200003`, `200004`, `200009`, `200016`,
+  `200017`, and the `200005` file-name check) are logged as **Protocol violation**, other body parse errors
+  (`200002`) as **Not fully inspected** (before: "Other").
+
+Rolling back to 0.1.4 needs nothing besides the [roll back](#roll-back) steps: `openwaf.yml` is unchanged.
 
 ## Upgrading from 0.1.3 to 0.1.4
 
@@ -252,7 +273,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.4` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.5` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints

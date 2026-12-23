@@ -101,8 +101,11 @@ Before a new list is used, OpenWAF checks it:
       added) is a change of a `/8`, not of nothing,
     - adds, compared with the list that was in use 30 days ago, two `/8`s / a `/22` or more (the **30-day budget**:
       a change split into pieces over several days adds at most that much a month),
-    - holds, within 30 days of a hold, a day's allowance (a `/8` / a `/23`) or more of the space the held update added
-      (a held change does not come back whole or in large pieces; the day's normal churn still applies).
+    - contains, within 30 days of the last hold, a day's allowance or more of the space the held updates added (the
+      day's limit above: less than a `/8` / a `/23`, at most half of the list) - counted on the new list as a whole,
+      not only on what it adds. So a held change never comes back whole, but a part just under a day's allowance can
+      apply at once, within the 30-day budget; the rest only when no hold has happened for 30 days. The day's normal
+      churn still applies.
 
     For the country database: more than 10% of the IPv4 addresses moved to other countries.
 
@@ -116,10 +119,12 @@ is normal churn.
 
 - **A temporary problem resolves itself.** Every automatic round (daily) compares the new download with the list in
   use again; as soon as a download is normal, it is applied and the hold ends. If the source goes back to the list in
-  use, the hold ends too. **An abnormal list that keeps coming back - whole or in pieces - is never applied by
-  itself**: it stays held until you accept it (below), also a lasting reorganisation of the source, for example a
-  list that gains IPv6 for the first time.
-- **A list in use that is old** because downloads failed or were not made is compared with more churn: for a list in
+  use, the hold ends too. **An abnormal list that keeps coming back whole is never applied by itself**: it stays held
+  until you accept it (below), also a lasting reorganisation of the source, for example a list that gains IPv6 for
+  the first time. Parts of it are limited by the cooling-off above.
+- **A list in use that is old** because downloads failed for network reasons (unreachable, timed out, an HTTP
+  error) or were not made is compared with more churn - a source that serves a list failing the checks (too few
+  entries, ranges that merge too wide) does not make it older: for a list in
   use more than a week old the limit is two `/8`s / a `/22`, for more than 30 days three `/8`s / a `/21` - never more,
   however old (the largest 90-day change seen was 2.15 x `/8`). After such a catch-up the 30-day budget counts the
   outage as part of its window, so the next normal update is not held. While an update is held, the age stays as it was when
@@ -136,7 +141,15 @@ is normal churn.
   removed ~14 x /29 (0.8% of the list)`.
 - The accepted copies for the 30-day budget are kept compressed in `lists/history/<name>/` (about a month of them).
   One list update runs at a time: a second one started meanwhile (the UI, the CLI) fails at once with "another list
-  update is running".
+  update is running". Each download has **5 minutes for the whole request** (DNS lookup, connecting - all of the
+  source's addresses together -, TLS, headers and body) and 15 s for each connect attempt or read, so one
+  unreachable source cannot stall a round for long (a download given up at the deadline may still run in
+  the background for a while; nothing it receives is used). Each list's outcome is saved as soon as it is known: status
+  is current during a long round, and an interrupted round keeps what it finished.
+- A hold is shown (status, CLI, UI, REST, MCP) and can be accepted only while its held list
+  (`<name>.refused.txt`) is there with the recorded SHA-256. A record without it is shown as "a hold is recorded,
+  but its held list is missing or changed - nothing to accept"; the next download checks the list again. A hold
+  recorded by 0.1.3 is kept with the strictest limits and marked `legacy`.
 
 To look at it or apply it now:
 

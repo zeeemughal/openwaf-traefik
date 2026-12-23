@@ -186,32 +186,58 @@ NOT_OPENWAF_TYPES = SAFE_MIDDLEWARE_TYPES | frozenset({
     "stripprefix", "stripprefixregex", "replacepath", "replacepathregex", "addprefix",
 })  # fmt: skip
 MAX_CHAIN_DEPTH = 8
+MAX_CHAIN_MEMBERS = 256  # middlewares (chains included) walked for one router when chains are resolved
 
 
-def inspected(
-    chain: list[str], openwaf: dict[str, Any], types: dict[str, dict[str, Any]] | None = None, depth: int = 0
-) -> bool:
+def expand_chain(chain: list[str], types: dict[str, dict[str, Any]] | None = None) -> tuple[list[str], bool]:
+    """The middlewares a router runs, in order, with every `chain` middleware replaced by its members (Traefik runs
+    them in its place). Complete False - and the list stops there: a chain whose members are unknown, a cycle, a
+    nesting deeper than MAX_CHAIN_DEPTH or more than MAX_CHAIN_MEMBERS middlewares walked (chains included)."""
+    out: list[str] = []
+    steps = [0]  # every middleware walked, chains included
+
+    def walk(names: list[str], path: tuple[str, ...]) -> bool:
+        for name in names:
+            steps[0] += 1
+            if steps[0] > MAX_CHAIN_MEMBERS:
+                return False
+            kind = (types or {}).get(name) or {}
+            if kind.get("type") != "chain":
+                out.append(name)
+                continue
+            members = kind.get("members")
+            if name in path or len(path) >= MAX_CHAIN_DEPTH or not isinstance(members, list):
+                out.append(name)
+                return False
+            if not walk([str(m) for m in members], (*path, name)):
+                return False
+        return True
+
+    complete = walk(chain, ())
+    return out, complete
+
+
+def _inspects(options: dict[str, Any]) -> bool:
+    """An OpenWAF middleware that asks the engine (not a settingsOnly instance)."""
+    return str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true"
+
+
+def inspected(chain: list[str], openwaf: dict[str, Any], types: dict[str, dict[str, Any]] | None = None) -> bool:
     """Could an inspecting OpenWAF middleware be in the router's chain (entrypoint ones first)? Fails closed: False
     only when every middleware is a known type that is not OpenWAF; `chain` middlewares are resolved (an unknown
     member, a cycle or too deep: inspected)."""
-    if depth > MAX_CHAIN_DEPTH:
+    names, complete = expand_chain(chain, types)
+    if not complete:
         return True
-    for name in chain:
+    for name in names:
         options = openwaf.get(name)
         if options is not None:
-            if str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true":
+            if _inspects(options):
                 return True
             continue
         kind = (types or {}).get(name)
-        if not kind:
-            return True  # unknown middleware: may be (or contain) one
-        if kind.get("type") == "chain":
-            members = kind.get("members")
-            if not isinstance(members, list) or inspected([str(m) for m in members], openwaf, types, depth + 1):
-                return True
-            continue
-        if kind.get("type") not in NOT_OPENWAF_TYPES:
-            return True  # a plugin or a type OpenWAF does not know
+        if not kind or kind.get("type") not in NOT_OPENWAF_TYPES:
+            return True  # unknown middleware, a plugin or a type OpenWAF does not know: may be (or contain) one
     return False
 
 
@@ -220,7 +246,7 @@ def _rewrites_before_waf(chain: list[str], openwaf: dict[str, Any], types: dict[
     for name in chain:
         options = openwaf.get(name)
         if options is not None:
-            if str(next((v for k, v in options.items() if str(k).lower() == "settingsonly"), "")).lower() != "true":
+            if _inspects(options):
                 return False  # the first inspecting OpenWAF middleware: what runs after it does not matter
             continue
         kind = types.get(name)

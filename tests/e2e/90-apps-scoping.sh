@@ -12,11 +12,6 @@ fuzz() { # SEED COUNT [--fixed]
 plan_hosts() { ow --json app list | jq -r '[.plan.hosts[] | "\(.host) \(.ambiguous != "")"] | sort | join(" ")'; }
 
 echo "== apps: scoping through Traefik (fuzz)"
-cp dynamic-90/scoping-chain.yml run/dynamic/scoping-chain.yml  # rv10 (removed at the end of this section)
-for _ in $(seq 1 30); do
-  dc exec -T traefik wget -qO- 'http://127.0.0.1:8080/api/http/routers?per_page=1000' | grep -q '"rv10-catch@file"' && break
-  sleep 1
-done
 backend_config scoping.yml
 check "app list reads the routers (snapshot)" ow app list
 check "apply with the app plan" ow apply
@@ -122,6 +117,5 @@ router_gone_when_stopped() { # F5's premise: Traefik's docker provider drops a s
   return $gone
 }
 check "F5 premise: a stopped docker container's router leaves Traefik's API" router_gone_when_stopped
-rm -f run/dynamic/scoping-chain.yml
 backend_config openwaf.yml
 check "back to the base config" ow apply

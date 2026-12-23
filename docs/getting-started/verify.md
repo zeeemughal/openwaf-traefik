@@ -52,7 +52,7 @@ rules:      in sync with config
 lists:      allow=0 block=0 exclusions=0 access_rules=0 url_allow=0 custom_rules=no
 logs:       12 events, 3 blocked in 24 h
 lists:      automatic updates every 24 h, last never
-update:     not checked yet (you run 0.1.4; `openwaf serve` checks once a day)
+update:     not checked yet (you run 0.1.5; `openwaf serve` checks once a day)
 engine key: set
 engine auth: enforced
 ```

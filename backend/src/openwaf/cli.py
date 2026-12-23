@@ -756,6 +756,8 @@ def cmd_lists_status(service: Service, args: argparse.Namespace) -> int:
             f"{name:<11} {state}{when}{error} - {info.get('title', '')}; {info.get('credit', '')}, "
             f"{info.get('license', '')}"
         )
+        if item.get("stale_hold"):
+            print(f"{'':<11} {item['stale_hold']}")
         held = item.get("refused") if isinstance(item.get("refused"), dict) else None
         if held and held.get("sha256"):  # what an accept is bound to: copy the SHA-256 shown here
             sha = str(held["sha256"])

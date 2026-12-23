@@ -88,7 +88,7 @@ def test_failure_keeps_the_old_list_and_is_reported(tor_config, watcher, downloa
     assert lists.Lists(tor_config.data_dir).text("tor").startswith("192.0.4.1")
     status = Service(tor_config).status()["lists_auto"]
     assert status["enabled"] and status["ok"] is False and "tor" in status["error"]
-    assert Service(tor_config).lists.summary()["tor"]["error"] == "network down"
+    assert "failed: network down" in Service(tor_config).lists.summary()["tor"]["error"]
 
 
 def test_restart_keeps_the_rhythm_and_no_lists_means_no_downloads(basic_config, downloads):
