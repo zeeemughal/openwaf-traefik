@@ -2,8 +2,8 @@
 import gzip
 import hashlib
 import json
-import os
 import http.server
+import os
 import shutil
 import socket
 import threading
@@ -979,9 +979,8 @@ def test_a_hold_interrupted_before_its_held_list_keeps_the_hold(tor):
     assert lst.summary()["tor"]["refused"]["sha256"] == refused["sha256"] and v4_added(lst) == 0
 
 
-def test_the_state_is_saved_after_each_list(tor, net, monkeypatch):
+def test_the_state_is_saved_after_each_list(tor, monkeypatch):
     lst, serve, clock = tor
-    responses, _ = net
     clock.days(1)
     serve([*BASE, "203.0.99.0/24"])
     saved = []

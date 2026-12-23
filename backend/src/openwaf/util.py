@@ -9,9 +9,6 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from typing import TypeVar
-
-T = TypeVar("T")
 
 # The only characters an IP / CIDR may contain (ASCII), checked before `ipaddress` parses it: `ipaddress` is lenient
 # about IPv6 scope ids (`%...`), which are never accepted here - they mean nothing to a WAF rule.
@@ -98,7 +95,7 @@ def list_text_ok(text: str) -> bool:
     return bad_list_line(text) is None
 
 
-def run_with_deadline(work: Callable[[], T], seconds: float) -> T:
+def run_with_deadline[T](work: Callable[[], T], seconds: float) -> T:
     """`work()` in a daemon thread; the caller waits at most `seconds` (TimeoutError after that). Bounds what no socket
     timeout does: the DNS lookup, connect attempts across all addresses, a server that trickles its headers or body.
     The abandoned worker ends by itself (its own socket timeouts and deadline check); exceptions are re-raised here."""
