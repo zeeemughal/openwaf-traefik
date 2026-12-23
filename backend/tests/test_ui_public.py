@@ -90,9 +90,9 @@ def test_credentials_are_masked_by_the_engine_and_never_stored(settings):
         "response": {"status": 403},
         "audit_data": {"messages": [], "action": {"intercepted": True}},
     }  # fmt: skip
-    conn = collector.open_db(settings.db_file)
-    assert collector.store(conn, entry, sites.site_modes(config.Config()), lambda ip: "")
-    conn.commit()
+    with collector.db(settings.db_file) as conn:
+        assert collector.store(conn, entry, sites.site_modes(config.Config()), lambda ip: "")
+        conn.commit()
     detail = collector.detail(settings.db_file, unique_id="a1")
     assert detail["request"]["headers"]["Authorization"] == "(removed)"
     assert detail["request"]["headers"]["proxy-authorization"] == "(removed)"

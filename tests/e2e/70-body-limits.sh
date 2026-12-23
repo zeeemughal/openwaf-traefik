@@ -40,6 +40,16 @@ entry() { # MARKER - the audit log entry of the request with MARKER in its URI (
   sleep 1
   grep -a "$1" run/logs/audit.log | tail -1
 }
+entry_without_key() { # MARKER - the request's audit log entry exists (a JSON entry for that request) and does not
+  local e # hold the engine key: an empty result never passes as "not found"
+  e=$(entry "$1")
+  jq -e --arg m "$1" '.request.request_line | contains($m)' >/dev/null 2>&1 <<< "$e" && ! grep -qF -- "$KEY" <<< "$e"
+}
+explain_without_key() { # UID - `openwaf explain` shows that stored event and the output does not hold the engine key
+  local out
+  out=$(ow --json explain "$1")
+  jq -e --arg u "$1" '.type == "event" and .unique_id == $u' >/dev/null 2>&1 <<< "$out" && ! grep -qF -- "$KEY" <<< "$out"
+}
 blocked_by() { # MARKER - id of the rule that answered (message starting with "Access denied"), "" if none
   entry "$1" | jq -r '[.audit_data.messages[]? | select(startswith("Access denied"))
     | capture("\\[id \"(?<id>[0-9]+)\"\\]").id][0] // ""' 2>/dev/null
@@ -426,8 +436,7 @@ for n in 0 1 2; do
     sed -n 's/.*\[data "\([^"]*\)".*/\1/p')
   check "part name with a macro $n: log text is the part's position only ($data)" \
     test "$data" = "multipart file part 1 has an empty file name and 4 bytes of content"
-  check "part name with a macro $n: the engine key appears nowhere in the audit log entry" \
-    sh -c "! printf '%s' \"\$(grep -a '$m' run/logs/audit.log)\" | grep -qF '$KEY'"
+  check "part name with a macro $n: the audit log entry is there and holds no engine key" entry_without_key "$m"
 done
 # padded part header lines (about 112 KB) cost no more than an ordinary body: the script is linear
 python3 - "$D" <<'EOF2'
@@ -454,7 +463,7 @@ MPTR=$m
 expect "through Traefik: a browser form with an empty file input passes" 200 $A "${MP[@]}" \
   --data-binary @"$D/mp-browser-empty.mp" "$U/mp?m=mptr-ok"
 uid=$(stored_uid "$MPTR" 4109023)
-check "logs: the stored event (explain) does not hold the engine key"   sh -c "! docker compose exec -T backend openwaf --json explain '$uid' | grep -qF '$KEY'"
+check "logs: the stored event (explain) is shown and does not hold the engine key" explain_without_key "$uid"
 check "logs: category Protocol violation" \
   sh -c "docker compose exec -T backend openwaf --json logs --site $A --action all --limit 1000 |
     jq -e --arg u '$uid' '[.[] | select(.unique_id == \$u and .category == \"Protocol violation\")] | length == 1'"

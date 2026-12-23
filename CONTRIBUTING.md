@@ -14,7 +14,8 @@ make e2e-ui       # the web UI in chromium (Playwright) against that stack + the
 make all          # lint + test + e2e + e2e-ui
 ```
 - **Backend** (`backend/`, Python): `cd backend && pytest`. Dependencies are locked with hashes
-  (`requirements*.lock`); after changing `pyproject.toml` run `make lock`.
+  (`requirements*.lock`); after changing `pyproject.toml` run `make lock` and commit the locks (CI fails when they
+  do not match - also on Dependabot pip PRs, which change only `pyproject.toml`).
 - **Plugin** (`plugin/`, Go, standard library only - it runs in Traefik's Yaegi interpreter: no method values,
   wrap them in closures): `cd plugin && go test -race ./...`.
 - **End-to-end** (`tests/e2e/`): `lib.sh` has the helpers, `10-plugin.sh`, `20-reload.sh`, `30-backend.sh`,

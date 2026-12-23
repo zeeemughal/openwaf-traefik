@@ -47,6 +47,12 @@ jobs:
           cache-dependency-path: backend/requirements-dev.lock
       - name: install (locked, hashed)
         run: pip install --require-hashes -r requirements-dev.lock && pip install --no-deps -e .
+      - name: the locks match pyproject.toml (after changing it, e.g. a Dependabot pip PR, run `make lock`)
+        if: matrix.python == '3.12'
+        run: |
+          make -C .. lock BIN="$(dirname "$(command -v python)")"
+          git diff --exit-code -- requirements.lock requirements-dev.lock ||
+            { echo "::error::backend locks do not match pyproject.toml: run make lock and commit them"; exit 1; }
       - name: ruff check
         run: ruff check src tests
       - name: ruff format --check

@@ -201,6 +201,16 @@ def open_db(path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fresh = not os.path.exists(path)
     conn = sqlite3.connect(path, timeout=SQLITE_TIMEOUT)
+    try:
+        _prepare(conn, fresh)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _prepare(conn: sqlite3.Connection, fresh: bool) -> None:
+    """open_db: the schema, and the columns of newer versions for an old database."""
     if fresh:
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")  # must be set before the first table exists
     conn.execute("PRAGMA journal_mode=WAL")
@@ -216,7 +226,6 @@ def open_db(path: str) -> sqlite3.Connection:
     conn.execute("CREATE INDEX IF NOT EXISTS ev_category ON events(category, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS ev_network ON events(network, ts)")
     conn.commit()
-    return conn
 
 
 @contextmanager
