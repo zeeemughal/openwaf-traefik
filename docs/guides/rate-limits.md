@@ -56,7 +56,7 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
 - Rate limits also apply in monitor mode. They do not apply to sites switched `off`, allow-listed IPs or URLs.
 - One log event per IP, rule and episode: repeats are not logged.
 - At most **30** rules, any names. The engine stores the counters of one client IP in three small records; each rule
-  gets one of them when it is created, saved as `collection` in `openwaf.yml` (you never set it). So editing,
+  gets one of them when it is created and keeps it (`collection`, you never set it). So editing,
   disabling or removing other rules never resets a rule's counter or lifts a ban.
 - **When rules change:** a rule you keep keeps its counters and bans, also when you edit its limit or window
   (the counter belongs to the rule's name). A rule you remove or rename loses them: for two hours after the change
@@ -65,8 +65,9 @@ docker exec openwaf-backend openwaf rate del "Search"     # by name (or by numbe
   many rules at once could make a client's record too large to store - and that client would no longer be counted
   until the old counters expired. The removed rules are remembered in `rate-removed.json` in the backend's state
   directory.
-- A rule written into `openwaf.yml` by hand gets its `collection` on the next `openwaf apply`, which then **saves
-  `openwaf.yml` again - comments in the file are lost**.
+- A rule made with the CLI, UI, MCP or REST API has its `collection` saved in `openwaf.yml`. A rule written into
+  `openwaf.yml` by hand gets one on the next `openwaf apply`, which remembers it in the backend's state
+  (`rate-removed.json`) - `openwaf.yml` is not rewritten, your comments stay. (Before 0.1.6 apply saved the file.)
 - Counters live in the engine's memory and start from zero when the engine restarts.
 - **Parallel requests.** Requests of one IP that arrive at the same moment are all counted, but they read the
   counter before any of them is stored: a burst can pass before it is counted, and the next request is refused.

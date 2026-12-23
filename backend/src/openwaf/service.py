@@ -36,8 +36,6 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, NotRequired, TypedDict
 
-import yaml
-
 from . import (
     __version__,
     audit,
@@ -179,16 +177,6 @@ class CanaryResult(CanaryTarget):
     ok: bool
     status: int
     message: str
-
-
-def _missing_collections(text: str) -> bool:
-    """Some rate limit in this openwaf.yml text has no `collection` yet."""
-    try:
-        data = yaml.safe_load(text) or {}
-    except yaml.YAMLError:
-        return False
-    rules = data.get("rate_limits") if isinstance(data, dict) else None
-    return isinstance(rules, list) and any(isinstance(r, dict) and not r.get("collection") for r in rules)
 
 
 def config_hash(text: str | None, files: dict[str, str] | None = None) -> str:
@@ -362,7 +350,20 @@ class Service:
     # ------------------------------------------------------------------ helpers
     def load(self) -> Config:
         """The validated config. Raises ConfigError."""
-        return config.load(self.settings.config_file)
+        return self._loads(self._read_config_text())
+
+    def _loads(self, text: str | None) -> Config:
+        """openwaf.yml text (None = no file: all defaults) validated, every rate limit without `collection` in the
+        file getting the collection it had in the last apply (ratestate keys) - the same everywhere (status,
+        previews, apply), so a hand-written rule keeps its counters and openwaf.yml is never rewritten for it.
+        Raises ConfigError."""
+        if text is None:
+            return Config()
+        return config.loads(text, self._stored_collections())
+
+    def _stored_collections(self) -> dict[str, str]:
+        """Counter key -> collection of the rate limits in the config last applied."""
+        return {key: collection for collection, key in ratestate.load(self.settings.state_dir).keys}
 
     def context(self) -> generator.Context:
         return generator.Context(
@@ -466,19 +467,12 @@ class Service:
             return f.read()
 
     def _load_for_apply(self) -> tuple[str | None, Config]:
-        """(Under the lock.) openwaf.yml for applying its rules. Rate limits without a stored `collection` (a config
-        edited by hand, or written by an older version) get one when the config is validated; it is saved right
-        away, so the next apply - after any further hand edit - finds it again and no counter moves. Assigning by a
-        hash of the name instead would need no write, but refuses names that fall into a full collection."""
+        """(Under the lock.) openwaf.yml for applying its rules. Rate limits without `collection` in the file (a rule
+        written by hand, or by an older version) get the one they had in the last apply (_loads); the apply stores
+        the collections it used in the rate state, so the next apply - after any further hand edit - finds them again
+        and no counter moves. openwaf.yml itself is not written."""
         text = self._read_config_text()
-        cfg = config.loads(text) if text is not None else Config()
-        self._save_collections(text, cfg)
-        return text, cfg
-
-    def _save_collections(self, text: str | None, cfg: Config) -> None:
-        if text is not None and _missing_collections(text):
-            config.save(cfg, self.settings.config_file)
-            log.info("rate limits: counter collections assigned and saved in %s", self.settings.config_file)
+        return text, self._loads(text)
 
     def _check_expected(self, text: str | None, files: dict[str, str] | None = None) -> None:
         """Under the lock, before a real change: openwaf.yml (apply: and the rules generated from it, which also
@@ -591,10 +585,10 @@ class Service:
             with guard:  # a preview reads openwaf.yml once and never waits for a running apply
                 old_text = self._read_config_text()
                 self._check_expected(old_text)
-                current = config.loads(old_text) if old_text is not None else Config()
+                current = self._loads(old_text)
                 data = config.to_dict(current)
                 summary = mutate(data)
-                new = config.parse(data)
+                new = config.parse(data, self._stored_collections())
                 if not self.dry_run:
                     self._prepare_key()
                 files = self.generate(new)
@@ -898,7 +892,7 @@ class Service:
     def validate(self, text: str | None = None) -> ValidateResult:
         """Validate openwaf.yml (or the given YAML text) and the rules generated from it. Raises OpError."""
         try:
-            cfg = config.loads(text) if text is not None else self.load()
+            cfg = self._loads(text) if text is not None else self.load()
             files = self.generate(cfg)
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
@@ -1152,12 +1146,11 @@ class Service:
         try:
             with self._locked():
                 text = self._read_config_text()
-                cfg = config.loads(text) if text is not None else Config()
+                cfg = self._loads(text)
                 self._prepare_key()
                 if self.expect is not None:  # what was previewed - generated the way the preview did
                     self._check_expected(text, self.generate(cfg, now=self._rate_clock()))
                 files = self.generate(cfg)
-                self._save_collections(text, cfg)  # see _load_for_apply
                 outcome = self._apply_files(files)
             result = outcome.as_dict()
             if not outcome.ok:
@@ -1176,7 +1169,7 @@ class Service:
         OpError for an invalid config."""
         text = self._read_config_text()
         try:
-            cfg = config.loads(text) if text is not None else Config()
+            cfg = self._loads(text)
             expected = {k: v.encode() for k, v in self.generate(cfg, now=self._rate_clock()).items()}
         except ConfigError as error:
             raise OpError("invalid config", {"errors": error.errors}) from None
@@ -1748,9 +1741,9 @@ class Service:
         temp file next to the key file first, the rules accepting it (and the previous key, during a rotation) are
         applied, and only then the file is renamed into place: when the engine rejects the rules, nothing changes;
         when the rename fails, the rules of the previous key are applied again. The previous key stays accepted for
-        OPENWAF_KEY_ROTATION_GRACE seconds (the plugin re-reads the file every 2 s), then the next apply drops it
-        (`openwaf serve` applies on its own). A key file that exists but is not a valid key (e.g. a mounted secret)
-        is never overwritten without `new`. Raises OpError."""
+        OPENWAF_KEY_ROTATION_GRACE seconds (the plugin re-reads the file every 2 s), then `openwaf serve` drops it on
+        its own (finish_key_rotation; without serve: the first apply after that time). A key file that exists but is
+        not a valid key (e.g. a mounted secret) is never overwritten without `new`. Raises OpError."""
         path = self.settings.engine_key_file
         result: dict[str, Any] = {"ok": False, "created": False, "rotated": False, "file": path}
         with self._locked():

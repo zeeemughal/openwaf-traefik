@@ -305,13 +305,16 @@ Made while building the backend (simplest secure option where the spec left a ch
   of rules removed recently; the backend remembers removed rules for 2 h (`ratestate`, longer than a window or a
   ban lives) and the generated rules delete their counters and `__expire_` variables when a client's collection is
   opened (deleting the counter alone leaves its expiry variable in the record). A collection is opened only when one of its rules
-  applies (custom rules must not initialise these collections). A rule's collection is stored in `openwaf.yml`
-  (`collection`): assigned to the least-full collection when the rule is created and kept from then on (also by
+  applies (custom rules must not initialise these collections). A rule's collection (`collection`) is assigned to
+  the least-full collection when the rule is created and kept from then on (also by
   `--replace`), so any names fit and enabling a rule never fails. Neither the position (removing a rule moved others
   to another collection, resetting their counters and lifting bans) nor a hash of the name (names falling into a
   full collection were refused, the real cap was ~20) worked (reviews of #13 and #15; e2e: a ban survives removing
-  four rules before it, also from a hand-edited config). Every apply path saves `openwaf.yml` under the lock when a
-  rule has no collection yet, so a hand-written rule keeps its slot - at the price of the file's comments. `ip` is left
+  four rules before it, also from a hand-edited config). CLI / MCP / REST changes save it in `openwaf.yml`; a rule
+  without one in the file (written by hand) gets the collection it had in the last apply - the `keys` of
+  `rate-removed.json`, (collection, key) of every rule applied - else the least-full one (`config.parse`,
+  `stored_collections`; every Service load uses it, so status, previews and apply agree). No apply path writes
+  `openwaf.yml` (#19: it dropped the file's comments). A lost state file reassigns such rules by file order once. `ip` is left
   to the CRS: with its default collections or a DoS plugin, CRS 901320 opens `ip` too, and when OpenWAF's
   before-file had opened it first, the CRS's initcol would be ignored and its variables would land in OpenWAF's
   record. Custom collection names (`initcol:foo=...`) are

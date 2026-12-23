@@ -557,27 +557,31 @@ def test_status_line_without_a_key(basic_config, capsys):
     assert "does not exist yet: the engine refuses every request" in out
 
 
-# review of #15, M1: a hand-edited openwaf.yml (or one from an older version) applied with `openwaf apply` must keep
-# every rule's counter collection across later hand edits
-def test_apply_saves_the_assigned_collections_for_hand_edits(basic_config, watcher):
+# review of #15, M1 / #19: a hand-edited openwaf.yml (or one from an older version) applied with `openwaf apply` must
+# keep every rule's counter collection across later hand edits - without openwaf.yml being rewritten (comments stay)
+def test_apply_keeps_hand_edit_collections_without_rewriting_the_file(basic_config, watcher):
     import yaml
 
     names = [f"rule{i}" for i in range(1, 13)] + ["stable"]
     with open(basic_config.config_file, "a") as f:  # written by hand: no collections
-        f.write(yaml.safe_dump({"rate_limits": [{"name": n, "limit": 5} for n in names]}))
+        f.write("# my note\n" + yaml.safe_dump({"rate_limits": [{"name": n, "limit": 5} for n in names]}))
+    with open(basic_config.config_file) as f:
+        written = f.read()
     svc(basic_config).apply()
     with open(basic_config.config_file) as f:
-        saved = yaml.safe_load(f)["rate_limits"]
-    assert all(r["collection"] for r in saved)
-    stable = next(r["collection"] for r in saved if r["name"] == "stable")
-    # by hand again: four rules before it removed, one added without a collection
-    with open(basic_config.config_file) as f:
-        edited = {**yaml.safe_load(f), "rate_limits": [*saved[4:], {"name": "new", "limit": 3}]}
+        assert f.read() == written  # not rewritten
+    before = {r["name"]: r["collection"] for r in svc(basic_config).rate_list()}
+    assert all(before.values())
+    # by hand again: four rules before it removed, one added
+    data = yaml.safe_load(written)
+    data["rate_limits"] = [*data["rate_limits"][4:], {"name": "new", "limit": 3}]
     with open(basic_config.config_file, "w") as f:
-        f.write(yaml.safe_dump(edited))
+        f.write(yaml.safe_dump(data))
+    assert {r["name"]: r["collection"] for r in svc(basic_config).rate_list()}["stable"] == before["stable"]
     svc(basic_config).apply()
+    after = {r["name"]: r["collection"] for r in svc(basic_config).rate_list()}
+    assert all(after[n] == before[n] for n in names[4:]) and after["new"]
     with open(basic_config.config_file) as f:
-        after = {r["name"]: r["collection"] for r in yaml.safe_load(f)["rate_limits"]}
-    assert after["stable"] == stable and all(after[r["name"]] == r["collection"] for r in saved[4:])
-    assert after["new"]  # assigned once, saved
+        assert "collection" not in f.read()
+    assert svc(basic_config).status()["rules_in_sync"]
     assert audit.tail(basic_config.audit_trail)[-1]["command"] == "apply"
