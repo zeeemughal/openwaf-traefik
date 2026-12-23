@@ -137,7 +137,7 @@
 {#if sites.error}<ErrorNote message={sites.error} />{/if}
 
 {#if sites.data}
-  {@const data = sites.data}
+  {const data = $derived(sites.data)}
   <section class="card">
     <h2>Configured sites</h2>
     <p class="muted">
@@ -230,9 +230,9 @@
           </thead>
           <tbody>
             {#each data.discovered as site (site.host)}
-              {@const labels = labelSummary(site)}
-              {@const open = expanded[site.host] ?? false}
-              <tr class:partial={site.inspected !== 'yes'}>
+              {const labels = $derived(labelSummary(site))}
+              {const open = $derived(expanded[site.host] ?? false)}
+              <tr class={{ partial: site.inspected !== 'yes' }}>
                 <td>
                   <a href={href('logs', '', { site: site.host })}><Breakable text={site.host} /></a>
                   {#if site.auto_domain}<Badge text="auto domain" />{/if}
@@ -244,12 +244,12 @@
                       tone="ok"
                     />
                   {:else if site.inspected === 'partial'}
-                    {@const names = [
+                    {const names = $derived([
                       ...site.uninspected_routers,
                       ...(site.uninspected_catch_all ?? []).map(
                         (c) => `${c.router} (${c.entrypoint}: ${c.reason})`,
                       ),
-                    ]}
+                    ])}
                     <Badge text="partial: {plural(names.length, 'router')} not inspected" tone="danger" />
                     <div class="muted small wrap">not inspected: {names.join(', ')}</div>
                   {:else if site.inspected === 'unknown'}

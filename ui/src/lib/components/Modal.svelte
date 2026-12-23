@@ -45,8 +45,7 @@
 </script>
 
 <dialog
-  class="modal"
-  class:wide
+  class={['modal', { wide }]}
   aria-modal="true"
   aria-labelledby={id}
   tabindex="-1"

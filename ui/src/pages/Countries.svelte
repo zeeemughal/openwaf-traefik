@@ -80,7 +80,7 @@
 </Notice>
 
 {#if config.data}
-  {@const c = config.data}
+  {const c = $derived(config.data)}
   <div class="grid top">
     <section class="card">
       <h2>Countries</h2>
@@ -116,7 +116,7 @@
 {/if}
 
 {#if status.data}
-  {@const s = status.data}
+  {const s = $derived(status.data)}
   <section class="card">
     <h2>Lists</h2>
     <p class="muted">
@@ -131,7 +131,7 @@
         <thead><tr><th>List</th><th>Status</th><th>Entries</th><th>Updated</th><th>Source</th></tr></thead>
         <tbody>
           {#each NAMES as name (name)}
-            {@const item = s.lists[name] ?? {}}
+            {const item = $derived(s.lists[name] ?? {})}
             <tr>
               <td><code>{name}</code></td>
               <td>
