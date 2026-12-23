@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import gzip
 import hashlib
-import json
 import http.server
+import json
 import os
 import shutil
 import socket
