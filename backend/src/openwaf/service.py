@@ -691,6 +691,7 @@ class Service:
             for name, item in out["lists"].items()
             if isinstance(item.get("refused"), dict)
         ]
+        out["warnings"] += [str(item["stale_hold"]) for item in out["lists"].values() if item.get("stale_hold")]
         try:
             cfg = self.load()
         except ConfigError as error:

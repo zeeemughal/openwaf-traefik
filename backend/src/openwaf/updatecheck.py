@@ -3,8 +3,8 @@
 Traefik release exists. It only TELLS the admin (status, CLI, REST, MCP, web UI) - it never downloads or installs
 anything.
 
-What is sent: one HTTPS GET to api.github.com (TLS verified, no redirects followed, 10 s each to connect and for the
-headers, one 10 s deadline for the body) with a generic User-Agent - no install id, host name, version, config,
+What is sent: one HTTPS GET to api.github.com (TLS verified, no redirects followed, one 10 s deadline for the whole
+request - DNS, connect, TLS, headers and body) with a generic User-Agent - no install id, host name, version, config,
 cookie or ETag. GitHub sees the server's IP address. `update_check: false` in openwaf.yml = no request at all.
 
 What is kept from the answer: only the version, after a strict check (`vX.Y.Z`), and the publication date when it is
@@ -29,13 +29,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .util import run_with_deadline
+
 log = logging.getLogger(__name__)
 
 REPO = "zeeemughal/openwaf-traefik"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases/tag/v"
 USER_AGENT = "openwaf-update-check"
-TIMEOUT = 10.0  # seconds for the whole request: connect, headers and the body
+TIMEOUT = 10.0  # seconds for the whole request: DNS, connect, TLS, headers and the body
 MAX_BYTES = 64 * 1024  # a real answer is ~20 KB; anything larger is refused
 CHUNK = 8192
 INTERVAL = 86400.0  # at most one request a day
@@ -105,9 +107,17 @@ def _read_capped(response: Any, cap: int, deadline: float) -> bytes:
 
 
 def https_get(url: str, headers: dict[str, str], timeout: float = TIMEOUT, cap: int = MAX_BYTES) -> Response:
-    """GET `url` over verified TLS, no redirects, body capped at `cap` bytes, the body read within `timeout` seconds
-    of the start. HTTP errors (403, 429, ...) come back as a Response; network / TLS problems raise. Tests pass their
-    own fetcher to UpdateCheck (and block this one)."""
+    """GET `url` over verified TLS, no redirects, body capped at `cap` bytes, the whole request (DNS lookup, connect,
+    TLS, headers, body) within `timeout` seconds: it runs in a worker the caller stops waiting for at the deadline
+    (util.run_with_deadline). HTTP errors (403, 429, ...) come back as a Response; network / TLS problems raise.
+    Tests pass their own fetcher to UpdateCheck (and block this one)."""
+    try:
+        return run_with_deadline(lambda: _get(url, headers, timeout, cap), timeout)
+    except TimeoutError:
+        raise CheckError("timed out") from None
+
+
+def _get(url: str, headers: dict[str, str], timeout: float, cap: int) -> Response:
     deadline = time.monotonic() + timeout
     tls = urllib.request.HTTPSHandler(context=ssl.create_default_context())  # verifies the certificate and host name
     opener = urllib.request.build_opener(_NoRedirect(), tls)

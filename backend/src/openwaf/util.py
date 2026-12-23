@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import re
+import threading
+from collections.abc import Callable
 
 # The only characters an IP / CIDR may contain (ASCII), checked before `ipaddress` parses it: `ipaddress` is lenient
 # about IPv6 scope ids (`%...`), which are never accepted here - they mean nothing to a WAF rule.
@@ -90,3 +93,50 @@ def bad_list_line(text: str) -> str | None:
 
 def list_text_ok(text: str) -> bool:
     return bad_list_line(text) is None
+
+
+def run_with_deadline[T](work: Callable[[], T], seconds: float) -> T:
+    """`work()` in a daemon thread; the caller waits at most `seconds` (TimeoutError after that). Bounds what no socket
+    timeout does: the DNS lookup, connect attempts across all addresses, a server that trickles its headers or body.
+    The abandoned worker ends by itself (its own socket timeouts and deadline check) - a server that trickles header
+    bytes can keep it alive longer, but its result is discarded: nothing it reads is used or written. Exceptions are
+    re-raised here."""
+    values: list[T] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            values.append(work())
+        except BaseException as error:  # handed to the caller as it is
+            errors.append(error)
+
+    thread = threading.Thread(target=run, name="openwaf-deadline", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise TimeoutError(f"timed out after {seconds:g} s")
+    if errors:
+        raise errors[0]
+    return values[0]
+
+
+def atomic_write(path: str, data: bytes) -> None:
+    """Replace `path` with `data` atomically and durably: a temp file in the same directory, fsync, rename, fsync of
+    the directory. A crash leaves the old or the new content, never a mix."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fsync_dir(directory)
+
+
+def fsync_dir(directory: str) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
