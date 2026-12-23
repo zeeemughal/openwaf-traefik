@@ -21,7 +21,12 @@ cannot read counts as matching), the host is affected on E when
 - every covering router on E could lose to R: Traefik tries routers by priority, the explicit `priority` or else the
   rule's length - R wins when its priority is higher or equal (equal = undefined order, counted).
 A rule mixing host and host-free branches (`Host(a) || PathPrefix(/x)`) is also treated as a router without a fixed
-host (its host-free branch takes requests for every host), except for its own hosts.
+host (its host-free branch takes requests for every host), except for its own hosts. A negated matcher is no host
+condition: `!Host(a)` serves every host but a, so it is a router without a fixed host and is not listed under a
+(`!HostRegexp(...)` likewise - never evaluated as the regex it negates).
+A router's OpenWAF middleware may come through a `chain` middleware: chains are resolved into their members as the
+scoping plan does (scoping.expand_chain), so such a router is inspected. A chain that cannot be resolved inspects
+nothing here (cautious: it is reported).
 An affected host is at most `partial` and lists {router, entrypoint, reason} in `uninspected_catch_all`. Traefik's
 own routers (provider `internal`: API, dashboard, ACME challenge, entrypoint redirections) are listed but do not
 count. Disabled routers serve nothing and do not count
@@ -34,7 +39,7 @@ import re
 import urllib.parse
 from typing import Any, TypedDict
 
-from . import labels, sites
+from . import apps, labels, scoping, sites
 from .config import Config
 from .discovery import ARG_RE, Discovered, hosts_from_rule
 from .util import norm_host
@@ -187,19 +192,41 @@ def covers_host(rule: str) -> bool:
     return bool(parts) and all(BARE_HOST_RE.fullmatch(part) for part in parts or [])
 
 
+def _requires_host(node: Any) -> bool:
+    """Does a parsed rule (apps.parse_rule) match only requests whose host a Host() or HostRegexp() names? A
+    negation never does: `!Host(a)` matches every host but a."""
+    if node[0] == "call":
+        return str(node[1]).lower() in ("host", "hostregexp") and bool(node[2])
+    if node[0] == "not":
+        return False
+    parts = [_requires_host(part) for part in node[1]]
+    return any(parts) if node[0] == "and" else all(parts)
+
+
+def _host_free(branch: str) -> bool:
+    try:
+        return not _requires_host(apps.parse_rule(branch))
+    except (apps.Ambiguous, RecursionError):  # cannot be read: by text, a negation counts as host-free
+        lower = branch.lower()
+        return "!" in branch or ("host(" not in lower and "hostregexp(" not in lower)
+
+
 def host_free_branches(rule: str) -> list[str] | None:
-    """`Host(a) || PathPrefix(/x)`: the branches without a Host condition, which match every host ([] when every
-    branch has one; None when the rule cannot be read - treated as matching every host)."""
+    """`Host(a) || PathPrefix(/x)`, `!Host(a)`: the branches without a Host condition, which match every host ([]
+    when every branch has one; None when the rule cannot be read - treated as matching every host). A negated host
+    is no host condition."""
     parts = branches(rule)
     if parts is None:
         return None
-    return [part for part in parts if "host(" not in part.lower() and "hostregexp(" not in part.lower()]
+    return [part for part in parts if _host_free(part)]
 
 
 def rule_kind(rule: str) -> str:
     """What a router without a fixed host matches: HostRegexp, path (PathPrefix / Path / PathRegexp only),
-    catch-all (no rule, PathPrefix(`/`)), other (headers, methods, client IPs, ...)."""
+    catch-all (no rule, PathPrefix(`/`)), other (headers, methods, client IPs, negations, ...)."""
     text = (rule or "").strip()
+    if "!" in text:  # a negation (`!Host(a)`, `!HostRegexp(...)`): never read as the host or path it negates
+        return "other"
     if "hostregexp(" in text.lower():
         return "HostRegexp"
     if not text or re.fullmatch(r"PathPrefix\(\s*[`\"]/[`\"]\s*\)", text, re.I):
@@ -269,8 +296,12 @@ def _router(
     key_sha1: str | None,
     used: dict[str, set[str]],
     own_ignored: dict[str, list[labels.Ignored]],
+    types: dict[str, dict[str, Any]],
 ) -> Router:
     chain_names = [str(m) for m in item.get("middlewares") or []]
+    # what Traefik runs: `chain` middlewares replaced by their members, as the scoping plan resolves them
+    # (scoping.inspected); an unresolvable chain stays as it is (not an OpenWAF middleware: cautious)
+    resolved, _complete = scoping.expand_chain(chain_names, types)
     router: Router = {
         "name": str(item.get("name", "")),
         "provider": str(item.get("provider", "")),
@@ -282,12 +313,12 @@ def _router(
         "mode": NOT_INSPECTED if known else UNKNOWN,
         "priority": priority(item),
     }
-    for name in chain_names:
+    for name in resolved:
         if name in middlewares:
             used.setdefault(name, set()).add(router["name"])
     if not known:
         return router
-    chain = labels.analyse(chain_names, middlewares, cfg.labels, key_sha1)
+    chain = labels.analyse(resolved, middlewares, cfg.labels, key_sha1)
     if chain is not None:
         router["labels"], own = _router_labels(chain, middlewares)
         if own:
@@ -368,16 +399,18 @@ def group(
     http_routers: list[dict[str, Any]] | None = None,
     tcp_routers: list[dict[str, Any]] | None = None,
     known: bool = True,
+    types: dict[str, dict[str, Any]] | None = None,
 ) -> Grouped:
     """Discovered routers (one entry per router and host, discovery.flatten) -> one site per host, sorted by host;
     the routers without a fixed host (from `http_routers`, every HTTP router as Traefik reports it), the TCP routers,
     and the OpenWAF middlewares with their options and how many routers use them. known=False: the middlewares
-    could not be read (every verdict is "unknown")."""
+    could not be read (every verdict is "unknown"). `types` (scoping.middleware_types): every middleware's type and a
+    chain's members - a router whose OpenWAF middleware comes through a `chain` is inspected."""
     modes = sites.site_modes(cfg)
     by_host: dict[str, list[Router]] = {}
     used: dict[str, set[str]] = {}
     own_ignored: dict[str, list[labels.Ignored]] = {}
-    args = (middlewares, known, cfg, modes, key_sha1, used, own_ignored)
+    args = (middlewares, known, cfg, modes, key_sha1, used, own_ignored, types or {})
     raw_by_name = {str(r.get("name", "")): r for r in http_routers or []}
     for item in found:
         host = norm_host(item.get("host"))
@@ -402,8 +435,9 @@ def group(
             continue  # a fixed host in every branch: grouped above
         router = _router(entry, "", *args)
         router["rule"] = rule
-        # Host(a) || PathPrefix(/x): the branch without a host takes requests for every host
-        router["kind"] = rule_kind(" || ".join(free) if free and hosts_from_rule(rule) else rule)
+        # Host(a) || PathPrefix(/x), HostRegexp(a) || !Host(b): the branches without a host take requests for every
+        # host - they decide the kind
+        router["kind"] = rule_kind(" || ".join(free) if free else rule)
         router["internal"] = router["provider"] == "internal" or router["name"].endswith("@internal")
         unhosted.append(router)
     unhosted.sort(key=lambda r: r["name"])

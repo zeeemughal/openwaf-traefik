@@ -1,6 +1,6 @@
 # Known limitations
 
-OpenWAF for Traefik is in early development (current release: 0.1.4). Read this page before you put it in front of
+OpenWAF for Traefik is in early development (current release: 0.1.5). Read this page before you put it in front of
 a real site. Items fixed in a release say so.
 
 !!! danger "Do not put OpenWAF in front of a WordPress site you edit"

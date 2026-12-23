@@ -489,3 +489,101 @@ def test_reviewer_probe_hostregexp_with_priority(basic_config, monkeypatch):
     found = sites_of(_sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}"))
     assert found["app.rx.test"]["inspected"] == "partial"
     assert found["other.test"]["inspected"] == "yes"
+
+
+# ------------------------------------------------------------------ #75: chains, #42: negated matchers
+CHAINED = [
+    *MIDDLEWARES,
+    {"name": "secure@file", "type": "chain", "chain": {"middlewares": ["redirect", "openwaf@file"]}},
+    {"name": "outer@file", "type": "chain", "chain": {"middlewares": ["secure"]}},  # a chain in a chain
+    {"name": "plain@file", "type": "chain", "chain": {"middlewares": ["redirect"]}},
+    {"name": "broken@file", "type": "chain"},  # members not reported: cannot be resolved
+    {"name": "other@file", "type": "plugin", "plugin": {"someplugin": {"x": "1"}}},
+]
+
+
+def test_75_a_router_inspected_through_a_chain_is_inspected(basic_config, monkeypatch):
+    """Review of #74 / #75: the sites view resolves `chain` middlewares like the scoping plan (scoping.expand_chain),
+    so a catch-all whose OpenWAF comes through a chain is not reported as an uninspected catch-all."""
+    routers = [
+        router("a@file", "Host(`a.example.com`)", ["websecure"], ["openwaf@file"]),
+        router("viachain@file", "HostRegexp(`^a\\.example\\.com$`)", ["web"], ["secure@file"]) | {"priority": 1},
+        router("nested@file", "PathPrefix(`/n`)", ["web"], ["outer@file"]),
+        router("b@file", "Host(`b.example.com`)", ["web"], ["outer@file"]),
+    ]
+    result = _sites(basic_config, monkeypatch, CHAINED, routers, "{stricter_only: true}")
+    found = sites_of(result)
+    assert found["a.example.com"]["inspected"] == "yes" and found["a.example.com"]["uninspected_catch_all"] == []
+    b = found["b.example.com"]
+    assert b["inspected"] == "yes" and b["routers"][0]["inspected_by"] == "openwaf@file"
+    assert b["routers"][0]["middlewares"] == ["outer@file"]  # as Traefik reports it
+    assert b["routers"][0]["mode"] == "block"
+    unhosted = {r["name"]: r for r in result["unhosted_routers"]}
+    assert unhosted["viachain@file"]["inspected"] is True and unhosted["nested@file"]["inspected"] is True
+    assert result["middlewares"]["openwaf@file"]["routers"] == 4
+
+
+@pytest.mark.parametrize("chain", ["plain@file", "broken@file", "other@file"])
+def test_75_a_chain_without_openwaf_is_still_reported(basic_config, monkeypatch, chain):
+    """Cautious: a chain without an OpenWAF middleware, a chain that cannot be resolved or another plugin is not
+    shown as inspected (the scoping plan, which must fail closed, treats the last two as maybe inspected)."""
+    routers = [
+        router("a@file", "Host(`a.example.com`)", ["websecure"], ["openwaf@file"]),
+        router("catch@file", "PathPrefix(`/`)", ["web"], [chain]),
+    ]
+    result = _sites(basic_config, monkeypatch, CHAINED, routers, "{stricter_only: true}")
+    a = sites_of(result)["a.example.com"]
+    assert a["inspected"] == "partial"
+    assert a["uninspected_catch_all"] == [
+        {"router": "catch@file", "entrypoint": "web", "reason": "no router on the entrypoint"}
+    ]
+
+
+def test_42_a_negated_host_is_not_a_fixed_host(basic_config, monkeypatch):
+    """Review of #41 (verified on Traefik v3.8.0): an uninspected `!Host(zzz.test)` serves every OTHER host - it is
+    a router without a fixed host, never listed under zzz.test."""
+    routers = [
+        router("site@file", "Host(`site.test`)", ["web"], ["openwaf@file"]),
+        router("neg@file", "!Host(`zzz.test`)", ["web"]) | {"priority": 1000},
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    found = sites_of(result)
+    assert "zzz.test" not in found
+    assert found["site.test"]["inspected"] == "partial"
+    assert found["site.test"]["uninspected_catch_all"] == [
+        {"router": "neg@file", "entrypoint": "web", "reason": "higher priority than site@file"}
+    ]
+    unhosted = {r["name"]: r for r in result["unhosted_routers"]}
+    assert unhosted["neg@file"]["kind"] == "other" and unhosted["neg@file"]["inspected"] is False
+
+
+@pytest.mark.parametrize(
+    ("rule", "listed_under", "kind"),
+    [
+        ("!Host(`zzz.test`)", [], "other"),
+        ("! Host(`zzz.test`)", [], "other"),
+        ("!(Host(`zzz.test`) || Host(`yyy.test`))", [], "other"),
+        ("!HostRegexp(`^site\\.test$`)", [], "other"),  # never evaluated as the regex it negates
+        ("HostRegexp(`^zzz\\.test$`) || !Host(`yyy.test`)", [], "other"),
+        ("Host(`zzz.test`) || !Host(`yyy.test`)", ["zzz.test"], "other"),
+        ("!PathPrefix(`/admin`)", [], "other"),
+    ],
+)
+def test_42_negated_matchers_take_other_hosts(basic_config, monkeypatch, rule, listed_under, kind):
+    routers = [
+        router("site@file", "Host(`site.test`)", ["web"], ["openwaf@file"]),
+        router("neg@file", rule, ["web"]) | {"priority": 1000},
+    ]
+    result = _sites(basic_config, monkeypatch, MIDDLEWARES, routers, "{stricter_only: true}")
+    found = sites_of(result)
+    assert sorted(set(found) - {"site.test"}) == listed_under
+    assert [c["router"] for c in found["site.test"]["uninspected_catch_all"]] == ["neg@file"]
+    assert {r["name"]: r for r in result["unhosted_routers"]}["neg@file"]["kind"] == kind
+
+
+def test_42_a_negation_next_to_a_fixed_host_keeps_the_host():
+    """`Host(a) && !PathPrefix(/x)` / `Host(a) && !Host(b)` match only host a."""
+    for rule in ("Host(`a.test`) && !PathPrefix(`/x`)", "Host(`a.test`) && !Host(`b.test`)"):
+        assert discovery.hosts_from_rule(rule) == ["a.test"], rule
+        assert hostgroups.host_free_branches(rule) == [], rule
+        assert not hostgroups.covers_host(rule), rule

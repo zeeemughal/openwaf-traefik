@@ -142,6 +142,7 @@ check "back to the e2e config" ow apply
 # The published CRS advisories GHSA-r5qm-vwh2-5phm (942190) and GHSA-xf3w-pvhr-9rj8 (932xxx): one argument whose
 # inspection took about 1 s (942190, 128 KiB at our match limit) and about 10 s (932xxx, 64 KiB) per request before
 # CRS 4.32.0. Timed at the engine (no plugin timeout in the way); the bound is generous for shared runners.
+# A time bound only: a fast 403 (e.g. from the match-limit rule) passes too; what it checks is the time.
 echo "== CPU cost of the published CRS 4.32.0 regex fixes"
 KEY=$(dc exec -T backend cat /engine-key/engine-key | tr -d '\r\n')
 python3 -c 'import json; print(json.dumps({"a": "exec x " * 18000}))' > run/cpu-942190.json
