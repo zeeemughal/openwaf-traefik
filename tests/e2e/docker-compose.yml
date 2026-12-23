@@ -41,7 +41,7 @@ services:
       - ./run/dynamic:/dynamic:ro
       - ../../plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin:ro
   waf:
-    image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011   # pinned: ModSecurity 2.9.15 + CRS 4.31.0, tested 2026-12-10
+    image: owasp/modsecurity-crs:apache@sha256:99e897a125017937227ff8ecbae4310aa63638a5e2bad36aab060cbb1edb2230   # pinned: ModSecurity 2.9.17 + CRS 4.32.0 (4.32.0-apache-202612220412)
     environment:
       - BACKEND=http://allow:80
       - PARANOIA=1

@@ -8,7 +8,7 @@
 # mounted, never the whole dynamic directory), and the middleware's engineKeyFile is the same file as Traefik sees it.
 services:
   openwaf-engine:
-    image: owasp/modsecurity-crs:apache@sha256:25128110a6000b4b8bc4990ee6cd6b3052f5454d947de9447a99b5c12f96e011  # ModSecurity 2.9.15 + CRS 4.31.0
+    image: owasp/modsecurity-crs:apache@sha256:99e897a125017937227ff8ecbae4310aa63638a5e2bad36aab060cbb1edb2230  # ModSecurity 2.9.17 + CRS 4.32.0 (4.32.0-apache-202612220412)
     restart: unless-stopped
     environment:
       - BACKEND=http://openwaf-allow:80
