@@ -33,7 +33,9 @@ Typical message: `Plugins are disabled because an error has occurred ... failed 
 plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
 
 Not a problem: one `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
-Traefik start (its internal router starts before the file provider has loaded).
+Traefik start. Traefik builds its internal ACME challenge router (on the `web` entrypoint, with the entrypoint's
+middlewares) from the internal provider before the file provider has loaded `openwaf@file`; once it has, the router
+works. No configuration avoids it - filter it out: `... | grep -v 'acme-http@internal'`.
 
 **Traefik keeps restarting** (`docker ps` shows `Restarting`, the log shows `Command error` /
 `http cannot be a standalone element`): an entrypoint's `http:` holds only an empty `middlewares:`, usually after

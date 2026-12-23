@@ -175,15 +175,15 @@ be loaded, every site answers 404** - keep the undo below at hand:
 
 ```sh
 docker restart dokploy-traefik
-docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # no plugin errors (see below)
+docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error' | grep -v 'acme-http@internal'   # empty output is good
 docker exec dokploy-traefik cat /plugins-storage/archives/state.json      # names traefik-openwaf v0.2.0
 ```
 
 Coming from the local plugin? See [Switch from the local plugin to the catalog](#switch-from-the-local-plugin-to-the-catalog).
 
-One `ERR` line is expected at every Traefik start and harmless: `middleware "openwaf@file" does not exist` for
-`routerName=acme-http@internal` (Traefik's internal router starts before the file provider has loaded). Anything
-else mentioning the plugin is a problem: see [Recovery](#recovery-all-sites-404).
+The second `grep` hides the one `ERR` line that is expected at every Traefik start and harmless: `middleware
+"openwaf@file" does not exist` for `routerName=acme-http@internal` (Traefik's internal router starts before the file
+provider has loaded). Anything else it prints is a problem: see [Recovery](#recovery-all-sites-404).
 
 !!! tip "Undo"
     Take the middleware off both entrypoints - remove `middlewares:` with its `- openwaf@file` line, and `http:` if
@@ -275,7 +275,7 @@ An install that uses the [local plugin](#fallback-local-plugin) moves to the cat
 
     ```sh
     docker restart dokploy-traefik
-    docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error'   # only the harmless acme-http line
+    docker logs --tail 50 dokploy-traefik 2>&1 | grep -i -E 'plugin|error' | grep -v 'acme-http@internal'   # empty output is good
     docker exec dokploy-traefik cat /plugins-storage/archives/state.json      # names traefik-openwaf v0.2.0
     docker exec openwaf-backend openwaf test
     ```

@@ -42,6 +42,20 @@ wafc ps                                                               # check: y
 
 The function lasts until you close the shell; define it again in a new one.
 
+!!! tip "Or store the files and profiles in `deploy/.env` once"
+    Docker Compose reads `COMPOSE_PROFILES` and `COMPOSE_FILE` from the `.env` file next to the compose files, so
+    every plain `docker compose` command in `deploy/` then uses the same set - also after `git checkout` of another
+    tag (`.env` is yours, not part of the repository). For example:
+
+    ```sh
+    COMPOSE_PROFILES=backend,ui
+    # only when you name more files than docker-compose.yml (separated by `:`), override file included:
+    # COMPOSE_FILE=docker-compose.yml:docker-compose.build.yml:docker-compose.override.yml
+    ```
+
+    Then `wafc() { docker compose "$@"; }`. A `-f` or `--profile` on the command line replaces the stored value
+    for that command.
+
 If the checkout belongs to root (for example cloned with `sudo git clone` into `/opt`), run the `git` commands with
 `sudo`, and if your user is not in the `docker` group, put `sudo` in the function too:
 `wafc() { sudo docker compose --profile backend "$@"; }`.
