@@ -44,6 +44,7 @@ from . import (
     autoupdate,
     collector,
     config,
+    countries,
     discovery,
     enginekey,
     engineprobe,
@@ -1844,7 +1845,7 @@ class Service:
         selected = list(names or lists.needed(cfg) or ["geo", *lists.ANON_SOURCES])
         expected = {selected[0]: expected_sha256} if accept_large_change else None
         downloaded = self.lists.update(selected, cfg.countries.database, force, accept_large_change, beyond_hard_cap,
-                                       expected)  # fmt: skip
+                                       expected, geo_watch=countries.watched(cfg))  # fmt: skip
         result: dict[str, Any] = {"ok": all("error" not in r for r in downloaded.values()), "lists": downloaded}
         # a new held update of a category in monitor mode changes its rules too (lists.MONITOR_HELD)
         held_used = [

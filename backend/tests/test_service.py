@@ -225,6 +225,22 @@ def test_lists_update_failure_raises(basic_config, monkeypatch):
     assert error.value.status == 502
 
 
+def test_lists_update_passes_the_countries_in_use(basic_config, monkeypatch):
+    from openwaf import lists
+
+    seen = {}
+
+    def update(self, names, *args, geo_watch=None, **kwargs):
+        seen["watch"] = geo_watch
+        return {name: {"updated": False} for name in names}
+
+    monkeypatch.setattr(lists.Lists, "update", update)
+    with open(basic_config.config_file, "a") as f:
+        f.write("countries: {mode: block, list: [CN]}\n")
+    assert svc(basic_config).lists_update(["geo"])["ok"]
+    assert seen["watch"] == (set(), {"CN"})
+
+
 # 0.1.4 L, point 4: a held update may be used by a category in monitor mode, never for blocking
 def test_monitor_uses_a_held_list_block_reverts_to_the_accepted_one(basic_config, watcher, monkeypatch):
     import gzip

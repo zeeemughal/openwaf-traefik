@@ -77,6 +77,24 @@ def effective(cfg: Config, site: str) -> Effective:
     return {"mode": setting.base_mode, "list": codes, "source": "site", "stale": False}
 
 
+def watched(cfg: Config) -> tuple[set[str], set[str]]:
+    """(countries some rule allows only, countries some rule blocks): the global rule and every site's rule - the
+    countries whose networks the generated rules use (a country can be in both). The country database update checks
+    these countries (lists.geo_problem)."""
+    allow: set[str] = set()
+    block: set[str] = set()
+    rules = [global_rule(cfg)]
+    for site in set(cfg.sites) | set(cfg.countries.sites):
+        rule = effective(cfg, site)
+        rules.append((rule["mode"], rule["list"]))
+    for mode, codes in rules:
+        if mode == "allow":
+            allow.update(codes)
+        elif mode == "block":
+            block.update(codes)
+    return allow, block
+
+
 def site_overrides(cfg: Config, sites: Iterable[str]) -> dict[str, Effective]:
     """{site: effective} for the sites whose effective rule differs from the global rule."""
     global_mode, global_codes = global_rule(cfg)

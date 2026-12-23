@@ -107,7 +107,31 @@ Before a new list is used, OpenWAF checks it:
       apply at once, within the 30-day budget; the rest only when no hold has happened for 30 days. The day's normal
       churn still applies.
 
-    For the country database: more than 10% of the IPv4 addresses moved to other countries.
+    For the country database (the same checks as OpenWAF for aaPanel), a new database from the same source is held
+    when:
+
+    - it has less than half or more than twice the ranges of the database in use,
+    - more than 10% of all IPv4 addresses change country, or more than 5% compared with the database in use 30
+      days ago,
+    - a country your rules use changes too much: a country on an **allow-only** rule *loses*, or a country on a
+      **block** rule *gains*, more than 10% of its IPv4 addresses (20% compared with 30 days ago) **and** at least
+      65,536 of them. Losses and gains are counted on the ranges themselves, so two countries swapping ranges of the
+      same size count as a loss and a gain, not as no change,
+    - a country on a block rule gains a `/8` or more at once, or two `/8`s or more within 30 days, whatever its size.
+
+    "The countries your rules use" are all countries of the global rule and of every site's rule, blocked or
+    allowed (a country can be both). A country that you add to a rule is checked from the next download on, also
+    against the database in use 30 days ago: if it changed a lot in that time while no rule used it, the next update
+    is held - review it, or it applies by itself once the copy from before the change is more than 30 days old
+    (copies are kept at most once a week). The first download and a switch of the source (user-country / DB-IP)
+    are not compared with anything: the two sources differ by design, and switching is your choice.
+
+    The limits are calibrated on user-country (75 daily versions, June - December 2026) and DB-IP (22 monthly
+    versions, February 2025 - December 2026). For countries of a million addresses or more, one update removed less
+    than 1% (99% of the updates); real outliers were VG -73% and SC -57% (user-country) and GB -27% (DB-IP, one
+    month). Expect about one held update per country in use per thousand days on user-country (all in very small
+    offshore registrations) and about one in 170 months on DB-IP. A DB-IP release once added 3.1 `/8`s to the US: a
+    block rule with such a country holds that release for review.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
 datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27
@@ -174,8 +198,13 @@ To look at it or apply it now:
     adds more - after a reorganisation of the source - needs one more explicit flag: `--accept-large-change NAME
     --beyond-hard-cap --sha256 HEX` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
     show what it changes first ("IPv6: added 2 x /20 ..."); it applies only the held list's exact bytes (same
-    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary. A held
-    country database is accepted only for the same version.
+    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary.
+
+    A held **country database** works the same way: its download is kept in `lists/geo.refused.txt` with its SHA-256
+    (`openwaf lists update geo --accept-large-change --sha256 <the full SHA-256>`). Accepting builds exactly that
+    download - nothing is downloaded again - and only while the source in use is the one it was held for. It starts
+    the 30-day budget afresh. A country database held by 0.1.5 or older (recorded by its version, without a kept
+    download) is shown as a hold with nothing to accept; the next download is checked again.
 
     !!! note "Stuck since the 2026 X4BNet reorganisations"
         The X4BNet datacenter list added more IPv6 than the hard limit twice in 2026 (IPv6 added in August: about 1.6

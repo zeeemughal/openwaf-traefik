@@ -326,9 +326,10 @@ def test_geo_refuses_countries_swapped(settings, net, monkeypatch):
     lst = lists.Lists(settings.data_dir)
     assert lst.update(["geo"], geo_source="user")["geo"]["updated"]
     swapped = user_csv(4).replace(",GB", ",XX").replace(",RU", ",GB").replace(",XX", ",RU")  # same ranges, swapped
-    with pytest.raises(lists.ChangeRefused, match="changed country") as refused:
+    with pytest.raises(lists.ChangeRefused, match="768 of 768 IPv4 addresses changed country") as refused:
         lst.build_geo(swapped, min_ranges=10, previous=49, version="2026-12-10")
-    assert refused.value.digest == "2026-12-10" and lst.geo_nets("RU") == ["198.51.102.0/24"]
+    assert refused.value.digest == hashlib.sha256(swapped.encode()).hexdigest() and refused.value.text == swapped
+    assert refused.value.version == "2026-12-10" and lst.geo_nets("RU") == ["198.51.102.0/24"]
     assert lst.build_geo(swapped, min_ranges=10, previous=49, accept_large_change=True) == (48, 2)
 
 
@@ -1100,3 +1101,191 @@ def test_a_non_finite_not_aged_neither_crashes_nor_widens(tor, damage):
     assert "only 10 entries" in lst.update(["tor"])["tor"]["error"]
     serve([*BASE, "25.0.0.0/8", "28.0.0.0/9"])
     assert "for a list in use 1 day old" in lst.update(["tor"])["tor"]["error"]
+
+
+# ---------------------------------------------------------------- 0.1.6: country database checks per country in use
+def rows(code: str, octet: int, n: int, eol: str = "\n") -> str:
+    """`n` consecutive /24 rows of `code` from <octet>.0.0.0."""
+    return "".join(f"{octet}.{i // 256}.{i % 256}.0,{octet}.{i // 256}.{i % 256}.255,{code}{eol}" for i in range(n))
+
+
+FILLER = rows("US", 20, 4000)  # a large country no rule uses (1,024,000 addresses)
+GB = ({"GB"}, set())  # GB on an allow-only rule
+GB_BLOCKED = (set(), {"GB"})
+
+
+@pytest.fixture
+def geo(settings, monkeypatch):
+    """(Lists, run(csv, watch, days=1), clock): run serves `csv` as a new user-country version `days` later."""
+    monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
+    clock = Clock(monkeypatch)
+    served = {"csv": ""}
+
+    def fake(url, method="GET", timeout=0):
+        headers = {"Last-Modified": time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(clock.now))}
+        if method == "HEAD" or "ipv6" in url:
+            return b"", headers
+        body = served["csv"].encode()
+        return (gzip.compress(body) if "dbip" in url else body), headers
+
+    monkeypatch.setattr(lists, "http_get", fake)
+    lst = lists.Lists(settings.data_dir)
+
+    def run(csv, watch=(set(), set()), days=1.0, source="user"):
+        clock.days(days)
+        served["csv"] = csv
+        return lst.update(["geo"], geo_source=source, geo_watch=watch)["geo"]
+
+    return lst, run, clock
+
+
+def gb_addresses(lst) -> int:
+    return lists._size(lists._intervals(lst.geo_nets("GB"), 4))
+
+
+def test_geo_first_download_and_a_source_switch_are_never_held(geo):
+    lst, run, _clock = geo
+    assert run(FILLER + rows("GB", 81, 2000), GB)["updated"]
+    assert len(lst._snapshots("geo")) == 1  # the first copy for the 30-day budget
+    assert run(FILLER + rows("GB", 81, 100), GB, source="dbip")["updated"]  # another source: not compared
+    assert lst.state()["geo"]["source"] == "dbip" and gb_addresses(lst) == 100 * 256
+    assert len(lst._snapshots("geo")) == 1  # a new baseline: the history starts again
+
+
+def test_geo_a_country_on_an_allow_rule_losing_much_is_held(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    assert run(FILLER + rows("GB", 81, 1900), GB)["updated"]  # -5%: normal
+    held = FILLER + rows("GB", 81, 1500)
+    result = run(held, GB)  # -21%
+    held += "\n"  # the download: the IPv4 and the (here empty) IPv6 file
+    assert result.get("held") and "GB (on an allow-only rule) loses 102,400 of its 486,400" in result["error"]
+    refused = lst.state()["geo"]["refused"]
+    assert refused["sha256"] == hashlib.sha256(held.encode()).hexdigest() and refused["version"]
+    assert gb_addresses(lst) == 1900 * 256  # the database in use is kept
+    with open(lst.refused_path("geo"), newline="") as f:
+        assert f.read() == held  # kept for review
+    assert lst.summary()["geo"]["refused"]["problem"].startswith("GB (on an allow-only rule)")
+    assert run(held[:-1], (set(), set()))["updated"]  # GB no longer in use: applied, the hold ends
+    assert "refused" not in lst.state()["geo"] and not os.path.exists(lst.refused_path("geo"))
+
+
+def test_geo_small_countries_need_an_absolute_change_too(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 100), GB)
+    assert run(FILLER + rows("GB", 81, 60), GB)["updated"]  # -40%, but only 10,240 addresses
+
+
+def test_geo_a_blocked_country_gaining_much_is_held_and_accept_builds_the_held_download(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 1000), GB_BLOCKED)
+    held = FILLER + rows("GB", 81, 1300, eol="\r\n")  # CRLF: the held file round-trips exactly
+    assert "GB (on a block rule) gains 76,800" in run(held, GB_BLOCKED)["error"]
+    sha = lst.state()["geo"]["refused"]["sha256"]
+    assert lst.summary()["geo"]["refused"]["sha256"] == sha
+    wrong = lst.update(["geo"], accept_large_change=True, expected_sha256={"geo": "ab" * 32})["geo"]
+    assert "changed since you reviewed it" in wrong["error"] and gb_addresses(lst) == 1000 * 256
+    result = accept(lst, "geo", geo_source="user")["geo"]  # builds geo.refused.txt: nothing is downloaded
+    assert result["updated"] and result["note"] == f"accepted sha256 {sha}" and gb_addresses(lst) == 1300 * 256
+    assert "refused" not in lst.state()["geo"] and not os.path.exists(lst.refused_path("geo"))
+    assert len(lst._snapshots("geo")) == 1  # the 30-day budget starts again from the accepted database
+
+
+def test_geo_accept_refused_for_a_changed_held_file_or_another_source(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 1000), GB_BLOCKED)
+    run(FILLER + rows("GB", 81, 1300), GB_BLOCKED)
+    assert "held" in lst.state()["geo"]["refused"]["reason"]
+    assert "the country database source was switched" in accept(lst, "geo", geo_source="dbip")["geo"]["error"]
+    with open(lst.refused_path("geo"), "a") as f:
+        f.write("1.0.0.0,1.255.255.255,GB\n")
+    assert "nothing is held to accept any more" in accept(lst, "geo", geo_source="user")["geo"]["error"]
+    assert gb_addresses(lst) == 1000 * 256
+
+
+def test_geo_a_slow_shift_is_held_by_the_30_day_budget(geo):
+    lst, run, _clock = geo
+    n = 2000
+    run(FILLER + rows("GB", 81, n), GB)
+    for day in range(1, 11):
+        n = int(n * 0.91)  # just under 10% a day: never held by the per-update rule
+        result = run(FILLER + rows("GB", 81, n), GB)
+        if result.get("held"):
+            break
+    assert "compared with 30 days ago" in result["error"] and day <= 3
+
+
+def test_geo_a_large_blocked_country_cannot_gain_a_slash8_at_once(geo):
+    _lst, run, _clock = geo
+    big = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.255.255.255,CN\n"  # 12 /8s
+    run(FILLER + big, (set(), {"CN"}))
+    result = run(FILLER + big + "50.0.0.0,50.255.255.255,CN\n", (set(), {"CN"}))  # +1 /8: 8%, but a /8
+    assert "CN (on a block rule) gains 16,777,216 IPv4 addresses (/8)" in result["error"]
+
+
+def test_geo_an_equal_size_swap_between_countries_is_counted_16(geo):
+    lst, run, _clock = geo
+    filler = rows("US", 20, 16000)  # 4M addresses: the swap below moves 3.7% of all IPv4
+    before = filler + rows("GB", 81, 300) + rows("RU", 82, 300)
+    swapped = filler + rows("RU", 81, 300) + rows("GB", 82, 300)
+    run(before, GB)
+    old = lists._geo_v4(os.path.join(lst.geo_dir, "cc"))
+    new = {**old, "GB": old["RU"], "RU": old["GB"]}
+    assert lists._countries_moved(old, new) == (153600, 4249600)  # counted range by range, not from the totals
+    result = run(swapped, ({"GB"}, {"RU"}))
+    assert "GB (on an allow-only rule) loses 76,800 of its 76,800" in result["error"]
+    assert "RU (on a block rule) gains 76,800" in lists.geo_problem(old, new, (set(), {"RU"}), old)
+    assert lists.geo_problem(old, new, (set(), set()), old) == ""  # unused countries: under the 10% / 5% limits
+
+
+def test_geo_a_country_added_to_a_rule_is_checked_against_30_days_ago(geo):
+    """A country no rule used lost 30% (applied, nothing watched it). Once a rule uses it, the 30-day budget sees that
+    change: the next update is held, until the copy from before the change is more than 30 days old (or an
+    accept)."""
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000))
+    assert run(FILLER + rows("GB", 81, 1400))["updated"]  # GB not in use: applied
+    now = FILLER + rows("GB", 81, 1401)
+    assert "GB (on an allow-only rule) loses" in run(now, GB)["error"]  # (30%, compared with 30 days ago)
+    assert "compared with 30 days ago" in lst.state()["geo"]["refused"]["problem"]
+    assert run(now, GB, days=7).get("held")  # a copy of the database in use is kept (weekly), also while held
+    assert run(now, GB, days=24).get("held")  # that copy is not 30 days old yet
+    assert run(now, GB, days=7)["updated"]  # now it is: the update applies by itself
+    assert gb_addresses(lst) == 1401 * 256
+
+
+def test_geo_a_damaged_history_holds(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    for _when, path in lst._snapshots("geo"):
+        with open(path, "wb") as f:
+            f.write(b"not gzip")
+    assert "are not readable (the 30-day budget)" in run(FILLER + rows("GB", 81, 1999), GB)["error"]
+
+
+def test_geo_a_hold_from_0_1_5_is_shown_as_stale(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    state = lst.state()
+    state["geo"]["refused"] = {"time": 1, "since": 1, "reason": "x", "sha256": "2026-12-10"}  # its version, no file
+    lst._save_state(state)
+    summary = lst.summary()["geo"]
+    assert "refused" not in summary and "nothing to accept" in summary["stale_hold"]
+    result = lst.update(["geo"], accept_large_change=True, expected_sha256={"geo": "2026-12-10"})["geo"]
+    assert "nothing is held to accept any more" in result["error"]
+
+
+def test_watched_countries_are_the_union_of_every_rule():
+    from openwaf import config, countries
+
+    cfg = config.loads(
+        "countries:\n"
+        "  mode: block\n"
+        "  list: [CN]\n"
+        "  sites:\n"
+        "    a.example.com: {setting: own, own_mode: allow, own_list: [GB, CN]}\n"
+        "    b.example.com: {setting: changes, base_mode: block, add: [RU]}\n"
+        "    c.example.com: {setting: off}\n"
+    )
+    assert countries.watched(cfg) == ({"GB", "CN"}, {"CN", "RU"})
+    assert countries.watched(config.Config()) == (set(), set())
