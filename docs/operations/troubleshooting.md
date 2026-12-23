@@ -35,7 +35,7 @@ plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin/.traefik.yml`.
 Not a problem: one `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 Traefik start. Traefik builds its internal ACME challenge router (on the `web` entrypoint, with the entrypoint's
 middlewares) from the internal provider before the file provider has loaded `openwaf@file`; once it has, the router
-works. No configuration avoids it - filter it out: `... | grep -v 'acme-http@internal'`.
+works. We found no Traefik setting that keeps entrypoint middlewares off its internal routers - filter it out: `... | grep -v 'acme-http@internal'`.
 
 **Traefik keeps restarting** (`docker ps` shows `Restarting`, the log shows `Command error` /
 `http cannot be a standalone element`): an entrypoint's `http:` holds only an empty `middlewares:`, usually after
