@@ -383,7 +383,8 @@ def _rule_number(message: Message | dict[str, Any]) -> int | None:
 
 def _inbound_crs_rule(message: Message | dict[str, Any]) -> bool:
     """A CRS request rule: the ones the inbound anomaly score adds up (`score` in classify)."""
-    return _rule_number(message) in INBOUND_CRS_IDS
+    number = _rule_number(message)
+    return number is not None and number in INBOUND_CRS_IDS  # `None in range` would scan the whole range
 
 
 def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, str, str, str, int, str, str]:

@@ -84,6 +84,13 @@ wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already pri
 docker exec openwaf-backend openwaf apply          # regenerate the rules with the new backend
 ```
 
+Update the images and the checkout together, with the commands above: the backend's rules and the engine's settings
+in `deploy/docker-compose.yml` belong to the same release. For example, the backend blocks requests the engine could
+not fully inspect, and the compose file sets the engine's regex limit those rules expect
+(`MODSEC_PCRE_MATCH_LIMIT=1000000`): a newer backend image with an older compose file (`100000`) blocks ordinary posts
+from about 50 KB with `403` "Not fully inspected". Check with
+`wafc exec openwaf-engine printenv MODSEC_PCRE_MATCH_LIMIT` (`1000000`, or the value you set in `.env`).
+
 Following a branch instead of release tags (not recommended)? After `git checkout <branch>`, run
 `git pull --ff-only` to get its latest commits.
 

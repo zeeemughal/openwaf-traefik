@@ -40,7 +40,7 @@ HEADER = "X-OpenWAF-Key"
 KEY_RE = re.compile(r"\A[A-Za-z0-9_-]{32,128}\Z", re.ASCII)  # same as the plugin's engineKeyRe
 
 
-_reported: set[tuple[str, float]] = set()  # (path, mtime) of invalid key files already logged
+_reported: dict[str, float] = {}  # path -> mtime of the invalid key file last logged (one entry per path)
 
 
 def read(path: str) -> str:
@@ -62,8 +62,8 @@ def read(path: str) -> str:
 
 
 def _report(path: str, stamp: float, problem: str) -> None:
-    if (path, stamp) not in _reported:
-        _reported.add((path, stamp))
+    if _reported.get(path) != stamp:
+        _reported[path] = stamp
         log.error("engine key %s: %s - the engine refuses requests with it", path, problem)
 
 

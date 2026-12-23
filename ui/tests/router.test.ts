@@ -75,5 +75,8 @@ describe('visible', () => {
     expect(visible('/admin\u202e/gpj.exe')).toBe('/admin\\u{202e}/gpj.exe');
     expect(visible('a\u200bb\u0000c')).toBe('a\\u{200b}b\\u{0000}c');
     expect(visible('plain /path?q=1 \u00fc')).toBe('plain /path?q=1 \u00fc');
+    expect(visible('a\u00adb\u061cc\u2028d')).toBe('a\\u{00ad}b\\u{061c}c\\u{2028}d');
+    expect(visible('a\u3164b\ufffac\u180ed')).toBe('a\\u{3164}b\\u{fffa}c\\u{180e}d');
+    expect(visible('x\u{e0041}y')).toBe('x\\u{e0041}y'); // a tag character: one escape, not two halves
   });
 });

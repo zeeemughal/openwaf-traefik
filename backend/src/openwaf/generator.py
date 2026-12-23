@@ -75,7 +75,13 @@ SCRIPT_EXTENSIONS = ("php", "php3", "php4", "php5", "php7", "php8", "phtml", "ph
 STATIC_RX = r"\.(?:" + "|".join(STATIC_EXTENSIONS) + ")$"
 SCRIPT_SEGMENT_RX = r"\.(?:" + "|".join(SCRIPT_EXTENSIONS) + r")\.*/"  # trailing dots: Windows drops them
 # %: still encoded after decoding (encoded twice); whitespace, ':', control characters (Windows / IIS drop or read them)
-NOT_STATIC_RX = SCRIPT_SEGMENT_RX + r"|;|%|[\x00-\x20\x7f:]"
+# - also the non-ASCII ones the plugin refuses (Go's unicode.IsSpace / IsControl), as the UTF-8 bytes the engine sees:
+# C1 controls and U+00A0 (C2 80-A0), U+1680, U+2000-200A, U+2028, U+2029, U+202F, U+205F, U+3000
+NOT_STATIC_RX = (
+    SCRIPT_SEGMENT_RX
+    + r"|;|%|[\x00-\x20\x7f:]"
+    + r"|\xc2[\x80-\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
+)
 # Counter value of an episode already logged: above every limit (at most 1000000) plus any number of requests counted
 # at the same time. Parallel requests that all find the counter over the limit each set it; ModSecurity merges their
 # changes (about RATE_SENTINEL each) into one sum, which must stay a valid 32-bit value: 2^31 / 1100000 = more than

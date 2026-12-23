@@ -400,6 +400,9 @@ def test_actor_keeps_distinct_users_apart(basic_config, watcher):
         c.put("/api/mode", headers={**H, "Remote-User": user}, json={"mode": "monitor"})
     actors = [e["actor"] for e in audit.tail(basic_config.audit_trail)[-2:]]
     assert actors == ["a_at_lice.com@testclient", "al_at_ice.com@testclient"]
+    # #21: cut to 64 characters before "@" becomes "_at_", so the cut never splits "_at_"
+    c.put("/api/mode", headers={**H, "Remote-User": "x" * 63 + "@y"}, json={"mode": "block"})
+    assert audit.tail(basic_config.audit_trail)[-1]["actor"] == "x" * 63 + "_at_@testclient"
 
 
 # review of #13 (2), N5: the UI polls status - the Traefik API is asked for the label check at most once a minute

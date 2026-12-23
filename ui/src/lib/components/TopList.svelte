@@ -2,6 +2,7 @@
 <!-- A "top N" table with a proportional bar (labels come from logs: text only, links built with href()). -->
 <script lang="ts" module>
   import { href } from '../router.svelte';
+  import { visible } from '../format';
 
   export interface TopRow {
     label: string;
@@ -15,13 +16,15 @@
 <script lang="ts">
   let { title, rows }: { title: string; rows: TopRow[] } = $props();
   const max = $derived(Math.max(1, ...rows.map((r) => r.count)));
+  // labels come from logs: invisible / direction-changing characters shown as escapes
+  const shown = $derived(rows.map((r) => ({ ...r, label: visible(r.label), sub: r.sub && visible(r.sub) })));
 </script>
 
 <section class="card">
   <h2>{title}</h2>
   {#if rows.length}
     <ol>
-      {#each rows as row, i (i)}
+      {#each shown as row, i (i)}
         <li>
           <div class="text">
             {#if row.link}<a href={href(...row.link)}>{row.label}</a>{:else}<span>{row.label}</span>{/if}

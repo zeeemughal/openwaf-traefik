@@ -332,9 +332,11 @@ def test_static_file_lists_match_the_shared_fixture():
     assert list(generator.STATIC_EXTENSIONS) == fixture["static_extensions"]
     assert list(generator.SCRIPT_EXTENSIONS) == fixture["script_extensions"]
 
-    def static(path):
-        lowered = path.lower()
-        return bool(re.search(generator.STATIC_RX, lowered)) and not re.search(generator.NOT_STATIC_RX, lowered)
+    def static(path):  # on the UTF-8 bytes, like the engine (PCRE without UTF mode)
+        lowered = path.lower().encode()
+        return bool(re.search(generator.STATIC_RX.encode(), lowered)) and not re.search(
+            generator.NOT_STATIC_RX.encode(), lowered
+        )
 
     assert [p for p in fixture["not_static"] if static(p)] == []
     assert [p for p in fixture["static"] if not static(p)] == []
