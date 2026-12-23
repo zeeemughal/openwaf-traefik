@@ -33,8 +33,8 @@ updates:
     ignore:   # TypeScript majors need svelte-check / typescript-eslint support first (7.0 broke npm ci, PR #51)
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
-  - package-ecosystem: docker-compose   # all compose files there, incl. docker-compose.ui.yml; keep HELPER_IMAGE in
-    directories: [/tests/e2e, /deploy]   # tests/e2e/lib.sh in step with the e2e nginx pin by hand (not a compose file)
+  - package-ecosystem: docker-compose   # all compose files there, incl. docker-compose.ui.yml (the e2e helper
+    directories: [/tests/e2e, /deploy]   # service too: every image the e2e scripts run is pinned in a compose file)
     schedule: {interval: weekly}
     # nginx: odd minors (1.31, 1.33, ...) are the mainline line; we stay on stable (even minors, digest-pinned).
     # Digest refreshes of the pinned stable tag still come through; the yearly move to the next stable (1.32 in

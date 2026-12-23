@@ -25,6 +25,9 @@ yes 'openwaf e2e upload payload 0123456789' | head -c 12000000 > run/12mb.bin
 expect "5 MB upload (curl sends Expect)" 200 $H -X POST -F "file=@run/5mb.bin" "$U/upload"
 expect "12 MB upload capped"         413 $H -X POST -F "file=@run/12mb.bin" "$U/upload"
 expect "bare entrypoint (no WAF)"    200 $H "$BARE/$SQLI_QS"
+allow_server() { dc exec -T neighbour wget -q -S -O /dev/null http://allow/ 2>&1 | tr -d '\r' | sed -n 's/^ *Server: //p'; }
+check "the allow container (on the Traefik network) names no nginx version: Server: $(allow_server)" \
+  test "$(allow_server)" = nginx
 
 echo "== request body limits (the engine image's defaults: 128 KiB for bodies without files; plugin: 10 MiB)"
 json_body() { # BYTES FILE - a JSON document of exactly BYTES bytes with a few keys (an article / editor save)

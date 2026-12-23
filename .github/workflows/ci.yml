@@ -108,10 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - name: End-to-end (Traefik + plugin + official OWASP CRS image + backend)
-        run: tests/e2e/test.sh
-      - name: Logs on failure
-        if: failure()
-        run: cd tests/e2e && docker compose logs --tail 100
+        run: tests/e2e/test.sh   # prints the containers' logs itself on a failure, before it stops the stack
   ui:
     # web UI: eslint + prettier, svelte-check (types), vitest (API client, stores, components, XSS), production build
     runs-on: ubuntu-latest
@@ -156,10 +153,7 @@ jobs:
         working-directory: ui
         run: npm run layout
       - name: UI end-to-end
-        run: tests/e2e/ui-test.sh
-      - name: Logs on failure
-        if: failure()
-        run: cd tests/e2e && COMPOSE_FILE=docker-compose.yml:docker-compose.ui.yml docker compose logs --tail 100
+        run: tests/e2e/ui-test.sh   # prints the containers' logs itself on a failure, before it stops the stack
       - name: Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

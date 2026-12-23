@@ -127,6 +127,7 @@ echo "== rate limits"
 backend_config openwaf.yml
 check "rate add (3 per 10 s, /rl-e2e/, app.localhost)" \
   ow rate add --name e2e-block --limit 3 --window 10 --site $A --path /rl-e2e/
+episode_start=$(date +%s) # the episode's events: from here on, URI /rl-e2e/ (no earlier event of the site counts)
 codes=""
 for _ in 1 2 3 4 5 6; do codes="$codes $(http_code -H "Host: $A" "$U/rl-e2e/x")"; done
 check "3 allowed, then 429:$codes" test "$codes" = " 200 200 200 429 429 429"
@@ -140,11 +141,25 @@ expect "static files are not counted"                   200 $A "$U/rl-e2e/a.css"
 expect "a ;-suffix is not a static file (Tomcat / Spring path parameter)" 429 $A "$U/rl-e2e/x;.css"
 expect "nor a script with a path after it (PATH_INFO)"   429 $A "$U/rl-e2e/x.php/a.css"
 expect "the limit is per site"                          200 $MON "$U/rl-e2e/x"
-one_event() {
+episode_events() { # the stored Rate limit events of this episode (after a collect), one line each
   ow collect >/dev/null
-  test "$(ow --json logs --site $A --action blocked --hours 1 --limit 100 | jq '[.[] | select(.category == "Rate limit")] | length')" = 1
+  ow --json logs --site $A --action blocked --hours 1 --limit 500 | jq -r --argjson t "$episode_start" \
+    '.[] | select(.category == "Rate limit" and .ts >= $t and (.uri | startswith("/rl-e2e/"))) |
+     "\(.ts) \(.rule_id) \(.status) \(.uri)"'
 }
-check "one log event per episode (category Rate limit)" one_event
+# The engine writes an audit log entry after it answered, and the collector stores only what is in the file: poll
+# until the episode's event is stored, then once more after the collector's interval (3 s) and a margin - a second
+# event of the same episode would be in the log by then. The 429 checks above prove the episode did not restart.
+episode_seen=""
+for _ in $(seq 1 10); do
+  episode_seen=$(episode_events)
+  [ -n "$episode_seen" ] && break
+  sleep 1
+done
+sleep 4
+episode_seen=$(episode_events)
+check "one log event per episode (category Rate limit): $(grep -c . <<< "$episode_seen") - ${episode_seen//$'\n'/; }" \
+  test "$(grep -c . <<< "$episode_seen")" = 1
 sleep 11
 expect "released after the window"                      200 $A "$U/rl-e2e/x"
 check "rate add count rule (1 per 10 s, /rl-count/)" \
