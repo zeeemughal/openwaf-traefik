@@ -103,6 +103,42 @@ check "phase-1 rule over the PCRE limit, monitor mode: the limit was hit" test "
 check "phase-1 rule over the PCRE limit, monitor mode: logged by 4100006" matched "$e" 4100006
 check "phase-1 rule over the PCRE limit, monitor mode: 200005 removed" not_matched "$e" 200005
 
+# the other ways a request is in monitor mode or not inspected (#32): the global mode, a per-app label, a site
+# switched off, the URL allowlist
+echo "== PCRE limits: global monitor, label monitor, site off, URL allowlist"
+trip() { # NAME EXPECTED_STATUS HOST URL - the over-the-limit body; then the audit entry is in $e
+  expect "$1" "$2" "$3" -H "Content-Type: application/json" --data-binary @run/pcre-trip.json "$4"
+  e=$(audit_entry "${4##*/pcre/}")
+}
+printf 'mode: monitor\n' > run/pcre-global.yml   # no site entry: the global mode applies
+backend_config run/pcre-global.yml
+check "global monitor mode applied" ow apply
+m="tripglobal-$RANDOM"
+trip "over the PCRE limit, global monitor mode: let through" 200 $A "$U/pcre/$m"
+check "global monitor mode: logged by 4100006" matched "$e" 4100006
+check "global monitor mode: 4100005 not involved" not_matched "$e" 4100005
+backend_config labels.yml
+check "labels policy applied" ow apply
+m="triplabel-$RANDOM"
+trip "over the PCRE limit, label mode=monitor: let through" 200 labels.localhost "$BARE/pcre/$m"
+check "label mode=monitor: logged by 4100006" matched "$e" 4100006
+check "label mode=monitor: 4100005 not involved" not_matched "$e" 4100005
+printf '%s\n' 'mode: block' 'sites:' '  app.localhost: {mode: off}' '  monitor.localhost: {mode: block}' \
+  'url_allow:' '  - {path: /pcre/allowed/, site: monitor.localhost}' > run/pcre-skip.yml
+backend_config run/pcre-skip.yml
+check "site off and URL allowlist applied" ow apply
+m="tripoff-$RANDOM"
+trip "over the PCRE limit, site off: let through" 200 $A "$U/pcre/$m"
+check "site off: 4100005 not involved" not_matched "$e" 4100005
+m="tripallowed-$RANDOM"
+trip "over the PCRE limit, URL allowlist: let through" 200 $MON "$U/pcre/allowed/$m"
+check "URL allowlist: 4100005 not involved" not_matched "$e" 4100005
+m="tripcontrol-$RANDOM"
+trip "control: same site, another path: blocked" 403 $MON "$U/pcre/$m"
+check "control: blocked by 4100005" test "$(blocked_by "$e")" = 4100005
+backend_config openwaf.yml
+check "back to the e2e config" ow apply
+
 # The published CRS advisories GHSA-r5qm-vwh2-5phm (942190) and GHSA-xf3w-pvhr-9rj8 (932xxx): one argument whose
 # inspection took about 1 s (942190, 128 KiB at our match limit) and about 10 s (932xxx, 64 KiB) per request before
 # CRS 4.32.0. Timed at the engine (no plugin timeout in the way); the bound is generous for shared runners.

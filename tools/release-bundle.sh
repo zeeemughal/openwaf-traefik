@@ -18,7 +18,11 @@
 # Apple's gzip compress differently. Needs git 2.38 or newer.
 set -euo pipefail
 untagged=0
-if [ "${1:-}" = "--untagged" ]; then untagged=1; shift; fi
+args=()
+for arg in "$@"; do  # --untagged in any position
+  if [ "$arg" = "--untagged" ]; then untagged=1; else args+=("$arg"); fi
+done
+set -- "${args[@]+"${args[@]}"}"
 ref=${1:?usage: $0 [--untagged] REF [OUT_DIR]   (REF: the release tag, e.g. v0.1.4)}
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${2:-$here/dist}

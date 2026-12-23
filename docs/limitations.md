@@ -41,8 +41,8 @@ enforced in monitor mode, and could only be raised for all sites at once in `dep
 engine memory and time. A site switched `off` (`openwaf site set <host> --mode off`) is not affected by them - but it
 is not inspected at all either.
 
-Text fields from about 350 KB exceed the engine's regex limit and are then blocked as "Not fully inspected" - see
-`MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](reference/environment.md).
+A single text field of about 350 KB or more can exceed the engine's regex limit; the request is then blocked as "Not
+fully inspected" - see `MODSEC_PCRE_MATCH_LIMIT` in the [environment variables](reference/environment.md).
 
 ## 2. WordPress editing is blocked at the defaults
 
@@ -75,7 +75,7 @@ Do not use that log to find out who attacked you; use `openwaf logs`.
 
 A CRS rule whose regular expression needs more matching steps than the engine's limit (`MODSEC_PCRE_MATCH_LIMIT`)
 is skipped for that field. In 0.1.0 the image's limit (100000) skipped rules 941200, 941350, 942190, 942230, 942240
-and 933210 from about 49 KB of ordinary text in one field, so an attack in such a field could go undetected
+and 933210 from about 50 KB of ordinary text in one field, so an attack in such a field could go undetected
 ([issue #30](https://github.com/zeeemughal/openwaf-traefik/issues/30)). Since 0.1.1:
 
 - the default limit is now `1000000`, which covers every large WordPress / Elementor / menu / WooCommerce body we

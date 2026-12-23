@@ -62,7 +62,7 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
     turns MCP over HTTP on, makes it listen on a Unix socket only the UI container can reach (no network), and
     accepts only the Host the tunnel sends (`127.0.0.1:8090`, `localhost:8090`). The UI passes `/mcp` on to the
     backend. With the dashboard on a domain ([Web UI](web-ui.md#publish-the-dashboard-on-a-domain)), `/mcp` through
-    that domain answers `421`: MCP stays on the tunnel.
+    that domain answers `421` (`502` while MCP over HTTP is off): MCP stays on the tunnel.
 
 3. On your computer, open the tunnel:
 
@@ -86,7 +86,7 @@ reached **through the web UI container**, over the same SSH tunnel as the UI. It
 
 !!! note
     `/mcp` answers `502` through the UI when MCP over HTTP is off (the compose command was run without
-    `docker-compose.mcp.yml`): the UI passes the request on to a port nothing listens on. Start it with the MCP file.
+    `docker-compose.mcp.yml`): the UI passes the request on to a socket that does not exist. Start it with the MCP file.
     Changed `OPENWAF_UI_PORT`? The URL and the accepted Host follow it (`127.0.0.1:<port>`). The Host check is
     protection against DNS rebinding in a browser, not access control: the token and the tunnel are. Run the
     `docker compose` command above with the same `-f` files for every later `up -d`, or MCP over HTTP is off again.

@@ -2,6 +2,7 @@
 <!-- A "top N" table with a proportional bar (labels come from logs: text only, links built with href()). -->
 <script lang="ts" module>
   import { href } from '../router.svelte';
+  import { visible } from '../format';
 
   export interface TopRow {
     label: string;
@@ -22,10 +23,11 @@
   {#if rows.length}
     <ol>
       {#each rows as row, i (i)}
+        {@const label = visible(row.label)}
         <li>
           <div class="text">
-            {#if row.link}<a href={href(...row.link)}>{row.label}</a>{:else}<span>{row.label}</span>{/if}
-            {#if row.sub}<span class="muted sub">{row.sub}</span>{/if}
+            {#if row.link}<a href={href(...row.link)}>{label}</a>{:else}<span>{label}</span>{/if}
+            {#if row.sub}<span class="muted sub">{visible(row.sub)}</span>{/if}
           </div>
           <meter min="0" {max} value={row.count} aria-label="{row.count} events"></meter>
           <span class="count">{row.count.toLocaleString('en')}</span>

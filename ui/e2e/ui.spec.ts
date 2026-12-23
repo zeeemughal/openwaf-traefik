@@ -46,6 +46,8 @@ test('security headers on the app, assets and the API', async ({ request }) => {
   const index = await request.get('/');
   const csp = index.headers()['content-security-policy'] ?? '';
   expect(csp).toContain("default-src 'self'");
+  expect(csp).toContain("script-src 'self';");
+  expect(csp).toContain("object-src 'none'");
   expect(csp).toContain("frame-ancestors 'none'");
   expect(csp).not.toContain('unsafe-inline');
   const asset = (await index.text()).match(/\/assets\/[^"]+\.js/)?.[0] ?? '';

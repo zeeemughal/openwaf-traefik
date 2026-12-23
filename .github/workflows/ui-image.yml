@@ -8,6 +8,7 @@ on:
     paths: ["ui/**", ".github/workflows/ui-image.yml"]
   push:
     branches: [main]
+    paths: ["ui/**", ".github/workflows/ui-image.yml"]   # not evaluated for tags: every v* tag runs
     tags: ["v*"]
 permissions:
   contents: read

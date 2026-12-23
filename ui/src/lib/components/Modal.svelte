@@ -5,7 +5,7 @@
   it was when it closes.
 -->
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
 
   interface Props {
     title: string;
@@ -18,6 +18,7 @@
   let { title, onclose, children, footer, wide = false }: Props = $props();
   let box: HTMLDialogElement | undefined = $state();
   const id = `modal-${Math.random().toString(36).slice(2)}`;
+  let unmounting = false;
 
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -25,6 +26,7 @@
     else box?.setAttribute('open', ''); // test DOMs without showModal
     box?.focus();
     return () => {
+      unmounting = true;
       if (box?.open && typeof box.close === 'function') box.close();
       previous?.focus?.();
     };
@@ -42,6 +44,15 @@
     event.preventDefault(); // other close requests (e.g. a platform gesture): same as Escape
     onclose();
   }
+
+  // The browser can also close the dialog itself (a close request it does not let the page cancel): tell the parent,
+  // and open it again when the parent keeps it (a change is being applied).
+  async function onnativeclose() {
+    if (unmounting) return;
+    onclose();
+    await tick();
+    if (!unmounting && box && !box.open && typeof box.showModal === 'function') box.showModal();
+  }
 </script>
 
 <dialog
@@ -52,6 +63,7 @@
   bind:this={box}
   {onkeydown}
   {oncancel}
+  onclose={onnativeclose}
 >
   <h2 {id}>{title}</h2>
   <div class="body">{@render children()}</div>

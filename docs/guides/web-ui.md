@@ -171,8 +171,8 @@ to start; without the file nothing changes for the tunnel setup.
   UI's own 1 MiB. The request line, query string and headers of those requests, the static app, and every request
   without the real token are inspected like any site's - in block mode too. `openwaf status` shows "rules NOT in
   sync" until you apply after changing the domain **or rotating the token**.
-- **MCP stays on the SSH tunnel.** `/mcp` through the domain answers `421` (the MCP Host check accepts only the
-  tunnel's `127.0.0.1:8090`).
+- **MCP stays on the SSH tunnel.** `/mcp` through the domain answers `421` when MCP over HTTP is on (the MCP Host
+  check accepts only the tunnel's `127.0.0.1:8090`), and `502` when it is off (nothing to pass it on to).
 - **Credentials stay out of the logs.** The engine masks `Authorization` (and `Proxy-Authorization`) in the request
   headers of its audit log for every site, and the backend never stores those headers. A rule that matches inside the
   header value would still quote the matched part in its message (a random hex token matches no CRS rule). Traefik's

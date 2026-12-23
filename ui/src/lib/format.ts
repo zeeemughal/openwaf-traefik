@@ -45,8 +45,12 @@ export function pretty(value: unknown): string {
 
 // Bidi overrides / isolates / marks, zero-width characters and other invisible or control characters: in text an
 // attacker controls (paths, user agents in the logs) they can make a confirmation read differently than it acts.
+// Also the soft hyphen, the Arabic letter mark, Hangul fillers, the Mongolian vowel separator, line / paragraph
+// separators, interlinear annotation controls and the tag characters (U+E0000-E007F).
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
-const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e]/u;
+const FORMATS = /[\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+const INVISIBLE = new RegExp(`${CONTROLS.source}|${FORMATS.source}`, 'gu');
 
 /** `text` with invisible / direction-changing characters shown as \u{...} escapes (for confirm texts). */
 export function visible(text: string): string {
