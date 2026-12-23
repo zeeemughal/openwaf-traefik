@@ -234,6 +234,17 @@ def test_a_message_without_rule_metadata_has_no_fields():
     assert message["id"] == "" and message["tags"] == []
 
 
+def test_a_nolog_auditlog_match_has_no_rule_metadata():
+    """#72: a custom rule with `nolog,auditlog` writes its match without the "Warning." alert prefix. Metadata is read
+    only from alerts (#66), so its id and tags are not read - documented in docs/guides/custom-rules.md."""
+    (message,) = collector.parse_messages([
+        'Matched phrase "x" at ARGS:q. [file "/rules/custom.conf"] '
+        '[line "1"] [id "1001"] [msg "custom"] [severity "CRITICAL"] [tag "custom"] [hostname "a.example.com"]'
+    ])  # fmt: skip
+    assert (message["id"], message["tags"], message["severity"]) == ("", [], "")
+    assert message["msg"].startswith('Matched phrase "x" at ARGS:q.')
+
+
 def test_client_text_after_the_metadata():
     """[data], [hostname] and [uri] come AFTER ` [file "` and carry client text. The parser takes the last
     ` [file "` - safe only because ModSecurity escapes quotes in those values (`\\"`): a path with
