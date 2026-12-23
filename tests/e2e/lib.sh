@@ -11,8 +11,6 @@ SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 TOKEN=e2e-test-token-not-a-secret-0123456789  # REST API token of the e2e backend (test only)
 ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
 WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
-# small helper container (an image the stack pins anyway): runs deploy/engine-key.sh as root, like `sudo` on a server
-HELPER_IMAGE=nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 : "${pass:=0}" "${fail:=0}"
 
 result() { # NAME RC [DETAIL] - count and print one check
@@ -40,6 +38,9 @@ wait_status() { # RESULT - wait up to 20 s for the engine watcher to report it
   return 1
 }
 ow() { dc exec -T backend openwaf "$@"; }
+# a one-off root job in the compose file's helper service (the allow image; Dependabot keeps its pin in step): runs
+# deploy/engine-key.sh as root like `sudo` on a server, and removes run dirs that belong to the engine's uid
+as_root() { dc run --rm --no-deps -T "$@"; }
 api_status() { # PATH [TOKEN] - HTTP status of a REST API call, from another container (the port is not published)
   local auth=()
   [ -n "${2:-}" ] && auth=(--header "Authorization: Bearer $2")
@@ -66,7 +67,7 @@ client_ip() { # the IP the engine sees for requests from this host
 
 stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an attack through Traefik
   if [ -d run/dynamic/openwaf ]; then # owned by uid 999 since the last run (engine-key.sh as root): remove it as root
-    docker run --rm -v "$PWD/run/dynamic:/d" "$HELPER_IMAGE" rm -rf /d/openwaf >/dev/null 2>&1
+    as_root -v "$PWD/run/dynamic:/d" helper rm -rf /d/openwaf >/dev/null 2>&1
   fi
   rm -rf run && mkdir -p run/rules run/logs run/status run/dynamic
   cp ../../engine/rules/* run/rules/ && cp dynamic/*.yml run/dynamic/
@@ -77,7 +78,7 @@ stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an att
   # the engine key in a subdirectory of Traefik's dynamic configuration dir (the plugin's engineKeyFile; the backend
   # mounts only that subdirectory), and its digest in the engine's initial rules: the documented engine-only setup,
   # run as root (sudo on a server) - the key dir and file then belong to the backend (999:999, 755 / 600)
-  docker run --rm -v "$PWD/run:/e2e" -v "$PWD/../../deploy/engine-key.sh:/engine-key.sh:ro" "$HELPER_IMAGE" \
+  as_root -v "$PWD/run:/e2e" -v "$PWD/../../deploy/engine-key.sh:/engine-key.sh:ro" helper \
     sh /engine-key.sh /e2e/dynamic/openwaf /e2e/rules >/dev/null || { echo "engine-key.sh failed"; exit 1; }
   local out
   out=$(dc up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; dc logs --tail 50; exit 1; }
@@ -90,4 +91,14 @@ stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an att
   dc logs --tail 50
   exit 1
 }
-stack_down() { [ "${KEEP:-0}" = 1 ] || dc down -v >/dev/null 2>&1; }
+stack_down() { # the EXIT trap: on a failure first the containers' logs (the stack is gone after this, so a later CI
+  local rc=$? # step could not print them), then stop the stack unless KEEP=1
+  if [ "$rc" != 0 ] || [ "${fail:-0}" != 0 ]; then
+    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::group::container logs (last 100 lines per container)"
+    echo "== container logs (exit status $rc, $fail failed)"
+    dc logs --no-color --tail 100
+    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::endgroup::"
+  fi
+  [ "${KEEP:-0}" = 1 ] || dc down -v >/dev/null 2>&1
+  return "$rc"
+}

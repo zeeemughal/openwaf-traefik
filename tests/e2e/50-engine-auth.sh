@@ -294,26 +294,47 @@ expect "the working key: attack blocked" 403 $A "$U/?q=$SQLI"
 echo "== engine authentication: key rotation under load"
 load_start() { # parallel requests through Traefik (normal pages) until load_stop
   rm -f run/load.stop run/load.txt
+  load_since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   load_pids=()
   local w
   for w in 1 2 3 4; do
-    # one write per line (printf), so the four writers never interleave inside a line
-    (while [ ! -e run/load.stop ]; do printf '%s\n' "$(http_code -m 10 -H "Host: $A" "$U/load/?w=$w")" >> run/load.txt; done) &
+    # one line per request: status, curl's exit code, writer/sequence (in the URL: found again in Traefik's access
+    # log) and the start time; one write per line (printf), so the four writers never interleave inside a line
+    (n=0; while [ ! -e run/load.stop ]; do
+      n=$((n + 1)); t=${EPOCHREALTIME:-}
+      code=$(http_code -m 10 -H "Host: $A" "$U/load/?w=$w&n=$n"); rc=$?
+      printf '%s rc=%s w=%s n=%s t=%s\n' "$code" "$rc" "$w" "$n" "$t" >> run/load.txt
+    done) &
     load_pids+=($!)
   done
 }
-load_stop() { # sets total / failed. Not in $(...): a subshell cannot wait for the loops (bash 5.2 then loops on
-  touch run/load.stop # "not a child of this shell")
+load_stop() { # sets total / failed / load_detail. Not in $(...): a subshell cannot wait for the loops (bash 5.2 then
+  touch run/load.stop # loops on "not a child of this shell")
   wait "${load_pids[@]}"
   total=$(grep -c . run/load.txt)
-  failed=$(grep -c -v '^200$' run/load.txt)
+  failed=$(grep -c -v '^200 ' run/load.txt)
+  load_detail=""
+  [ "$failed" = 0 ] && return
+  # what went wrong: the statuses (count per status / curl exit code), and for every failed request what Traefik
+  # logged for it (access log line, by its URL), then what the plugin and the engine logged during the load
+  load_detail=$(awk '$1 != "200" {print $1 "/" $2}' run/load.txt | sort | uniq -c | awk '{printf " %s x%s", $2, $1}')
+  echo "-- load: non-200 answers (status/curl exit code):$load_detail"
+  local code rc w n t
+  grep -v '^200 ' run/load.txt | head -20 | while read -r code rc w n t; do
+    echo "   $code $rc $w $n $t"
+    dc logs --since "$load_since" traefik 2>&1 | grep -F "/load/?$w&$n " | head -3
+  done
+  echo "-- plugin (Traefik) log during the load:"
+  dc logs --since "$load_since" traefik 2>&1 | grep -F 'openwaf: ' | grep -v -F 'engine key file' | tail -20
+  echo "-- engine error log during the load:"
+  dc logs --since "$load_since" waf 2>&1 | grep -E ':(error|warn|crit|alert|emerg)\]|AH0' | tail -40
 }
 load_start
 sleep 2
 ow apply >/dev/null
 sleep 2
 load_stop
-check "baseline: a plain apply (graceful reload) under load: $total requests, $failed failed" \
+check "baseline: a plain apply (graceful reload) under load: $total requests, $failed failed$load_detail" \
   test "$total" -gt 20 -a "$failed" = 0
 old_key=$(current_key)
 auth_failures_before=$(dc logs traefik 2>&1 | grep -c "\[waf@file\] engine authentication failed")
@@ -329,7 +350,7 @@ sleep 8   # OPENWAF_KEY_ROTATION_GRACE=10 in the e2e stack
 check "after the grace period an apply drops the previous key" ow apply
 sleep 2
 load_stop
-check "rotation under load: $total requests, $failed failed" test "$total" -gt 20 -a "$failed" = 0
+check "rotation under load: $total requests, $failed failed$load_detail" test "$total" -gt 20 -a "$failed" = 0
 check "no authentication failure of the main middleware during the rotation" \
   test "$(dc logs traefik 2>&1 | grep -c "\[waf@file\] engine authentication failed")" = "$auth_failures_before"
 check "the new key works, the previous one is refused" sh -c "

@@ -129,6 +129,10 @@ services:
       - traefik.http.routers.labels-static.rule=Host(`static.localhost`)
       - traefik.http.routers.labels-static.entrypoints=bare
       - traefik.http.routers.labels-static.middlewares=waf-static,waf@file
+  helper:   # one-off root jobs of the test scripts (lib.sh as_root), never started with the stack; the allow image
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    profiles: [helper]
+    network_mode: none
   neighbour:   # another app on Traefik's network: calls the engine directly (50-engine-auth.sh)
     image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
   relay511:    # a server that answers 511 with the gate's header (a custom rule may relay it: 50-engine-auth.sh)
