@@ -950,10 +950,18 @@ def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, r
         lst._save_state(state)
     clock.days(1)
     serve([*BASE, "203.0.99.0/24"])  # a normal update: applied, then the process dies before the state is saved
-    lst._save_state = boom
+    real = lst._save_state
+
+    def dies_after_the_list(state):  # the backfill of the SHA-256 (recorded False) is saved; the new entry is not
+        if "203.0.99.0/24" in (lst.text("tor") or ""):
+            raise Killed
+        real(state)
+
+    lst._save_state = dies_after_the_list
     with pytest.raises(Killed):
         lst.update(["tor"])
     lst = lists.Lists(os.path.dirname(lst.dir))  # restarted
+    assert lst.state()["tor"]["sha256"]
     in_use = lst.text("tor") or ""
     assert "203.0.99.0/24" in in_use and lst.state()["tor"].get("refused")  # the entry is behind the file
     shown = lst.summary()["tor"]  # status reads it as the files show it
