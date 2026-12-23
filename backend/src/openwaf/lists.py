@@ -113,22 +113,20 @@ COOLING_DAYS = 30
 HISTORY_DIR = "history"
 # Lists whose held update a category in monitor mode uses (it cannot block anyone); never the exemption lists
 MONITOR_HELD = ("tor", "vpn", "datacenter")
-# Country database (geo_problem), the same checks as OpenWAF for aaPanel 1.8. Calibrated on ip-location-db user-country
-# (daily, 2026-06..12) and DB-IP Lite (monthly, 2025-02..2026-12): the share of a country's IPv4 addresses one update
-# removes is below 1% (p99) for countries of a million addresses or more, but real updates move up to 27% of a large
-# country (DB-IP, GB in one month) and 73% of a small one (user-country, VG). Over 30 days (user-country): countries of
-# 16M+ addresses lost at most 5.1% and gained at most 10.9%; above 20% only SC (1M+) and VG (64K+) - offshore
-# registrations. No country gained a quarter of a /8 in 30 days. DB-IP gained up to 3.1 /8 in one release (US; GB 2.1,
-# CA 1.1): a block rule with such a country holds those releases for review. All IPv4 changing country: at most 0.2%
-# in 30 days (user-country), 1.9% in three months (DB-IP).
+# Country database (geo_problem). Replayed on public history (ip-location-db git history: user-country 60 daily
+# updates, October - December 2026; DB-IP 27 monthly releases, August 2024 - December 2026), every country in use:
+# user-country holds only VG and SC (IPv4) and five small countries once each (IPv6). DB-IP releases move large parts
+# of countries (GB -27% of its IPv4, CA -26%, US -3.1 /8 in one release; IPv6 moves of very large blocks between DE,
+# NL, BE, AU, ...), so DB-IP updates are held more often. All IPv4 changing country: at most 0.2% in 30 days
+# (user-country), 1.9% in three months (DB-IP), measured from per-country totals (OpenWAF for aaPanel).
 GEO_MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
 GEO_MAX_MOVED_30D = 0.05  # ... compared with the database in use 30 days ago
-COUNTRY_MAX_SHARE = 0.10  # per update: a country in use loses (allow rule) / gains (block rule) more than this share
+COUNTRY_MAX_SHARE = 0.10  # per update: a country a rule uses loses or gains more than this share of an IP version ...
 COUNTRY_MAX_SHARE_30D = 0.20  # ... or, compared with the database in use 30 days ago, more than this share ...
-COUNTRY_MIN_ADDRESSES = 65536  # ... and at least this many IPv4 addresses: held
-BLOCK_GAIN_CAP = 2**24  # a blocked country never gains a /8 or more in one update (whatever its size) ...
-BLOCK_GAIN_CAP_30D = 2 * 2**24  # ... or two /8s in 30 days
-GEO_COPY_EVERY = 7 * DAY  # a copy of the database in use (all countries' IPv4) for the 30-day budget at most this often
+COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # ... and at least a /16 / a /32 (a usual ISP allocation): held
+COUNTRY_CAP = {4: 2**24, 6: 2**108}  # a country a rule uses never loses or gains this much at once ...
+COUNTRY_CAP_30D = {4: 2 * 2**24, 6: 2 * 2**108}  # ... or in 30 days, whatever its size
+GEO_COPY_EVERY = 7 * DAY  # a copy of the database (every country, IPv4 + IPv6) for the 30-day budget, at most weekly
 LOGGED_REJECTS = 10  # rejected entries named in the log (the rest are counted)
 
 
@@ -527,22 +525,24 @@ def too_different(old: Iterable[str], new: Iterable[str]) -> bool:
     return bool(change_problem(old, new))
 
 
-CountryV4 = dict[str, list[tuple[int, int]]]  # {country: merged IPv4 intervals}
+CountryNets = dict[int, dict[str, list[tuple[int, int]]]]  # {IP version: {country: merged intervals}}
 
 
-def _geo_v4(cc_dir: str) -> CountryV4:
-    """The IPv4 intervals of every country of a cc/ directory."""
-    out: CountryV4 = {}
+def _geo_nets(cc_dir: str) -> CountryNets:
+    """The IPv4 and IPv6 intervals of every country of a cc/ directory."""
+    out: CountryNets = {4: {}, 6: {}}
     for name in os.listdir(cc_dir):
         if name.endswith(".txt"):
             with open(os.path.join(cc_dir, name)) as f:
-                out[name.removesuffix(".txt")] = _intervals([ln.strip() for ln in f if ln.strip() and ":" not in ln], 4)
+                lines = [line.strip() for line in f if line.strip()]
+            for version in (4, 6):
+                out[version][name.removesuffix(".txt")] = _intervals(lines, version)
     return out
 
 
-def _countries_moved(old: CountryV4, new: CountryV4) -> tuple[int, int]:
-    """(IPv4 addresses whose country changed, all IPv4 addresses before) - counted range by range, so a swap of
-    equal-sized ranges between two countries counts in full."""
+def _countries_moved(old: dict[str, list[tuple[int, int]]], new: dict[str, list[tuple[int, int]]]) -> tuple[int, int]:
+    """(addresses whose country changed, all addresses before) of one IP version - counted range by range, so a swap
+    of equal-sized ranges between two countries counts in full."""
     before = sorted((first, last, code) for code, spans in old.items() for first, last in spans)
     after = sorted((first, last, code) for code, spans in new.items() for first, last in spans)
     moved, i, j = 0, 0, 0
@@ -558,43 +558,46 @@ def _countries_moved(old: CountryV4, new: CountryV4) -> tuple[int, int]:
 
 
 def _country_problem(
-    old: CountryV4, new: CountryV4, watch: tuple[set[str], set[str]], share: float, cap: int, label: str
+    old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], share: float, caps: dict[int, int], label: str
 ) -> str:
-    """A watched country changes too much ("" = fine): one on an allow-only rule loses, one on a block rule gains,
-    more than `share` of its IPv4 addresses and at least COUNTRY_MIN_ADDRESSES; a blocked country gains `cap` or more
-    whatever its size. Counted against the same ranges, so a swap of equal-sized ranges is a loss and a gain."""
+    """A country a rule uses changes too much ("" = fine): per IP version it loses, or gains, more than `share` of
+    its addresses and at least COUNTRY_MIN_CHANGE, or `caps` or more whatever its size. Losses and gains are the
+    country's own addresses before and after: wherever they went or came from."""
     allow, block = watch
     for code in sorted(allow | block):
-        before, after = old.get(code, []), new.get(code, [])
-        size = _size(before)
-        common = _overlap(before, after)
-        if code in allow:
-            lost = size - common
-            if size and lost >= COUNTRY_MIN_ADDRESSES and lost > share * size:
-                percent = f"{100 * lost / size:.0f}%{label}"
-                return f"{code} (on an allow-only rule) loses {lost:,} of its {size:,} IPv4 addresses ({percent})"
-        if code in block:
-            gained = _size(after) - common
-            limit = min(share * size, cap) if size else cap
-            if gained >= COUNTRY_MIN_ADDRESSES and (gained > limit or gained >= cap):
-                return f"{code} (on a block rule) gains {gained:,} IPv4 addresses ({describe_space(gained, 4)}{label})"
+        if code in allow and code in block:
+            rule = "on allow-only and block rules"
+        else:
+            rule = "on an allow-only rule" if code in allow else "on a block rule"
+        for version in (4, 6):
+            before, after = old[version].get(code, []), new[version].get(code, [])
+            size = _size(before)
+            common = _overlap(before, after)
+            for verb, count in (("loses", size - common), ("gains", _size(after) - common)):
+                if count >= COUNTRY_MIN_CHANGE[version] and (count > share * size or count >= caps[version]):
+                    part = f"{100 * count / size:.0f}% of its IPv{version}" if size else f"it had no IPv{version}"
+                    return f"{code} ({rule}) {verb} {_addresses(count, version)} ({part}{label})"
     return ""
 
 
-def geo_problem(old: CountryV4, new: CountryV4, watch: tuple[set[str], set[str]], reference: CountryV4) -> str:
+def _addresses(count: int, version: int) -> str:
+    return f"{count:,} IPv4 addresses" if version == 4 else f"{describe_space(count, 6)} of IPv6"
+
+
+def geo_problem(old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], reference: CountryNets) -> str:
     """Why a new country database is held ("" = fine), compared with the database in use (`old`) and with the copy
     in use about 30 days ago (`reference`, the 30-day budget): more than GEO_MAX_MOVED / GEO_MAX_MOVED_30D of all
     IPv4 addresses change country, or a watched country (countries.watched) changes too much (_country_problem)."""
-    moved, total = _countries_moved(old, new)
+    moved, total = _countries_moved(old[4], new[4])
     if total and moved > GEO_MAX_MOVED * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country"
-    problem = _country_problem(old, new, watch, COUNTRY_MAX_SHARE, BLOCK_GAIN_CAP, "")
+    problem = _country_problem(old, new, watch, COUNTRY_MAX_SHARE, COUNTRY_CAP, "")
     if problem:
         return problem
-    moved, total = _countries_moved(reference, new)
+    moved, total = _countries_moved(reference[4], new[4])
     if total and moved > GEO_MAX_MOVED_30D * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country compared with 30 days ago"
-    return _country_problem(reference, new, watch, COUNTRY_MAX_SHARE_30D, BLOCK_GAIN_CAP_30D,
+    return _country_problem(reference, new, watch, COUNTRY_MAX_SHARE_30D, COUNTRY_CAP_30D,
                             ", compared with 30 days ago")  # fmt: skip
 
 
@@ -1199,28 +1202,28 @@ class Lists:
             with open(path, "w") as f:
                 f.write("".join(entry + "\n" for entry in merge(entries)))
         now = time.time()
-        new_v4 = _geo_v4(tmp_dir + "/cc")
+        new_nets = _geo_nets(tmp_dir + "/cc")
         baseline = not previous or not self.geo_nets_available()
         summary = f"{ranges} ranges (in use: {previous})"
-        old_v4: CountryV4 | None = None
+        old_nets: CountryNets | None = None
         if not baseline and not accept_large_change:
-            old_v4 = _geo_v4(self.geo_dir + "/cc")
+            old_nets = _geo_nets(self.geo_dir + "/cc")
             if not self._snapshots("geo"):  # an install from before 0.1.6: the database in use is the first copy
-                self._keep_geo_copy(old_v4, source, now)
-            moved, total = _countries_moved(old_v4, new_v4)
+                self._keep_geo_copy(old_nets, source, now)
+            moved, total = _countries_moved(old_nets[4], new_nets[4])
             summary += f"; {moved:,} of {total:,} IPv4 addresses changed country"
             if not refusal:
                 reference = self._geo_reference(source, now)
                 if reference is None:  # a damaged history never widens the limit: held until an admin accepts
                     refusal = f"the copies in {self._history_dir('geo')} are not readable (the 30-day budget)"
                 else:
-                    refusal = geo_problem(old_v4, new_v4, watch or (set(), set()), reference)
+                    refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference)
         if refusal and not accept_large_change:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             # held: the database in use stays, and gets its weekly copy too - so a hold that only the 30-day budget
             # makes ends once that copy is 30 days old
-            if old_v4 is not None:
-                self._keep_geo_copy(old_v4, source, now)
+            if old_nets is not None:
+                self._keep_geo_copy(old_nets, source, now)
             digest = _sha256(text)
             raise ChangeRefused(
                 f"country database: update held - {refusal} ({summary}); the database in use is kept and the next "
@@ -1240,20 +1243,26 @@ class Lists:
         os.rename(tmp_dir, self.geo_dir)
         shutil.rmtree(old, ignore_errors=True)
         _lookup_cached.cache_clear()
-        self._keep_geo_copy(new_v4, source, now, reset=baseline or accept_large_change)
+        self._keep_geo_copy(new_nets, source, now, reset=baseline or accept_large_change)
         return ranges, len(handles)
 
-    def _keep_geo_copy(self, v4: CountryV4, source: str, now: float, reset: bool = False) -> None:
-        """Keep a copy of a country database in use (every country's IPv4) for the 30-day budget in history/geo/, at
-        most every GEO_COPY_EVERY; `reset` (a new baseline or an accepted database): the only copy from now on."""
+    def _keep_geo_copy(self, nets: CountryNets, source: str, now: float, reset: bool = False) -> None:
+        """Keep a copy of a country database in use (every country's IPv4 and IPv6) for the 30-day budget in
+        history/geo/, at most every GEO_COPY_EVERY; `reset` (a new baseline or an accepted database): the only copy
+        from now on."""
         snapshots = self._snapshots("geo")
         if not reset and snapshots and now - snapshots[-1][0] < GEO_COPY_EVERY:
             return
-        text = f"source {source}\n" + "".join(f"{code} {a:x} {b:x}\n" for code in sorted(v4) for a, b in v4[code])
+        text = f"source {source}\n" + "".join(
+            f"{code} {version} {a:x} {b:x}\n"
+            for version in (4, 6)
+            for code in sorted(nets[version])
+            for a, b in nets[version][code]
+        )
         self._add_snapshot("geo", text, int(now), reset=reset)
         self._prune("geo", now - (WINDOW_DAYS + 1) * DAY)
 
-    def _geo_reference(self, source: str, now: float) -> CountryV4 | None:
+    def _geo_reference(self, source: str, now: float) -> CountryNets | None:
         """The copy of the country database in use about WINDOW_DAYS ago (the newest kept at or before then; a younger
         history: the oldest copy). None when it is not readable or of another source (never a wider limit)."""
         snapshots = self._snapshots("geo")
@@ -1264,12 +1273,12 @@ class Lists:
         lines = text.split("\n")
         if lines[0] != f"source {source}":
             return None
-        out: CountryV4 = {}
+        out: CountryNets = {4: {}, 6: {}}
         try:
             for line in filter(None, lines[1:]):
-                code, first, last = line.split(" ")
-                out.setdefault(code, []).append((int(first, 16), int(last, 16)))
-        except ValueError:
+                code, version, first, last = line.split(" ")
+                out[int(version)].setdefault(code, []).append((int(first, 16), int(last, 16)))
+        except (ValueError, KeyError):
             return None
         return out
 

@@ -1119,21 +1119,21 @@ def geo(settings, monkeypatch):
     """(Lists, run(csv, watch, days=1), clock): run serves `csv` as a new user-country version `days` later."""
     monkeypatch.setattr(lists, "MIN_GEO_RANGES", 10)
     clock = Clock(monkeypatch)
-    served = {"csv": ""}
+    served = {"csv": "", "v6": ""}
 
     def fake(url, method="GET", timeout=0):
         headers = {"Last-Modified": time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(clock.now))}
-        if method == "HEAD" or "ipv6" in url:
+        if method == "HEAD":
             return b"", headers
-        body = served["csv"].encode()
+        body = served["v6" if "ipv6" in url else "csv"].encode()
         return (gzip.compress(body) if "dbip" in url else body), headers
 
     monkeypatch.setattr(lists, "http_get", fake)
     lst = lists.Lists(settings.data_dir)
 
-    def run(csv, watch=(set(), set()), days=1.0, source="user"):
+    def run(csv, watch=(set(), set()), days=1.0, source="user", v6=""):
         clock.days(days)
-        served["csv"] = csv
+        served["csv"], served["v6"] = csv, v6
         return lst.update(["geo"], geo_source=source, geo_watch=watch)["geo"]
 
     return lst, run, clock
@@ -1159,7 +1159,8 @@ def test_geo_a_country_on_an_allow_rule_losing_much_is_held(geo):
     held = FILLER + rows("GB", 81, 1500)
     result = run(held, GB)  # -21%
     held += "\n"  # the download: the IPv4 and the (here empty) IPv6 file
-    assert result.get("held") and "GB (on an allow-only rule) loses 102,400 of its 486,400" in result["error"]
+    assert result.get("held")
+    assert "GB (on an allow-only rule) loses 102,400 IPv4 addresses (21% of its IPv4)" in result["error"]
     refused = lst.state()["geo"]["refused"]
     assert refused["sha256"] == hashlib.sha256(held.encode()).hexdigest() and refused["version"]
     assert gb_addresses(lst) == 1900 * 256  # the database in use is kept
@@ -1222,7 +1223,7 @@ def test_geo_a_large_blocked_country_cannot_gain_a_slash8_at_once(geo):
     big = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.255.255.255,CN\n"  # 12 /8s
     run(FILLER + big, (set(), {"CN"}))
     result = run(FILLER + big + "50.0.0.0,50.255.255.255,CN\n", (set(), {"CN"}))  # +1 /8: 8%, but a /8
-    assert "CN (on a block rule) gains 16,777,216 IPv4 addresses (/8)" in result["error"]
+    assert "CN (on a block rule) gains 16,777,216 IPv4 addresses (8% of its IPv4)" in result["error"]
 
 
 def test_geo_an_equal_size_swap_between_countries_is_counted_16(geo):
@@ -1231,11 +1232,11 @@ def test_geo_an_equal_size_swap_between_countries_is_counted_16(geo):
     before = filler + rows("GB", 81, 300) + rows("RU", 82, 300)
     swapped = filler + rows("RU", 81, 300) + rows("GB", 82, 300)
     run(before, GB)
-    old = lists._geo_v4(os.path.join(lst.geo_dir, "cc"))
-    new = {**old, "GB": old["RU"], "RU": old["GB"]}
-    assert lists._countries_moved(old, new) == (153600, 4249600)  # counted range by range, not from the totals
+    old = lists._geo_nets(os.path.join(lst.geo_dir, "cc"))
+    new = {4: {**old[4], "GB": old[4]["RU"], "RU": old[4]["GB"]}, 6: old[6]}
+    assert lists._countries_moved(old[4], new[4]) == (153600, 4249600)  # counted range by range, not from the totals
     result = run(swapped, ({"GB"}, {"RU"}))
-    assert "GB (on an allow-only rule) loses 76,800 of its 76,800" in result["error"]
+    assert "GB (on an allow-only rule) loses 76,800 IPv4 addresses (100% of its IPv4)" in result["error"]
     assert "RU (on a block rule) gains 76,800" in lists.geo_problem(old, new, (set(), {"RU"}), old)
     assert lists.geo_problem(old, new, (set(), set()), old) == ""  # unused countries: under the 10% / 5% limits
 
@@ -1263,7 +1264,7 @@ def test_geo_the_weekly_copy_is_the_database_installed(geo):
     snapshots = lst._snapshots("geo")
     assert len(snapshots) == 2
     last = (81 << 24) + 1990 * 256 - 1
-    assert f"GB {81 << 24:x} {last:x}\n" in (lst._snapshot_text(snapshots[-1][1]) or "")
+    assert f"GB 4 {81 << 24:x} {last:x}\n" in (lst._snapshot_text(snapshots[-1][1]) or "")
 
 
 def test_geo_a_failed_newer_dbip_month_keeps_the_hold(settings, monkeypatch):
@@ -1313,6 +1314,52 @@ def test_geo_status_does_not_hash_an_unchanged_held_file(geo, monkeypatch):
     with open(lst.refused_path("geo"), "a") as f:
         f.write("x")
     assert "stale_hold" in lst.summary()["geo"]  # changed: hashed again, and it no longer matches
+
+
+def test_geo_a_blocked_country_dropped_from_the_database_is_held(geo):
+    _lst, run, _clock = geo
+    big = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.255.255.255,CN\n"
+    run(FILLER + big, (set(), {"CN"}))
+    result = run(FILLER, (set(), {"CN"}))  # every CN row dropped
+    assert "CN (on a block rule) loses 201,326,592 IPv4 addresses (100% of its IPv4)" in result["error"]
+
+
+def test_geo_ranges_added_to_an_allowed_country_are_held_wherever_they_come_from(geo):
+    _lst, run, _clock = geo
+    us = rows("US", 30, 1000)
+    run(FILLER + us + rows("GB", 81, 1000), GB)
+    assert run(FILLER + rows("GB", 81, 1000), GB)["updated"]  # US ranges deleted: GB unchanged
+    readded = run(FILLER + rows("GB", 81, 1000) + rows("GB", 30, 1000), GB)  # the next day: added to GB
+    assert "GB (on an allow-only rule) gains 256,000 IPv4 addresses (100% of its IPv4)" in readded["error"]
+    overlapping = FILLER + us + rows("GB", 81, 1000) + rows("GB", 30, 1000)  # kept in US and added to GB
+    assert "GB (on an allow-only rule) gains 256,000" in run(overlapping, GB)["error"]
+
+
+def test_geo_a_direct_move_into_an_allowed_country_is_held(geo):
+    _lst, run, _clock = geo
+    run(FILLER + rows("US", 30, 1000) + rows("GB", 81, 1000), GB)
+    moved = run(FILLER + rows("GB", 30, 1000) + rows("GB", 81, 1000), GB)
+    assert "GB (on an allow-only rule) gains 256,000 IPv4 addresses (100% of its IPv4)" in moved["error"]
+
+
+def test_geo_a_watched_country_without_addresses_gets_only_the_floor(geo):
+    _lst, run, _clock = geo
+    run(FILLER, (set(), {"GB"}))  # no GB yet
+    assert run(FILLER + rows("GB", 81, 255), (set(), {"GB"}))["updated"]  # under a /16: applies
+    result = run(FILLER + rows("GB", 81, 256), (set(), {"GB"}))  # a /16
+    assert "GB (on a block rule) gains 65,536 IPv4 addresses (it had no IPv4)" in result["error"]
+
+
+def test_geo_ipv6_is_checked_per_country_too(geo):
+    _lst, run, _clock = geo
+    v6 = "2a0f:db8::,2a0f:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n2a10::,2a10:0:ffff:ffff:ffff:ffff:ffff:ffff,US\n"
+    run(FILLER, GB_BLOCKED, v6=v6)
+    small = v6 + "2a0f:db9::,2a0f:db9:0:ffff:ffff:ffff:ffff:ffff,GB\n"  # a /48 more: under the /32 floor
+    assert run(FILLER, GB_BLOCKED, v6=small)["updated"]
+    moved = small.replace(",US", ",GB")  # the US /32 moves to GB
+    assert "GB (on a block rule) gains /32 of IPv6 (100% of its IPv6)" in run(FILLER, GB_BLOCKED, v6=moved)["error"]
+    gone = small.replace(",GB", ",US")
+    assert "GB (on a block rule) loses" in run(FILLER, GB_BLOCKED, v6=gone)["error"]
 
 
 def test_geo_a_damaged_history_holds(geo):

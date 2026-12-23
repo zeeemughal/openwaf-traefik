@@ -113,11 +113,15 @@ Before a new list is used, OpenWAF checks it:
     - it has less than half or more than twice the ranges of the database in use,
     - more than 10% of all IPv4 addresses change country, or more than 5% compared with the database in use 30
       days ago,
-    - a country your rules use changes too much: a country on an **allow-only** rule *loses*, or a country on a
-      **block** rule *gains*, more than 10% of its IPv4 addresses (20% compared with 30 days ago) **and** at least
-      65,536 of them. Losses and gains are counted on the ranges themselves, so two countries swapping ranges of the
-      same size count as a loss and a gain, not as no change,
-    - a country on a block rule gains a `/8` or more at once, or two `/8`s or more within 30 days, whatever its size.
+    - a country your rules use loses or gains more than 10% of its IPv4 or IPv6 addresses (20% compared with 30
+      days ago) **and** at least a `/16` (IPv4) / a `/32` (IPv6). Gains and losses are checked for every country a
+      rule uses, blocked or allowed, and are counted on the country's own ranges before and after - wherever they
+      went or came from,
+    - a country your rules use loses or gains a `/8` (IPv4) / a `/20` (IPv6) or more at once, or twice that within
+      30 days, whatever its size.
+
+    These checks catch wholesale changes to the countries your rules use. They cannot detect a small range being
+    moved from one country to another: a change below the limits above applies like normal churn.
 
     "The countries your rules use" are all countries of the global rule and of every site's rule, blocked or
     allowed (a country can be both). A country that you add to a rule is checked from the next download on, also
@@ -128,21 +132,16 @@ Before a new list is used, OpenWAF checks it:
     Unlike the other lists, a country database hold that only the 30-day check makes ends by itself: the copy it is
     compared with is replaced by a copy of the database in use once that one is 30 days old (at most about 37 days
     after the hold started). A change that is too large for one update stays held until a normal download or an
-    accept. If the newest DB-IP month cannot be downloaded, a hold
-    stays as it is until that month is checked again.
+    accept. If the newest DB-IP month cannot be downloaded, a hold stays as it is until that month is checked again.
 
     The first download and a switch of the source (user-country / DB-IP) are not compared with anything: the two
     sources differ by design, and switching is your choice.
 
-    The per-country limits are calibrated on user-country (75 daily versions, June - December 2026) and DB-IP (22
-    monthly versions, February 2025 - December 2026). For countries of a million addresses or more, one update
-    removed less than 1% (99% of the updates); real outliers were VG -73% and SC -57% (user-country) and GB -27%
-    (DB-IP, one month). Over 30 days, countries of 16 million addresses or more lost at most 5.1% and gained at most
-    10.9%; no country gained a quarter of a `/8`. A DB-IP release once added 3.1 `/8`s to the US: a block rule with
-    such a country holds that release for review. Addresses that change country are counted range by range (a swap
-    counts in full). The 10% / 5% limits on them come from OpenWAF for aaPanel, where the same calibration measured
-    at most 0.2% of all IPv4 in 30 days (user-country) and 1.9% in three months (DB-IP) from per-country totals; the
-    range-by-range count has not been calibrated separately.
+    The limits were replayed on public history of both sources. user-country (60 daily updates and 33 30-day
+    windows, October - December 2026), with every country in use: only VG and SC would have been held for IPv4 (small
+    offshore registrations that change often) and five small countries once each for IPv6; no large country. DB-IP
+    releases move large parts of some countries at once (for example GB -27% of its IPv4 in one month, and large
+    IPv6 moves between European countries), so with DB-IP an update is held more often - review it and accept it.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
 datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27
