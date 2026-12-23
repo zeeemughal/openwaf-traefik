@@ -30,20 +30,21 @@ All notable changes to this project are documented here. The format is based on
 - **Logs:** the engine's refusals of malformed requests (`200003`, `200004`, `200009`, `200016`, `200017`, and the
   `200005` file-name check) are logged as **Protocol violation**; other body parse errors (`200002`) as **Not fully
   inspected**, like their monitor-mode twin `4109019` (before: "Other").
-- **Monitor mode removes only the PCRE flags of the engine's rule `200005`** (rule `4100007`), so its file-name check
-  still applies, like the engine's other multipart rules.
+- **Monitor mode removes only the PCRE flags of the engine's rule `200005`** (rule `4100007`, written by `openwaf
+  apply`), so its file-name check still applies, like the engine's other multipart rules.
 - **A multipart body without its final boundary is now refused by the engine's multipart rules** (`400`, both modes)
   instead of OpenWAF's `4109025` / `4109026`. JSON or XML that ends early still gets `4109025` / `4109026`.
 - `engine/allow-nginx.conf` (deploy and e2e): `server_tokens off` (no nginx version in the `Server` header).
 - UI: Svelte 5.62 (with the syntax it now asks for), Vite 8.4.4 and other dev tools (Dependabot); the UI build image's
   `node:26-alpine` digest updated.
 - Backend dev tools: ruff 0.17.8. CI: `actions/upload-pages-artifact` 5.0.1.
+- e2e on Traefik v3.8.3; the plain-Traefik guide's example uses `traefik:v3.8.3`.
 
 ### Fixed (tests and CI)
 - The e2e scripts print the containers' logs themselves on a failure, before the stack is stopped (#55); the
   separate "Logs on failure" steps ran too late and are removed.
-- The root helper of the e2e suite (`deploy/engine-key.sh`) runs as a compose service, so Dependabot keeps its image
-  pin (#58); an e2e check for `server_tokens off`.
+- The e2e suite's one-off root jobs (e.g. for `deploy/engine-key.sh`) run in a compose service `helper` with the
+  pinned allow image, so Dependabot keeps its pin (#58); an e2e check for `server_tokens off`.
 - "One log event per episode" counts only that episode's events and waits for the collector (#64).
 - Load checks record every request (status, curl exit code, writer / sequence) and print the details on a failure
   (#63, cause still open); a request counts as OK only with `200` and no curl error. The engine burst check reports
@@ -52,7 +53,6 @@ All notable changes to this project are documented here. The format is based on
   schema fails; leaks found at garbage collection fail CI (#53).
 - CI fails when the committed Python locks are out of date (`make lock`, #54).
 - Multipart Lua tests use the real part names, as the engine does (#62).
-- e2e: Traefik v3.8.3. The plain-Traefik guide's example uses `traefik:v3.8.3`.
 
 ### Release
 - Images `ghcr.io/zeeemughal/openwaf-backend:0.1.5` and `ghcr.io/zeeemughal/openwaf-ui:0.1.5`
