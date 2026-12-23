@@ -1287,7 +1287,7 @@ def test_watched_countries_are_the_union_of_every_rule():
         "  sites:\n"
         "    a.example.com: {setting: own, own_mode: allow, own_list: [GB, CN]}\n"
         "    b.example.com: {setting: changes, base_mode: block, add: [RU]}\n"
-        "    c.example.com: {setting: off}\n"
+        "    c.example.com: {setting: \"off\"}\n"
     )
     assert countries.watched(cfg) == ({"GB", "CN"}, {"CN", "RU"})
     assert countries.watched(config.Config()) == (set(), set())
