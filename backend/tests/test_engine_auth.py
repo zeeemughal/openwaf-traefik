@@ -454,7 +454,7 @@ def test_an_apply_the_engine_does_not_enforce_is_rolled_back(basic_config, watch
     with pytest.raises(OpError, match="engine loaded the new rules, but a request without the engine key got 200"):
         svc(basic_config).set_mode("monitor")
     assert rules_text(basic_config) == good  # previous rules back
-    assert "mode: block" in open(basic_config.config_file).read()  # and openwaf.yml
+    assert "mode: block" in Path(basic_config.config_file).read_text()  # and openwaf.yml
     status = svc(basic_config).status()
     assert status["engine_auth"] == "not enforced"
     assert status["engine_auth_reason"].startswith("a request without the engine key got 200")

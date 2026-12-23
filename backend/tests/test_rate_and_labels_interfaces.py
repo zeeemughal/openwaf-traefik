@@ -423,9 +423,9 @@ def test_collector_never_stores_the_engine_key(settings):
         "response": {"status": 403},
         "audit_data": {"messages": [], "action": {"intercepted": True}},
     }  # fmt: skip
-    conn = collector.open_db(settings.db_file)
-    assert collector.store(conn, entry, sites.site_modes(config.Config()), lambda ip: "")
-    conn.commit()
+    with collector.db(settings.db_file) as conn:
+        assert collector.store(conn, entry, sites.site_modes(config.Config()), lambda ip: "")
+        conn.commit()
     detail = collector.detail(settings.db_file, unique_id="k1")
     assert detail and detail["request"]["headers"]["X-OpenWAF-Key"] == "(removed)"
 

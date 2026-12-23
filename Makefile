@@ -67,11 +67,12 @@ e2e-ui:
 screenshots:
 	cd $(UI) && npx playwright install chromium && npm run screenshots
 
+# uv pinned: the same output here and in CI (ci.yml checks that the committed locks match pyproject.toml)
 lock:
-	cd $(BACKEND) && ../$(BIN)/pip install -q uv && \
-	../$(BIN)/uv pip compile pyproject.toml --python-version 3.12 --python-platform linux --generate-hashes \
+	cd $(BACKEND) && $(abspath $(BIN))/pip install -q uv==0.14.0 && \
+	$(abspath $(BIN))/uv pip compile pyproject.toml --python-version 3.12 --python-platform linux --generate-hashes \
 		--custom-compile-command "make lock" -o requirements.lock && \
-	../$(BIN)/uv pip compile pyproject.toml --extra dev --python-version 3.12 --python-platform linux --generate-hashes \
+	$(abspath $(BIN))/uv pip compile pyproject.toml --extra dev --python-version 3.12 --python-platform linux --generate-hashes \
 		--custom-compile-command "make lock" -o requirements-dev.lock
 
 all: lint test e2e e2e-ui

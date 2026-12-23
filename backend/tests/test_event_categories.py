@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 import zlib
+from contextlib import closing
 
 import pytest
 
@@ -86,11 +87,10 @@ def test_a_rule_that_decided_alone_keeps_the_event():
 
 
 def store_all(settings, entries) -> None:
-    conn = collector.open_db(settings.db_file)
-    for e in entries:
-        assert collector.store(conn, e, MODES, lambda ip: "")
-    conn.commit()
-    conn.close()
+    with collector.db(settings.db_file) as conn:
+        for e in entries:
+            assert collector.store(conn, e, MODES, lambda ip: "")
+        conn.commit()
 
 
 def test_filters_and_stats(settings):
@@ -127,7 +127,11 @@ def test_service_validates_the_filters(basic_config):
 
 def old_database(path: str, rows: list[dict]) -> None:
     """An events database written by 0.1.2: no network / tags columns, the network rule as the category."""
-    conn = sqlite3.connect(path)
+    with closing(sqlite3.connect(path)) as conn:
+        _old_rows(conn, rows)
+
+
+def _old_rows(conn: sqlite3.Connection, rows: list[dict]) -> None:
     conn.executescript(
         "CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE, ts INTEGER, site TEXT, ip TEXT, "
         "country TEXT, method TEXT, uri TEXT, status INTEGER, action TEXT, category TEXT, rule_id TEXT, "
@@ -143,20 +147,18 @@ def old_database(path: str, rows: list[dict]) -> None:
              zlib.compress(json.dumps(detail).encode())),
         )  # fmt: skip
     conn.commit()
-    conn.close()
 
 
 def test_backfill_of_older_events(settings):
     rows = [entry([ANON["datacenter"], LFI], intercepted=False) for _ in range(7)]
     rows.append(entry([ANON["datacenter"]], intercepted=True, blocker="4107053"))
     old_database(settings.db_file, rows)
-    conn = collector.open_db(settings.db_file)  # adds the columns
-    assert collector.backfill(conn, MODES, limit=3) == 3  # resumable, in batches
-    first = collector.query(settings.db_file, action="all", limit=100)
-    assert sum(1 for e in first if e["category"] == "Local file inclusion") == 3
-    assert collector.backfill(conn, MODES, limit=100) == 5
-    assert collector.backfill(conn, MODES) == 0  # done
-    conn.close()
+    with collector.db(settings.db_file) as conn:  # adds the columns
+        assert collector.backfill(conn, MODES, limit=3) == 3  # resumable, in batches
+        first = collector.query(settings.db_file, action="all", limit=100)
+        assert sum(1 for e in first if e["category"] == "Local file inclusion") == 3
+        assert collector.backfill(conn, MODES, limit=100) == 5
+        assert collector.backfill(conn, MODES) == 0  # done
     events = collector.query(settings.db_file, action="all", limit=100)
     assert sum(1 for e in events if e["category"] == "Local file inclusion") == 7
     assert all(e["network"] == "datacenter" and e["tags"] == ["datacenter"] for e in events)
@@ -226,32 +228,29 @@ def test_the_ui_knows_every_category_and_network():
 def test_old_database_opened_twice_at_once(settings):
     """Right after an upgrade the collector thread and a request can both add the new columns."""
     old_database(settings.db_file, [entry([SQLI], intercepted=False)])
-    first = sqlite3.connect(settings.db_file)
-    second = collector.open_db(settings.db_file)  # adds the columns
-    first.close()
-    orig = sqlite3.Connection.execute
+    with closing(sqlite3.connect(settings.db_file)) as first, collector.db(settings.db_file):  # 2nd adds the columns
+        first.close()
+        orig = sqlite3.Connection.execute
 
-    class Stale(sqlite3.Connection):  # sees the table before the other connection's ALTER: tries again
-        def execute(self, sql, *args):  # type: ignore[override]
-            if sql.startswith("PRAGMA table_info"):
-                return orig(self, "SELECT 1, 'id' WHERE 0")
-            return orig(self, sql, *args)
+        class Stale(sqlite3.Connection):  # sees the table before the other connection's ALTER: tries again
+            def execute(self, sql, *args):  # type: ignore[override]
+                if sql.startswith("PRAGMA table_info"):
+                    return orig(self, "SELECT 1, 'id' WHERE 0")
+                return orig(self, sql, *args)
 
-    real_connect = sqlite3.connect
-    sqlite3.connect = lambda *a, **k: real_connect(*a, factory=Stale, **k)  # type: ignore[assignment]
-    try:
-        collector.open_db(settings.db_file).close()  # "duplicate column name": ignored
-    finally:
-        sqlite3.connect = real_connect  # type: ignore[assignment]
-    second.close()
+        real_connect = sqlite3.connect
+        sqlite3.connect = lambda *a, **k: real_connect(*a, factory=Stale, **k)  # type: ignore[assignment]
+        try:
+            collector.open_db(settings.db_file).close()  # "duplicate column name": ignored
+        finally:
+            sqlite3.connect = real_connect  # type: ignore[assignment]
 
 
 def test_backfill_is_time_boxed(settings):
     old_database(settings.db_file, [entry([ANON["tor"], SQLI], intercepted=False) for _ in range(5)])
-    conn = collector.open_db(settings.db_file)
-    assert collector.backfill(conn, MODES, seconds=0) == 0  # nothing done, resumes next run
-    assert collector.backfill(conn, MODES) == 5
-    conn.close()
+    with collector.db(settings.db_file) as conn:
+        assert collector.backfill(conn, MODES, seconds=0) == 0  # nothing done, resumes next run
+        assert collector.backfill(conn, MODES) == 5
 
 
 def test_targets_are_the_variables_the_engine_names():
@@ -327,11 +326,10 @@ def test_backfill_and_live_agree_with_a_higher_threshold(settings, yaml):
     live = collector.classify(e, modes)[1]
     assert live == "Datacenter"
     old_database(settings.db_file, [e])
-    conn = collector.open_db(settings.db_file)
-    conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")  # as v2 (threshold 5) left it
-    conn.commit()
-    assert collector.backfill(conn, modes) == 1
-    conn.close()
+    with collector.db(settings.db_file) as conn:
+        conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")  # as v2 (threshold 5) left it
+        conn.commit()
+        assert collector.backfill(conn, modes) == 1
     (event,) = collector.query(settings.db_file, action="all")
     assert (event["category"], event["rule_id"]) == (live, "4107053")
 
@@ -351,16 +349,15 @@ def test_backfill_v3_redoes_rows_v2_already_converted(settings):
     resumable and idempotent; rows stored after it started are not touched again."""
     modes = {**MODES, "inbound_threshold": 10}
     old_database(settings.db_file, [entry([ANON["datacenter"], SQLI], intercepted=False) for _ in range(4)])
-    conn = collector.open_db(settings.db_file)
-    conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")
-    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', 'done')")
-    conn.commit()
-    assert collector.backfill(conn, modes, limit=3) == 3  # resumable
-    assert collector.store(conn, entry([ANON["tor"], SQLI], intercepted=False), MODES, lambda ip: "")
-    conn.commit()  # a live row after v3 started (stored with threshold 5): outside the backfill range
-    assert collector.backfill(conn, modes) == 1
-    assert collector.backfill(conn, modes) == 0  # done: idempotent
-    conn.close()
+    with collector.db(settings.db_file) as conn:
+        conn.execute("UPDATE events SET category='SQL injection', rule_id='942100'")
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('backfill_v2', 'done')")
+        conn.commit()
+        assert collector.backfill(conn, modes, limit=3) == 3  # resumable
+        assert collector.store(conn, entry([ANON["tor"], SQLI], intercepted=False), MODES, lambda ip: "")
+        conn.commit()  # a live row after v3 started (stored with threshold 5): outside the backfill range
+        assert collector.backfill(conn, modes) == 1
+        assert collector.backfill(conn, modes) == 0  # done: idempotent
     events = collector.query(settings.db_file, action="all", limit=10)
     assert sorted(e["category"] for e in events) == ["Datacenter"] * 4 + ["SQL injection"]
 
@@ -390,9 +387,8 @@ def test_outbound_rules_with_a_network_rule_are_the_event():
 
 def test_backfill_gives_data_leakage_too(settings):
     old_database(settings.db_file, [entry([ANON["datacenter"], LEAK], intercepted=False)])
-    conn = collector.open_db(settings.db_file)
-    assert collector.backfill(conn, MODES) == 1
-    conn.close()
+    with collector.db(settings.db_file) as conn:
+        assert collector.backfill(conn, MODES) == 1
     (event,) = collector.query(settings.db_file, action="all")
     assert (event["category"], event["rule_id"], event["network"]) == ("Data leakage", "951220", "datacenter")
 

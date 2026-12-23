@@ -85,14 +85,32 @@ def test_category():
 lupa = pytest.importorskip("lupa.lua53")
 
 
-def run_script(parts: list[tuple[list[str], int | None]], fail: bool = False) -> tuple[str | None, str | None]:
-    """Run openwaf-multipart.lua with a fake ModSecurity `m`: parts = (header lines, size or None for a field).
-    Returns (main's result, the value given to m.setvar)."""
+CD = "content-disposition:"
+
+
+def part_name(lines: list[str], n: int) -> str:
+    """The part's name as ModSecurity names its variables (MULTIPART_PART_HEADERS:<name>, FILES_SIZES:<name>): the
+    Content-Disposition name parameter (p<n> for a part without one)."""
+    for line in lines:
+        found = re.search(r'(?:^|;)\s*name="([^"]*)"', line.partition(":")[2])
+        if line.lower().startswith(CD) and found:
+            return found.group(1)
+    return f"p{n}"
+
+
+def run_script(
+    parts: list[tuple[list[str], int | None]], fail: bool = False, script: str | None = None
+) -> tuple[str | None, str | None]:
+    """Run openwaf-multipart.lua (or `script`) with a fake ModSecurity `m`: parts = (header lines, size or None for a
+    field). The variables carry the parts' real names, as in the engine. Returns (main's result, the value given to
+    m.setvar)."""
     runtime = lupa.LuaRuntime(unpack_returned_tuples=True)
     seen: dict[str, str] = {}
-    headers = [{"name": f"MULTIPART_PART_HEADERS:p{n}", "value": line} for n, (lines, _) in enumerate(parts)
+    names = [part_name(lines, n) for n, (lines, _) in enumerate(parts)]
+    headers = [{"name": f"MULTIPART_PART_HEADERS:{names[n]}", "value": line} for n, (lines, _) in enumerate(parts)
                for line in lines]  # fmt: skip
-    sizes = [{"name": f"FILES_SIZES:p{n}", "value": str(size)} for n, (_, size) in enumerate(parts) if size is not None]
+    sizes = [{"name": f"FILES_SIZES:{names[n]}", "value": str(size)} for n, (_, size) in enumerate(parts)
+             if size is not None]  # fmt: skip
 
     def getvars(name, _transform):
         if fail:
@@ -104,7 +122,7 @@ def run_script(parts: list[tuple[list[str], int | None]], fail: bool = False) ->
         seen[name] = value
 
     runtime.globals().m = runtime.table_from({"getvars": getvars, "setvar": setvar})
-    runtime.execute(engine_files.MULTIPART_LUA)
+    runtime.execute(script if script is not None else engine_files.MULTIPART_LUA)
     result = runtime.globals().main()
     return result, seen.get("tx.openwaf_multipart")
 
@@ -130,11 +148,51 @@ def test_script_cases():
     assert "could not be matched" in unmatched
 
 
+# part names as a client may send them: macros, quotes, and text that looks like a log line or another reason
+PART_NAMES = ("%{REQUEST_HEADERS.Host}", "%{REQUEST_METHOD}", "%{tx.0}", "plain-part-name", "a b;c",
+              "multipart file part 9 has an empty file name", "x' [id 1] [msg y]")  # fmt: skip
+
+
+def reason_is_fixed_text(value: str | None, result: str | None, name: str) -> bool:
+    """The reason the script set: also its result, and no request text (the part name) or macro syntax in it."""
+    if not value or value != result:
+        return False
+    return "%" not in value and "{" not in value and name not in value
+
+
+def test_part_names_reach_the_script_as_in_the_engine():
+    """Control: the fake engine names the variables after the real part names, so the reason check below sees them."""
+    assert part_name([cd('name="%{REQUEST_METHOD}"; filename=""')], 0) == "%{REQUEST_METHOD}"
+    assert part_name([cd('filename=""; name="a b;c"')], 0) == "a b;c"
+    assert part_name(["Content-Type: text/plain"], 3) == "p3"
+
+
 def test_script_never_puts_request_text_into_the_reason():
     """m.setvar expands %{...} macros in its value: request text (a part name) must never reach it."""
-    for name in ("%{REQUEST_HEADERS.Host}", "%{REQUEST_METHOD}", "plain-part-name"):
+    for name in PART_NAMES:
         result, value = run_script([([cd(f'name="{name}"; filename=""')], 7)])
-        assert value and "%" not in value and "{" not in value and name not in value and value == result
+        assert reason_is_fixed_text(value, result, name), (name, value)
+        assert value == "multipart file part 1 has an empty file name and 7 bytes of content"
+
+
+REASON = 'string.format("multipart file part %d has an empty file name and %d bytes of content", i, size)'
+
+
+@pytest.mark.parametrize(
+    "altered_reason",
+    [  # a reason that carries the variable name (the part name) - what the check above must catch
+        REASON + ' .. " (" .. sizes[i].name .. ")"',
+        'string.format("multipart file part %s has an empty file name and %d bytes of content", sizes[i].name, size)',
+    ],
+)
+def test_the_reason_check_catches_a_part_name_in_the_reason(altered_reason):
+    """The test above fails on a script that puts the part name into the reason (checked on altered copies)."""
+    assert REASON in engine_files.MULTIPART_LUA
+    altered = engine_files.MULTIPART_LUA.replace(REASON, altered_reason)
+    for name in PART_NAMES:
+        result, value = run_script([([cd(f'name="{name}"; filename=""')], 7)], script=altered)
+        assert value and name in value, (name, value)  # the altered script ran and named the part
+        assert not reason_is_fixed_text(value, result, name), (name, value)
 
 
 def test_script_error_refuses():

@@ -6,6 +6,7 @@ path, site isolation, monitor mode, the collector's categories, and every interf
 import posixpath
 import re
 import urllib.parse
+from pathlib import Path
 
 import anyio
 import pytest
@@ -509,7 +510,7 @@ def test_limit_path_remove_needs_the_match_when_ambiguous(basic_config, watcher)
 def test_dry_run_and_preview_binding(basic_config, watcher):
     preview = svc(basic_config, dry_run=True).limits_set(body_bytes=65536)
     assert preview["dry_run"] and "+  body_bytes: 65536" in preview["diff"]
-    assert "limits" not in config.loads(open(basic_config.config_file).read()).model_fields_set
+    assert "limits" not in config.loads(Path(basic_config.config_file).read_text()).model_fields_set
     done = svc(basic_config, expect=preview["config_hash"]).limits_set(body_bytes=65536)
     assert done["ok"]
     with pytest.raises(OpError, match="changed since the preview"):

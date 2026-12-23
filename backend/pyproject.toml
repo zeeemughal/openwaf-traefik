@@ -39,7 +39,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-filterwarnings = ["error::ResourceWarning"]
+# a leaked file, socket or database connection fails the test run: a ResourceWarning raised in a test, and one that
+# fires at garbage collection (reported by pytest as an unraisable exception, often in a later test)
+filterwarnings = ["error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning"]
 
 [tool.coverage.run]
 source = ["openwaf"]
