@@ -186,29 +186,32 @@ NOT_OPENWAF_TYPES = SAFE_MIDDLEWARE_TYPES | frozenset({
     "stripprefix", "stripprefixregex", "replacepath", "replacepathregex", "addprefix",
 })  # fmt: skip
 MAX_CHAIN_DEPTH = 8
+MAX_CHAIN_MEMBERS = 256  # middlewares of one router after chains are resolved
 
 
-def expand_chain(
-    chain: list[str], types: dict[str, dict[str, Any]] | None = None, depth: int = 0
-) -> tuple[list[str], bool]:
+def expand_chain(chain: list[str], types: dict[str, dict[str, Any]] | None = None) -> tuple[list[str], bool]:
     """The middlewares a router runs, in order, with every `chain` middleware replaced by its members (Traefik runs
-    them in its place). Complete False: a chain whose members are unknown, a cycle or a nesting deeper than
-    MAX_CHAIN_DEPTH (that chain stays in the list unresolved)."""
+    them in its place). Complete False - and the list stops there: a chain whose members are unknown, a cycle, a
+    nesting deeper than MAX_CHAIN_DEPTH or more than MAX_CHAIN_MEMBERS middlewares."""
     out: list[str] = []
-    complete = True
-    for name in chain:
-        kind = (types or {}).get(name) or {}
-        if kind.get("type") != "chain":
-            out.append(name)
-            continue
-        members = kind.get("members")
-        if depth >= MAX_CHAIN_DEPTH or not isinstance(members, list):
-            out.append(name)
-            complete = False
-            continue
-        inner, inner_complete = expand_chain([str(m) for m in members], types, depth + 1)
-        out += inner
-        complete = complete and inner_complete
+
+    def walk(names: list[str], path: tuple[str, ...]) -> bool:
+        for name in names:
+            kind = (types or {}).get(name) or {}
+            if kind.get("type") != "chain":
+                out.append(name)
+                if len(out) > MAX_CHAIN_MEMBERS:
+                    return False
+                continue
+            members = kind.get("members")
+            if name in path or len(path) >= MAX_CHAIN_DEPTH or not isinstance(members, list):
+                out.append(name)
+                return False
+            if not walk([str(m) for m in members], (*path, name)):
+                return False
+        return True
+
+    complete = walk(chain, ())
     return out, complete
 
 

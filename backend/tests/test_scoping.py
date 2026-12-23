@@ -47,6 +47,9 @@ TYPES = {
 }
 
 
+WAF_CHAINS = {"waf@file", "chain-waf@file"}  # the middlewares of TYPES that run the WAF (the emulation's own table)
+
+
 def snapshot(*routers, when=NOW):
     return {"time": when, "routers": list(routers), "services": [], "middlewares": dict(WAF),
             "middleware_types": dict(TYPES)}  # fmt: skip
@@ -239,7 +242,7 @@ def traefik_route(routers, raw_host, raw_path, entrypoint, tls=False):
             matched = rule_matches(apps.parse_rule(r["rule"]), host, path)
             if matched and (best is None or r["priority"] > best[0]):
                 # requests a catch-all takes that no OpenWAF inspects never reach the engine
-                seen = scoping.inspected(r.get("middlewares") or [], WAF, TYPES)
+                seen = any(m in WAF_CHAINS for m in r.get("middlewares") or [])
                 best = (r["priority"], "catch" if seen else "uninspected")
             continue
         for h, p in routes:
@@ -840,6 +843,25 @@ def test_a_negated_host_inside_an_app_rule_makes_no_route():
         assert apps.expand_rule(rule) is None
         info = scoping._rule_info(rule, {})
         assert info["any_host"] and not info["named"] and not info["regexps"], rule
+
+
+def test_expand_chain_stops_at_cycles_and_fan_out():
+    """A chain that names itself, or chains of chains that fan out, never expand without bound."""
+    loop = {"a@docker": {"type": "chain", "members": ["a@docker"] * 50}}
+    names, complete = scoping.expand_chain(["a@docker"], loop)
+    assert not complete and names == ["a@docker"]
+    fan = {f"c{i}@file": {"type": "chain", "members": [f"c{i + 1}@file"] * 6} for i in range(8)}
+    names, complete = scoping.expand_chain(["c0@file"], fan)
+    assert not complete and len(names) <= scoping.MAX_CHAIN_MEMBERS + 1
+    assert scoping.inspected(["a@docker"], WAF, loop) and scoping.inspected(["c0@file"], WAF, fan)
+    ok = {"c@file": {"type": "chain", "members": ["rt@file", "waf@file"]}, "rt@file": {"type": "headers"}}
+    assert scoping.expand_chain(["c@file", "c@file"], ok) == (["rt@file", "waf@file"] * 2, True)
+
+
+def test_a_long_run_of_negations_is_ambiguous_not_a_recursion_error():
+    assert apps.expand_rule("!" * 2000 + "Host(`a.example.com`)") is None
+    with pytest.raises(apps.Ambiguous):
+        apps.parse_rule("!" * 2000 + "Host(`a.example.com`)")
 
 
 def test_middleware_types_resolve_chain_members():

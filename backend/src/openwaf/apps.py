@@ -202,6 +202,8 @@ class _Parser:
         return ("and", parts) if len(parts) > 1 else parts[0]
 
     def unary(self, depth: int) -> Any:
+        if depth > MAX_RULE_DEPTH:
+            raise Ambiguous("nested too deeply")
         if self.peek() == "not":
             self.pos += 1
             return ("not", self.unary(depth + 1))
