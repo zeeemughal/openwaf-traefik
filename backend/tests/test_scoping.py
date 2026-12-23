@@ -47,6 +47,9 @@ TYPES = {
 }
 
 
+WAF_CHAINS = {"waf@file", "chain-waf@file"}  # the middlewares of TYPES that run the WAF (the emulation's own table)
+
+
 def snapshot(*routers, when=NOW):
     return {"time": when, "routers": list(routers), "services": [], "middlewares": dict(WAF),
             "middleware_types": dict(TYPES)}  # fmt: skip
@@ -204,6 +207,26 @@ def traefik_path(raw):
     return result
 
 
+def rule_matches(node, host, path):
+    """Traefik's matchers the test's rules use, on the parsed rule: Host (lower-cased host, port and one trailing dot
+    removed), HostRegexp (case-sensitive, on that host), PathPrefix (a byte prefix of the routing path), with
+    `!`, `&&`, `||`."""
+    kind = node[0]
+    if kind == "not":
+        return not rule_matches(node[1], host, path)
+    if kind in ("and", "or"):
+        results = [rule_matches(part, host, path) for part in node[1]]
+        return all(results) if kind == "and" else any(results)
+    name, args = node[1].lower(), node[2]
+    if name == "host":
+        return host in [a.lower() for a in args]
+    if name == "hostregexp":
+        return any(re.search(a, host) for a in args)
+    if name == "pathprefix":
+        return any(path.startswith(a) for a in args)
+    raise AssertionError(f"matcher not emulated: {name}")
+
+
 def traefik_route(routers, raw_host, raw_path, entrypoint, tls=False):
     """What Traefik picks on (entrypoint, TLS): a route (host, path), "catch" (a router without a fixed host), or
     None (404). TLS and plain routers of an entrypoint are separate."""
@@ -215,13 +238,11 @@ def traefik_route(routers, raw_host, raw_path, entrypoint, tls=False):
         if entrypoint not in r["entryPoints"] or ("tls" in r) != tls or r.get("status") == "disabled":
             continue
         routes = apps.expand_rule(r["rule"])
-        if routes is None:  # the test's catch-alls: PathPrefix(`/p`) or HostRegexp(`^host$`)
-            found = re.fullmatch(r"PathPrefix\(`([^`]*)`\)", r["rule"])
-            regexp = re.fullmatch(r"HostRegexp\(`([^`]*)`\)", r["rule"])
-            matched = (found and path.startswith(found.group(1))) or (regexp and re.search(regexp.group(1), host))
+        if routes is None:  # the test's routers without a fixed host (catch-alls, HostRegexp, negations)
+            matched = rule_matches(apps.parse_rule(r["rule"]), host, path)
             if matched and (best is None or r["priority"] > best[0]):
                 # requests a catch-all takes that no OpenWAF inspects never reach the engine
-                seen = scoping.inspected(r.get("middlewares") or [], WAF, TYPES)
+                seen = any(m in WAF_CHAINS for m in r.get("middlewares") or [])
                 best = (r["priority"], "catch" if seen else "uninspected")
             continue
         for h, p in routes:
@@ -239,9 +260,21 @@ PATHS = ["", "/api", "/api/", "/apiary", "/API", "/x", "/x/y", "/a", "/api/v2"]
 MODES = ["block", "monitor", "off"]
 
 
+# negations (`!`): Traefik routes every request the negated matcher does NOT match - never a fixed host or path
+NEGATED_RULES = [
+    "!Host(`b.example.com`)",
+    "Host(`a.example.com`) && !PathPrefix(`/api`)",
+    "!HostRegexp(`^b\\.example\\.com$`)",
+    "!(Host(`a.example.com`) || PathPrefix(`/x`))",
+    "PathPrefix(`/x`) && !Host(`a.example.com`)",
+    "Host(`zz.example.com`) || !Host(`a.example.com`, `zz.example.com`)",
+]
+
+
 def random_setup(rng):
     """Random apps on two hosts, each route its own router: random entrypoints and TLS, Host-only, path or OR
-    rules; sometimes a host's own site settings, a route outside every app, a catch-all or a HostRegexp router."""
+    rules; sometimes a host's own site settings, a route outside every app, a catch-all, a HostRegexp router or a
+    router with a negated matcher."""
     routes = rng.sample([(h, p) for h in HOSTS for p in PATHS], rng.randint(2, 7))
     apps_cfg, routers = {}, []
     for n, (host, path) in enumerate(routes):
@@ -256,7 +289,7 @@ def random_setup(rng):
         routers.append(router(f"r{n}", rule, entrypoints, tls=rng.random() < 0.3))
     for n in range(rng.randint(0, 2)):  # routers without a fixed host
         rule = rng.choice(["PathPrefix(`/`)", "PathPrefix(`/api`)", "HostRegexp(`^a\\.example\\.com$`)",
-                           "HostRegexp(`^(a|z)\\.example\\.com$`)"])  # fmt: skip
+                           "HostRegexp(`^(a|z)\\.example\\.com$`)", *NEGATED_RULES])  # fmt: skip
         chain = rng.choice([("waf@file",), ("waf@file",), (), ("chain-waf@file",), ("chain-plain@file",)])
         routers.append(router(f"c{n}", rule, rng.choice([("web",), ("websecure",)]),
                               priority=rng.choice([1, 15, 21, 30, 60]), tls=rng.random() < 0.3,
@@ -780,6 +813,59 @@ def test_f1_a_catch_all_inspected_through_a_chain_counts():
     assert scoping.effective(plan, "h.example.com", "/x")["mode"] == "monitor"  # the bare channel adds own
     routers[1]["middlewares"] = ["chain-plain@file"]
     assert scoping.effective(plan_of(yaml_text, *routers), "h.example.com", "/x")["mode"] == "off"
+
+
+@pytest.mark.parametrize("rule", [*NEGATED_RULES, "! Host(`h.example.com`)", "!(!Host(`h.example.com`))"])
+def test_a_negated_matcher_is_never_a_fixed_host(rule):
+    """`!Host(h)` serves every host but h: it is never read as a route of h (no member, no app settings) and counts
+    as a router that may take any host's requests - a host it can win on is ambiguous (its strictest)."""
+    assert apps.expand_rule(rule) is None
+    yaml_text = "mode: monitor\napps: {open: {routes: [h.example.com], mode: off}}"
+    root = router("root", "Host(`h.example.com`)", ("web",))
+    plan = plan_of(yaml_text, root, router("neg", rule, ("web",), priority=1000))
+    hp = host_plan(plan, "h.example.com")
+    assert hp["ambiguous"].startswith("router neg@file (no fixed host)"), hp
+    assert scoping.effective(plan, "h.example.com", "/x")["mode"] == "monitor"
+    # it only loses to the host's routers: on its own entrypoint it serves the host's other paths with own settings
+    yaml_text = "mode: monitor\napps: {open: {routes: [h.example.com/app], mode: off}}"
+    plan = plan_of(yaml_text, router("root", "Host(`h.example.com`) && PathPrefix(`/app`)", ("web",)),
+                   router("neg", rule, ("web",), priority=1))  # fmt: skip
+    hp = host_plan(plan, "h.example.com")
+    assert hp["ambiguous"] == "" and scoping.effective(plan, "h.example.com", "/x")["mode"] == "monitor"
+    assert scoping.effective(plan, "h.example.com", "/app")["mode"] == "off"
+
+
+def test_a_negated_host_inside_an_app_rule_makes_no_route():
+    """`Host(a) && !Host(b)` or `Host(a) || !Host(b)`: not Host() [&& PathPrefix()] - no route, the rule may take
+    any host."""
+    for rule in ("Host(`a.example.com`) && !Host(`b.example.com`)", "Host(`a.example.com`) || !Host(`b.example.com`)",
+                 "!HostRegexp(`^a\\.example\\.com$`) && PathPrefix(`/x`)"):  # fmt: skip
+        assert apps.expand_rule(rule) is None
+        info = scoping._rule_info(rule, {})
+        assert info["any_host"] and not info["named"] and not info["regexps"], rule
+
+
+def test_expand_chain_stops_at_cycles_and_fan_out():
+    """A chain that names itself, or chains of chains that fan out, never expand without bound."""
+    loop = {"a@docker": {"type": "chain", "members": ["a@docker"] * 50}}
+    names, complete = scoping.expand_chain(["a@docker"], loop)
+    assert not complete and names == ["a@docker"]
+    fan = {f"c{i}@file": {"type": "chain", "members": [f"c{i + 1}@file"] * 6} for i in range(8)}
+    names, complete = scoping.expand_chain(["c0@file"], fan)
+    assert not complete and len(names) <= scoping.MAX_CHAIN_MEMBERS + 1
+    assert scoping.inspected(["a@docker"], WAF, loop) and scoping.inspected(["c0@file"], WAF, fan)
+    empty = {f"c{i}@file": {"type": "chain", "members": [f"c{i + 1}@file"] * 20} for i in range(7)}
+    empty["c7@file"] = {"type": "chain", "members": []}  # fan-out that ends in an empty chain: no leaf at all
+    names, complete = scoping.expand_chain(["c0@file"], empty)
+    assert not complete and names == []
+    ok = {"c@file": {"type": "chain", "members": ["rt@file", "waf@file"]}, "rt@file": {"type": "headers"}}
+    assert scoping.expand_chain(["c@file", "c@file"], ok) == (["rt@file", "waf@file"] * 2, True)
+
+
+def test_a_long_run_of_negations_is_ambiguous_not_a_recursion_error():
+    assert apps.expand_rule("!" * 2000 + "Host(`a.example.com`)") is None
+    with pytest.raises(apps.Ambiguous):
+        apps.parse_rule("!" * 2000 + "Host(`a.example.com`)")
 
 
 def test_middleware_types_resolve_chain_members():
