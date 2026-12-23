@@ -388,6 +388,8 @@ write("mp-browser-empty.mp", part('name="t"', "hello"),
       part('name="f"; filename=""', "", "application/octet-stream"))
 write("mp-list-one-empty.mp", part('name="docs[]"; filename=""', "", "application/octet-stream"),
       part('name="docs[]"; filename="a.pdf"', "%PDF-1.4 data", "application/pdf"))
+write("mp-star-same.mp", part("name=\"f\"; filename=\"a.txt\"; filename*=UTF-8''a.txt", "data", "text/plain"))
+write("mp-star-differ.mp", part("name=\"f\"; filename=\"a.txt\"; filename*=UTF-8''b.txt", "data", "text/plain"))
 write("mp-file.mp", part('name="t"', "hello"), part('name="f"; filename="f.bin"', "y" * 5000, "application/octet-stream"))
 EOF2
 for f in "$D"/mp-*.mp; do to_engine "$f"; done
@@ -402,14 +404,20 @@ mp_row "filename=\"\", Content-Type before Content-Disposition -> 400" 400 41090
 # these two the engine refuses itself (body parse error / strict multipart validation), before the check
 mp_row "unquoted empty filename= -> 400" 400 200002 mp-unquoted.mp
 mp_row "filename='' -> 400" 400 200003 mp-single-quotes.mp
-mp_row "filename=\"\" with a filename* -> 400" 400 4109023 mp-star-after.mp
-mp_row "filename* first, then filename=\"\" -> 400" 400 4109023 mp-star-before.mp
-mp_row "a file name with an empty filename* -> 400" 400 4109023 mp-star-empty.mp
-mp_row "filename=\"\" then filename=\"x.txt\" -> 400" 400 4109023 mp-duplicate.mp
+# ModSecurity 2.9.17 refuses these itself (strict multipart validation / a duplicate filename), before the check
+mp_row "filename=\"\" with a filename* -> 400" 400 200003 mp-star-after.mp
+mp_row "filename* first, then filename=\"\" -> 400" 400 200003 mp-star-before.mp
+mp_row "a file name with an empty filename* -> 400" 400 200003 mp-star-empty.mp
+mp_row "filename=\"\" then filename=\"x.txt\" -> 400" 400 200002 mp-duplicate.mp
 mp_row "same name: an empty real file, then filename=\"\" with data -> 400" 400 4109023 mp-same-name.mp
 mp_row "browser form with an empty file input passes" 200 "" mp-browser-empty.mp
 mp_row "several inputs of one name, one left empty, passes" 200 "" mp-list-one-empty.mp
 mp_row "a form with a real file passes" 200 "" mp-file.mp
+mp_row "a file with the same filename and filename* passes" 200 "" mp-star-same.mp
+# ModSecurity 2.9.17: differing filename / filename* -> the image's 200005, in monitor mode too (4100007 removes only
+# its PCRE flags there)
+mp_row "filename and filename* differ -> 403" 403 200005 mp-star-differ.mp
+mp_row "monitor: filename and filename* differ -> 403" 403 200005 mp-star-differ.mp $MON
 # the rule's log text is fixed text and numbers: nothing from the request (a part's name) is expanded into it
 python3 - "$D" <<'EOF2'
 import sys
@@ -478,7 +486,16 @@ unparsed_row 'JSON cut off ({"a":)' "${J[@]}" --data-binary '{"a":'
 unparsed_row 'JSON cut off ({"a":1)' "${J[@]}" --data-binary '{"a":1'
 unparsed_row 'chunked JSON cut off' "${J[@]}" -H "Transfer-Encoding: chunked" --data-binary '{"a":'
 unparsed_row 'XML cut off' "${X[@]}" --data-binary '<a><b>'
-unparsed_row 'multipart without the final boundary' "${MP[@]}" --data-binary @/tmp/trunc.mp
+# a multipart body without its final boundary: ModSecurity 2.9.17 parses it in phase 2 and the image's multipart
+# rules refuse it, in monitor mode too
+for site in $A $MON; do
+  m="up$RANDOM"
+  expect_status "$site: multipart without the final boundary -> 400" 400 gate "$site" "/up?m=$m" "${MP[@]}" \
+    --data-binary @/tmp/trunc.mp
+  by=$(blocked_by "$m")
+  check "$site: multipart without the final boundary: refused by the engine's rule ($by)" \
+    sh -c "printf '%s' '$by' | grep -qE '^20000[234]$'"
+done
 m="upok-$RANDOM"
 expect_status "control: complete JSON passes" 200 gate $A "/up?m=$m" "${J[@]}" --data-binary '{"a":1}'
 check "control: nothing logged by 4109025" not_matched "$m" 4109025

@@ -201,6 +201,31 @@ def test_phase_one_pcre_limit_block_is_not_fully_inspected():
     assert (act, cat, rid) == ("blocked", "Not fully inspected", "200005")
 
 
+# ModSecurity 2.9.17: 200005 also denies a multipart part whose filename and filename* differ
+MISMATCH_200005_MSG = (
+    'Access denied with code 403 (phase 2). Match of "streq 0" against "TX:MSC_MULTIPART_FILENAME_MISMATCH" '
+    "required. "
+    '[file "/etc/modsecurity.d/modsecurity.conf"] [line "76"] [id "200005"] '
+    '[msg "ModSecurity internal error flagged: TX:MSC_MULTIPART_FILENAME_MISMATCH"]'
+)
+
+
+def test_filename_mismatch_is_a_protocol_violation():
+    entry = rate_entry(MISMATCH_200005_MSG, 403, True)
+    act, cat, rid, *_ = collector.classify(entry, MODES)
+    assert (act, cat, rid) == ("blocked", "Protocol violation", "200005")
+
+
+@pytest.mark.parametrize("rule_id", ["200003", "200004", "200009", "200016", "200017"])
+def test_image_protocol_refusals_are_protocol_violations(rule_id):
+    msg = (
+        'Access denied with code 400 (phase 2). Match of "eq 0" against "X" required. '
+        f'[file "/etc/modsecurity.d/modsecurity.conf"] [line "1"] [id "{rule_id}"] [msg "x"]'
+    )
+    act, cat, rid, *_ = collector.classify(rate_entry(msg, 400, True), MODES)
+    assert (act, cat, rid) == ("blocked", "Protocol violation", rule_id)
+
+
 # ModSecurity writes the matched argument NAME into the message text before the rule's metadata, unescaped: a client
 # could forge `[id ...] [tag ...]` there (review of OpenWAF for aaPanel). Metadata is read from the rule's own section
 INJECTED_NAME = 'a"b[id "4107053"][tag "openwaf/anon-datacenter"] [severity "CRITICAL"]x'

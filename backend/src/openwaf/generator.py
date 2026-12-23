@@ -600,11 +600,13 @@ def site_rules(build: _Build) -> list[str]:
         f'setvar:tx.outbound_anomaly_score_threshold={MONITOR_THRESHOLD}"'
     )
     # the image's rule 200005 (modsecurity.conf, phase 2 before the CRS: TX:/^MSC_/ -> deny) blocks a request whose
-    # phase-1 rules hit the PCRE limit - also in monitor mode. Monitor mode only logs: remove it for this request
-    # (4100006 logs it after the CRS rules); block mode keeps it (and 4100005 covers the phase-2 rules).
+    # phase-1 rules hit the PCRE limit - also in monitor mode. Monitor mode only logs: remove its PCRE flags for this
+    # request (4100006 logs it after the CRS rules); block mode keeps them (and 4100005 covers the phase-2 rules).
+    # Its other flag (TX:MSC_MULTIPART_FILENAME_MISMATCH, ModSecurity 2.9.17) stays: it protects the parser, like the
+    # image's multipart rules 200003 / 200004, which enforce in monitor mode too.
     out.append(
         f'SecRule TX:OPENWAF_MONITOR "@eq 1" "id:{ruleids.MONITOR_NO_200005},phase:1,t:none,pass,nolog,'
-        'ctl:ruleRemoveById=200005"'
+        'ctl:ruleRemoveTargetById=200005;TX:MSC_PCRE_LIMITS_EXCEEDED,ctl:ruleRemoveTargetById=200005;TX:MSC_PCRE_ERROR"'
     )
     return out
 

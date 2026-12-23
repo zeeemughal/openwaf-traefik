@@ -64,3 +64,9 @@ def test_normal_rules_still_allowed(text):
 def test_continuation_lines_are_refused(text):
     with pytest.raises(ValueError, match="continuation line"):
         check_custom_rules(text)
+
+
+def test_the_documented_filename_mismatch_exception_is_accepted():
+    # docs/guides/body-limits.md: .NET uploads with a non-ASCII file name (ModSecurity 2.9.17's rule 200005 flag)
+    line = 'SecRuleUpdateTargetById 200005 "!TX:MSC_MULTIPART_FILENAME_MISMATCH"'
+    assert check_custom_rules(line) == line

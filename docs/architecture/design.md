@@ -63,8 +63,8 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
 
 ## Decisions (fixed)
 - **One repo** (`plugin/`, `engine/`, `backend/`, `ui/`, `deploy/`, `tests/`, `docs/`).
-- **Engine = official images, unchanged, pinned by digest** (`owasp/modsecurity-crs:apache` = ModSecurity 2.9.15 +
-  CRS 4.31.0, `nginx`, `traefik`, `traefik/whoami` for tests; the backend's Python base too). Ours is env vars +
+- **Engine = official images, unchanged, pinned by digest** (`owasp/modsecurity-crs:apache` = ModSecurity 2.9.17 +
+  CRS 4.32.0, `nginx`, `traefik`, `traefik/whoami` for tests; the backend's Python base too). Ours is env vars +
   mounted files only. The **backend** is the one image we build ourselves (published to GHCR later).
 - OpenWAF rules are mounted as a **CRS plugin**: our directory over `/etc/modsecurity.d/owasp-crs/plugins`
   containing `openwaf-config.conf`, `openwaf-before.conf`, `openwaf-after.conf` – all three must exist (Apache fails
@@ -329,14 +329,14 @@ Made while building the backend (simplest secure option where the spec left a ch
     (included after the image's `modsecurity.conf`, same server context) override the image's env values; the
     generator sets them to the highest configured limit, never below 128 KiB / 1000, capped at 1 MiB / 5000 by
     validation. Nothing raised = the 0.1.0 values exactly. `ctl:requestBodyNoFilesLimit` / `ctl:argumentsLimit` do
-    not exist in 2.9.15 (`ctl:requestBodyLimit` does, but counts files and answers with the native 413), so per-site
+    not exist in 2.9.17 (`ctl:requestBodyLimit` does, but counts files and answers with the native 413), so per-site
     limits are rules below the ceilings. `SecRuleRemoveById 200007` there too: it hard-codes `&ARGS @ge
     ${MODSEC_ARGUMENTS_LIMIT}`.
   - **The engine decides what is multipart.** `REQBODY_PROCESSOR` is set in phase 1 (ModSecurity for form /
     multipart, the image's 200000/200001/200006 for XML / JSON, case-insensitive, with parameters). Non-file size =
     `Content-Length` (exact in phase 1 for every body through the plugin, which sends one), minus
     `FILES_COMBINED_SIZE` when the processor is `MULTIPART` (phase 2; over-counts the framing, ~150 B per part).
-    `REQUEST_BODY_LENGTH` is no size (it stops at the in-memory limit for JSON / multipart), `ARGS_COMBINED_SIZE`
+    `REQUEST_BODY_LENGTH` is not used (before 2.9.17 it stopped at the in-memory limit), `ARGS_COMBINED_SIZE`
     neither. A type the engine does not parse (`multipart/related`, none, unknown) counts whole.
   - **Rules** (ids 4109xxx): phase 1 global -> site -> path limits into `tx.openwaf_body_limit` /
     `tx.openwaf_args_limit`; `Transfer-Encoding` -> 400; `Content-Length` over the limit and not multipart -> 413

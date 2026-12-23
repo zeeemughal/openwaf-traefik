@@ -414,7 +414,9 @@ def test_collector_categories():
     assert collector.categorize(parsed([message("200002", [], "JSON parsing error: More than 1000 JSON keys")])) == (
         "Too many fields"
     )
-    assert collector.categorize(parsed([message("200002", [], "JSON parsing error: lexical error")])) == "Other"
+    assert collector.categorize(parsed([message("200002", [], "JSON parsing error: lexical error")])) == (
+        "Not fully inspected"
+    )
 
 
 def test_classify_names_the_engine_refusals():

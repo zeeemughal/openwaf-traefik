@@ -308,6 +308,15 @@ NATIVE_BODY_LIMIT_RE = re.compile(r"Request body .{0,40}larger than the configur
 ARGS_ERROR_RE = re.compile(r"SecArgumentsLimit exceeded|(?:JSON pars(?:er|ing) error: )?More than [0-9]+ JSON keys")
 
 
+# the image's modsecurity.conf deny rules for malformed requests: multipart strict validation (200003), unmatched
+# boundary (200004), filename parameter inside a quoted part name (200016), raw "#" in the request target (200009),
+# request target without a path (200017)
+ENGINE_PROTOCOL_IDS = {"200003", "200004", "200009", "200016", "200017"}
+# 200005's flag for a multipart part whose filename and filename* differ (ModSecurity 2.9.17)
+FILENAME_MISMATCH = "TX:MSC_MULTIPART_FILENAME_MISMATCH"
+ENGINE_DENY_IDS = ENGINE_PROTOCOL_IDS | {"200005"}
+
+
 def categorize(messages: list[Message], action_message: str = "") -> str:
     tags = [t for m in messages for t in m["tags"]]
     for tag, name in CATEGORY_TAGS:
@@ -323,7 +332,12 @@ def categorize(messages: list[Message], action_message: str = "") -> str:
             return "Protocol violation"
         if message["id"].startswith("913"):
             return "Scanner"
-        if message["id"] == "200005":  # the image's TX:/^MSC_/ rule: a phase-1 rule hit the PCRE limit
+        if message["id"] == "200005":  # the image's TX:/^MSC_/ rule: its message names the engine's flag
+            return "Protocol violation" if FILENAME_MISMATCH in message["msg"].upper() else "Not fully inspected"
+        if message["id"] in ENGINE_PROTOCOL_IDS:
+            return "Protocol violation"
+    for message in messages:
+        if message["id"] == "200002":  # any other body parse error (as its monitor-mode twin 4109019)
             return "Not fully inspected"
     return "Other"
 
@@ -409,7 +423,7 @@ def classify(entry: dict[str, Any], modes: sites.SiteModes) -> tuple[str, str, s
         # describe a blocked request by the rule that blocked it: an OpenWAF rule (41xxxxx) or, for the CRS anomaly
         # block, the strongest CRS rule
         blocker = next((m["id"] for m in messages if m["match"].startswith("Access denied")), "")
-        if intercepted and (blocker.startswith("41") or blocker == "200005"):
+        if intercepted and (blocker.startswith("41") or blocker in ENGINE_DENY_IDS):
             pool = [m for m in real if m["id"] == blocker] or real
         elif intercepted and blocker in ("949110", "959100"):
             pool = [m for m in real if not m["id"].startswith("41")] or real

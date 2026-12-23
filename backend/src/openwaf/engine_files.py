@@ -64,8 +64,8 @@ local function parameters(value)
   return out
 end
 
--- The reason is fixed text and numbers only: m.setvar expands %{...} macros in its value, so no text from the
--- request (a part's name, a header) may ever be part of it.
+-- The reason is fixed text and numbers only: m.setvar expanded %{...} macros in its value before ModSecurity
+-- 2.9.17, so no text from the request (a part's name, a header) may ever be part of it.
 local function flag(reason)
   m.setvar("tx.openwaf_multipart", reason)
   return reason
