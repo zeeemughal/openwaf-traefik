@@ -262,6 +262,8 @@ def test_stored_collections_fill_rules_without_one():
     full = [{"name": f"s{i}", "limit": 5, "collection": "user"} for i in range(10)]
     cfg = config.parse({"rate_limits": [*full, rules[0]]}, stored)  # its stored collection is full: the least-full
     assert cfg.rate_limits[-1].collection == "resource"
+    with pytest.raises(ConfigError):  # a wrong type is a readable error, not a crash
+        config.parse({"rate_limits": [dict(rules[0], collection=[])]}, stored)
 
 
 def test_a_hand_written_overfull_collection_is_a_clear_error():

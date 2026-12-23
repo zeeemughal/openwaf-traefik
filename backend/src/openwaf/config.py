@@ -1116,7 +1116,7 @@ def _with_stored_collections(data: dict[str, Any], stored: dict[str, str]) -> di
         return data
     count = dict.fromkeys(RATE_COLLECTIONS, 0)
     for rule in rules:
-        if isinstance(rule, dict) and rule.get("collection") in count:
+        if isinstance(rule, dict) and isinstance(rule.get("collection"), str) and rule["collection"] in count:
             count[rule["collection"]] += 1
     filled: list[Any] = []
     for rule in rules:
