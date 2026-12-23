@@ -18,6 +18,11 @@ Or edit them in the web UI (**Custom rules**). An example rule:
 SecRule REQUEST_URI "@beginsWith /old-admin/" "id:1001,phase:1,deny,status:404,log,msg:'old admin path'"
 ```
 
+Keep the default logging actions (`log,auditlog`, or leave them out). A rule written with `nolog,auditlog` still
+writes its match into the audit log, but without the alert prefix (`Warning.`) the engine adds for logged rules.
+OpenWAF reads rule metadata only from alerts, so in the event list such a match has no rule id, tags or severity:
+only its message text is shown.
+
 The engine checks the syntax before it loads the rules (`httpd -t`). If it refuses them, nothing changes: the
 previous rules and `openwaf.yml` stay.
 

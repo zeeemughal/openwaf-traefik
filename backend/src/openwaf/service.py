@@ -691,6 +691,7 @@ class Service:
             for name, item in out["lists"].items()
             if isinstance(item.get("refused"), dict)
         ]
+        out["warnings"] += [str(item["stale_hold"]) for item in out["lists"].values() if item.get("stale_hold")]
         try:
             cfg = self.load()
         except ConfigError as error:
@@ -938,18 +939,20 @@ class Service:
             out["discovery"] = "ok"
             known = True
             try:
-                middlewares = discovery.openwaf_middlewares(api, auth)
+                raw_middlewares = discovery.http_middlewares(api, auth)
+                middlewares = discovery.openwaf_of(raw_middlewares)
+                types = scoping.middleware_types(raw_middlewares)  # chains resolved as the scoping plan does
             except (OSError, ValueError) as error:  # the hosts are still worth listing: verdicts "unknown"
                 log.warning("reading the OpenWAF middlewares from Traefik failed: %s", error)
                 out["discovery"] = f"error: OpenWAF middlewares not readable, inspection unknown: {error}"
-                middlewares, known = {}, False
+                middlewares, types, known = {}, {}, False
             tcp: list[dict[str, Any]] = []
             try:
                 tcp = discovery.tcp_routers(api, auth) if tcp_routers else []
             except (OSError, ValueError) as error:
                 log.info("Traefik TCP routers not read: %s", error)
             grouped = hostgroups.group(
-                discovery.flatten(routers), middlewares, cfg, self.engine_key_sha1(), routers, tcp, known
+                discovery.flatten(routers), middlewares, cfg, self.engine_key_sha1(), routers, tcp, known, types
             )
             out["discovered"] = grouped["discovered"]
             out["unhosted_routers"] = grouped["unhosted_routers"]

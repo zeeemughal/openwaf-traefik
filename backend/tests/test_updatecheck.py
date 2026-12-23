@@ -6,6 +6,7 @@ reaches GitHub: the checks get a fake fetcher, the real one is only run against 
 import http.server
 import json
 import os
+import socket
 import ssl
 import threading
 import time
@@ -518,6 +519,15 @@ class Stub(http.server.BaseHTTPRequestHandler):
                     time.sleep(0.2)
             except OSError:  # the client gave up (the point of the test)
                 pass
+        elif self.path == "/slow-headers":
+            try:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                for _ in range(40):  # #69: a header that trickles in, one byte every 0.2 s
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:
+                pass
         elif self.path == "/not-modified":
             self.send_response(304)
             self.end_headers()
@@ -567,6 +577,26 @@ def test_real_fetcher_has_one_deadline_for_the_whole_answer(stub):
     with pytest.raises(updatecheck.CheckError, match="timed out"):
         REAL_HTTPS_GET(stub + "/trickle", {}, timeout=1.0)
     assert time.monotonic() - started < 2.5  # 40 bytes x 0.2 s = 8 s without the deadline
+
+
+def test_real_fetcher_deadline_covers_the_headers(stub):
+    """#69: the deadline is for the whole request, not only the body."""
+    started = time.monotonic()
+    with pytest.raises(updatecheck.CheckError, match="timed out"):
+        REAL_HTTPS_GET(stub + "/slow-headers", {}, timeout=1.0)
+    assert time.monotonic() - started < 2.5
+
+
+def test_real_fetcher_deadline_covers_the_dns_lookup(monkeypatch):
+    def slow_dns(*args, **kwargs):
+        time.sleep(3)
+        raise OSError("no DNS in tests")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_dns)
+    started = time.monotonic()
+    with pytest.raises(updatecheck.CheckError, match="timed out"):
+        REAL_HTTPS_GET("https://api.example.invalid/", {}, timeout=0.5)
+    assert time.monotonic() - started < 2
 
 
 def test_real_fetcher_does_not_follow_redirects(stub):

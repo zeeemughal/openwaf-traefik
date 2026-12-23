@@ -23,7 +23,7 @@ Run everything below on the Dokploy server, as a user that may run `docker` (and
 ## 1. Get the files and detect the network
 
 ```sh
-git clone --branch v0.1.4 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
+git clone --branch v0.1.5 https://github.com/zeeemughal/openwaf-traefik.git && cd openwaf-traefik/deploy
 ./detect-network.sh dokploy-network
 ```
 
@@ -81,7 +81,7 @@ API or the Dokploy dashboard.
 mkdir -p data/rules data/logs data/status data/backend
 cp ../engine/rules/* data/rules/              # the engine needs these files to start
 sudo chown -R 999:999 data                     # the user of the engine (Apache) and of the backend
-docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.4
+docker compose --profile backend up -d         # pulls ghcr.io/zeeemughal/openwaf-backend:0.1.5
 docker compose ps                              # services openwaf-engine, openwaf-allow, openwaf-backend: running
 docker exec openwaf-backend openwaf apply      # creates the engine key and loads the rules
 ls -l /etc/dokploy/traefik/dynamic/openwaf     # engine-key, owned by 999, mode 0600 (-rw-------)
@@ -122,7 +122,7 @@ docker inspect dokploy-traefik --format '{{range .Mounts}}{{.Source}} -> {{.Dest
 ```
 
 Usually it is `/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic` (the same path inside Traefik). Copy
-[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.4/deploy/dynamic/openwaf.yml)
+[`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.5/deploy/dynamic/openwaf.yml)
 there, point `engineKeyFile` to the key as Traefik sees it, and check that Traefik can read it:
 
 ```sh
@@ -249,7 +249,7 @@ docker exec dokploy-traefik ls /plugins-local/src/github.com/zeeemughal/openwaf-
 ```
 
 In step 6 use this block instead of `experimental.plugins` (see
-[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.4/deploy/traefik-static.yml)):
+[`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.5/deploy/traefik-static.yml)):
 
 ```yaml
 experimental:

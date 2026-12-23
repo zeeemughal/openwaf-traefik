@@ -14,6 +14,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, TypedDict
 
+from . import apps
+
 HOST_CALL_RE = re.compile(r"\bHost\(([^)]*)\)", re.I)  # Traefik matcher names are case-insensitive
 ARG_RE = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
 PAGE_SIZE = 500
@@ -38,13 +40,30 @@ Fetch = Callable[..., Any]
 
 def hosts_from_rule(rule: str) -> list[str]:
     """`Host(`a.com`) || Host(`b.com`, `c.com`) && PathPrefix(`/x`)` -> [a.com, b.com, c.com] (HostRegexp/HostSNI
-    ignored)."""
+    ignored). Negated hosts are left out: `!Host(a)` serves every host but a. A rule the parser cannot read: its
+    Host() calls by text, none at all when it has a negation."""
+    values: list[str] = []
+
+    def walk(node: Any, negated: bool) -> None:
+        if node[0] == "call":
+            if not negated and str(node[1]).lower() == "host":
+                values.extend(node[2])
+        elif node[0] == "not":
+            walk(node[1], not negated)
+        else:
+            for part in node[1]:
+                walk(part, negated)
+
+    try:
+        walk(apps.parse_rule((rule or "").strip()), False)
+    except (apps.Ambiguous, RecursionError):
+        if "!" not in (rule or ""):
+            values = [b or q for call in HOST_CALL_RE.findall(rule or "") for b, q in ARG_RE.findall(call)]
     out: list[str] = []
-    for call in HOST_CALL_RE.findall(rule or ""):
-        for backtick, quoted in ARG_RE.findall(call):
-            host = (backtick or quoted).strip().lower()
-            if host and host not in out:
-                out.append(host)
+    for value in values:
+        host = value.strip().lower()
+        if host and host not in out:
+            out.append(host)
     return out
 
 
@@ -150,19 +169,17 @@ OPENWAF_KEYS = {"wafurl", "settingsonly"}
 def openwaf_middlewares(api_url: str, auth: str = "", fetch: Fetch | None = None) -> dict[str, dict[str, Any]]:
     """{middleware name: plugin options} of every OpenWAF plugin instance (recognised by its wafUrl / settingsOnly
     option). Values are as Traefik reports them (label values are strings). Raises OSError / ValueError."""
-    fetch = fetch or http_get_json
+    return openwaf_of(http_middlewares(api_url, auth, fetch))
+
+
+def openwaf_of(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{middleware name: plugin options} of the OpenWAF plugin instances among Traefik's middlewares."""
     out: dict[str, dict[str, Any]] = {}
-    for page in range(1, MAX_PAGES + 1):
-        items = fetch(f"{api_url.rstrip('/')}/api/http/middlewares?per_page={PAGE_SIZE}&page={page}", auth=auth)
-        if not isinstance(items, list) or not items:
-            break
-        for item in items:
-            plugin = item.get("plugin") if isinstance(item, dict) else None
-            if not isinstance(plugin, dict):
-                continue
-            for options in plugin.values():
-                if isinstance(options, dict) and OPENWAF_KEYS & {str(k).lower() for k in options}:
-                    out[str(item.get("name", ""))] = options
-        if len(items) < PAGE_SIZE:
-            break
+    for item in items:
+        plugin = item.get("plugin")
+        if not isinstance(plugin, dict):
+            continue
+        for options in plugin.values():
+            if isinstance(options, dict) and OPENWAF_KEYS & {str(k).lower() for k in options}:
+                out[str(item.get("name", ""))] = options
     return out

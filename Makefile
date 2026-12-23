@@ -18,7 +18,7 @@ help:
 	@echo "make e2e-ui  - the web UI in a real browser (Playwright, chromium) against the e2e stack + UI container"
 	@echo "make screenshots - docs/img/ui/*.png from the UI with a mocked API (made-up data)"
 	@echo "make lock    - regenerate backend/requirements*.lock (hashed)"
-	@echo "make bundle REF=v0.1.4 - release asset dist/openwaf-traefik-<version>.tar.gz + .sha256 from the tag"
+	@echo "make bundle REF=v0.1.5 - release asset dist/openwaf-traefik-<version>.tar.gz + .sha256 from the tag"
 	@echo "             (UNTAGGED=1: any REF, the name gets the commit - never a release asset)"
 	@echo "make all     - lint + test + e2e"
 
