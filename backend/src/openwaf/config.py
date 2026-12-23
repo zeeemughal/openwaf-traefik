@@ -1120,7 +1120,7 @@ def _with_stored_collections(data: dict[str, Any], stored: dict[str, str]) -> di
             count[rule["collection"]] += 1
     filled: list[Any] = []
     for rule in rules:
-        if isinstance(rule, dict) and not rule.get("collection") and isinstance(rule.get("name"), str):
+        if isinstance(rule, dict) and rule.get("collection") in (None, "") and isinstance(rule.get("name"), str):
             collection = stored.get(rate_counter_key(rule["name"]), "")
             if collection in count and count[collection] < RATE_RULES_PER_COLLECTION:
                 rule = {**rule, "collection": collection}
