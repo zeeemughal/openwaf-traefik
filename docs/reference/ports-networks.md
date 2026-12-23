@@ -8,8 +8,8 @@ What `deploy/docker-compose.yml` starts. **Nothing is published on a public addr
 |---|---|---|---|
 | `openwaf-engine` | `owasp/modsecurity-crs:apache` (official, pinned by digest) | `8080` (the plugin calls `http://openwaf-engine:8080`) - the key gate; the rules run behind it on `127.0.0.1:8081` inside the container ([Engine key](../guides/engine-key.md#how-it-works-in-plain-words)) | no |
 | `openwaf-allow` | `nginx:alpine` (official, pinned) | `80` - answers `200` to every request the engine allows | no |
-| `openwaf-backend` (profile `backend`) | `ghcr.io/zeeemughal/openwaf-backend:0.1.4` (or built from `backend/` with `docker-compose.build.yml`) | no TCP port: REST API on the Unix socket `/run/openwaf/api.sock` with `OPENWAF_API=on`; MCP over HTTP on `/run/openwaf/mcp.sock` with `docker-compose.mcp.yml` | no |
-| `openwaf-ui` (profile `ui`) | `ghcr.io/zeeemughal/openwaf-ui:0.1.4` (nginx, unprivileged; or built from `ui/`) | `8080`; passes `/api/` and `/mcp` on to the backend's sockets | `127.0.0.1:8090` (`OPENWAF_UI_PORT`); with `docker-compose.ui-public.yml` also through Traefik on `OPENWAF_UI_DOMAIN` |
+| `openwaf-backend` (profile `backend`) | `ghcr.io/zeeemughal/openwaf-backend:0.1.5` (or built from `backend/` with `docker-compose.build.yml`) | no TCP port: REST API on the Unix socket `/run/openwaf/api.sock` with `OPENWAF_API=on`; MCP over HTTP on `/run/openwaf/mcp.sock` with `docker-compose.mcp.yml` | no |
+| `openwaf-ui` (profile `ui`) | `ghcr.io/zeeemughal/openwaf-ui:0.1.5` (nginx, unprivileged; or built from `ui/`) | `8080`; passes `/api/` and `/mcp` on to the backend's sockets | `127.0.0.1:8090` (`OPENWAF_UI_PORT`); with `docker-compose.ui-public.yml` also through Traefik on `OPENWAF_UI_DOMAIN` |
 
 The sockets are in the `openwaf-sockets` volume (in memory, owned by the backend's uid 999), which only the backend
 and the UI mount. With `OPENWAF_LISTEN_SOCKET=` (empty) the REST API listens on TCP instead: `127.0.0.1` inside the
@@ -50,6 +50,6 @@ needs no Docker socket.
 |---|---|
 | Plugin (catalog, default on Dokploy) | `experimental.plugins.openwaf` with `moduleName: github.com/zeeemughal/traefik-openwaf`, `version: v0.2.0` - Traefik downloads it at start |
 | Plugin (local, fallback) | `experimental.localPlugins.openwaf` with `moduleName: github.com/zeeemughal/openwaf-traefik/plugin`; the folder `/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin` in the Traefik container |
-| Static configuration | one of the two plugin blocks and `entryPoints.<name>.http.middlewares: [openwaf@file]` - see [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.4/deploy/traefik-static.yml) |
+| Static configuration | one of the two plugin blocks and `entryPoints.<name>.http.middlewares: [openwaf@file]` - see [`deploy/traefik-static.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.5/deploy/traefik-static.yml) |
 | Dynamic configuration | the middleware `openwaf` - see [Plugin options](plugin-options.md) |
 | Traefik API (optional) | `http://<traefik>:8080` inside the network, for `OPENWAF_TRAEFIK_API`. With `api.insecure` it has no login: every container on that network can read Traefik's whole configuration (never the engine key: it is in a file). Never publish it. |

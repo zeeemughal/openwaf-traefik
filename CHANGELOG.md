@@ -5,6 +5,65 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-23
+
+### Upgrade notes
+- **Multipart: a file part whose `filename` and `filename*` differ is refused, in monitor mode too** (the engine's
+  rule `200005`, ModSecurity 2.9.17). Some clients send that for non-ASCII file names (e.g. .NET `HttpClient`). If
+  such uploads reach your sites, allow them for their upload path with a custom rule: see the body-limits guide
+  ("Good to know"), which also has the global line.
+- **Exclusions for rule 942190 need 942570 as well:** CRS 4.32.0 moved 942190's `exec ... xp_cmdshell` and
+  `select ... user(` checks to the new rule 942570.
+- Log categories of some engine refusals changed (see Changed).
+
+### Security
+- **Engine: CRS 4.32.0 on ModSecurity 2.9.17** (`owasp/modsecurity-crs` 4.32.0-apache-202612220412, was CRS 4.31.0
+  on ModSecurity 2.9.15). Includes the CRS fixes for the published advisories GHSA-r5qm-vwh2-5phm (942190) and
+  GHSA-xf3w-pvhr-9rj8 (932xxx), and the ModSecurity 2.9.16 / 2.9.17 security fixes. The e2e suite times both rule
+  cases at the engine (bound 1 s).
+- **ModSecurity 2.9.17 checks multipart bodies more strictly:** ambiguous part headers are refused with `400`, in
+  monitor mode too (rules `200003`, `200004`, `200016`); a file part whose `filename` and `filename*` differ is
+  refused by rule `200005`, also in monitor mode (see Upgrade notes).
+- Docs build: mkdocs-material 9.8.3 (security release).
+
+### Changed
+- **Logs:** the engine's refusals of malformed requests (`200003`, `200004`, `200009`, `200016`, `200017`, and the
+  `200005` file-name check) are logged as **Protocol violation**; other body parse errors (`200002`) as **Not fully
+  inspected**, like their monitor-mode twin `4109019` (before: "Other").
+- **Monitor mode removes only the PCRE flags of the engine's rule `200005`** (rule `4100007`), so its file-name check
+  still applies, like the engine's other multipart rules.
+- **A multipart body without its final boundary is now refused by the engine's multipart rules** (`400`, both modes)
+  instead of OpenWAF's `4109025` / `4109026`. JSON or XML that ends early still gets `4109025` / `4109026`.
+- `engine/allow-nginx.conf` (deploy and e2e): `server_tokens off` (no nginx version in the `Server` header).
+- UI: Svelte 5.62 (with the syntax it now asks for), Vite 8.4.4 and other dev tools (Dependabot); the UI build image's
+  `node:26-alpine` digest updated.
+- Backend dev tools: ruff 0.17.8. CI: `actions/upload-pages-artifact` 5.0.1.
+
+### Fixed (tests and CI)
+- The e2e scripts print the containers' logs themselves on a failure, before the stack is stopped (#55); the
+  separate "Logs on failure" steps ran too late and are removed.
+- The root helper of the e2e suite (`deploy/engine-key.sh`) runs as a compose service, so Dependabot keeps its image
+  pin (#58); an e2e check for `server_tokens off`.
+- "One log event per episode" counts only that episode's events and waits for the collector (#64).
+- Load checks record every request (status, curl exit code, writer / sequence) and print the details on a failure
+  (#63, cause still open); a request counts as OK only with `200` and no curl error. The engine burst check reports
+  its answers.
+- Tests close their SQLite connections, files and HTTP clients; `open_db()` closes the connection if preparing the
+  schema fails; leaks found at garbage collection fail CI (#53).
+- CI fails when the committed Python locks are out of date (`make lock`, #54).
+- Multipart Lua tests use the real part names, as the engine does (#62).
+- e2e: Traefik v3.8.3. The plain-Traefik guide's example uses `traefik:v3.8.3`.
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.5` and `ghcr.io/zeeemughal/openwaf-ui:0.1.5`
+  (`deploy/docker-compose.yml`). **New engine image** (`sha256:99e897a1…`): `docker compose up -d` re-creates the
+  engine. `engine/waf-vhosts.conf` is unchanged.
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.**
+- Release asset `openwaf-traefik-0.1.5.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.5`
+  for the released images, in a folder `openwaf-traefik-0.1.5/`, built by `tools/release-bundle.sh` from the tag.
+- Upgrade: `git checkout v0.1.5`, pull the images, `docker compose up -d`, `openwaf apply` - see the upgrade guide.
+  `openwaf.yml` is unchanged; rolling back to 0.1.4 needs no edits.
+
 ## [0.1.4] - 2026-12-22
 
 ### Security

@@ -23,7 +23,7 @@ OPENWAF_API=on
 OPENWAF_API_TOKEN_FILE=/data/api-token
 EOF
 
-# 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.4)
+# 3. start backend + UI (pulls ghcr.io/zeeemughal/openwaf-ui:0.1.5)
 docker compose --profile backend --profile ui up -d
 
 # 4. check: the API answers 401 without the token (the page itself, /, is the sign-in form and answers 200)

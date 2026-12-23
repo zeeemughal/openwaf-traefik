@@ -312,15 +312,15 @@ load_stop() { # sets total / failed / load_detail. Not in $(...): a subshell can
   touch run/load.stop # loops on "not a child of this shell")
   wait "${load_pids[@]}"
   total=$(grep -c . run/load.txt)
-  failed=$(grep -c -v '^200 ' run/load.txt)
+  failed=$(grep -c -v '^200 rc=0 ' run/load.txt)   # OK = a 200 with no curl error
   load_detail=""
   [ "$failed" = 0 ] && return
   # what went wrong: the statuses (count per status / curl exit code), and for every failed request what Traefik
   # logged for it (access log line, by its URL), then what the plugin and the engine logged during the load
-  load_detail=$(awk '$1 != "200" {print $1 "/" $2}' run/load.txt | sort | uniq -c | awk '{printf " %s x%s", $2, $1}')
-  echo "-- load: non-200 answers (status/curl exit code):$load_detail"
+  load_detail=$(awk '!($1 == "200" && $2 == "rc=0") {print $1 "/" $2}' run/load.txt | sort | uniq -c | awk '{printf " %s x%s", $2, $1}')
+  echo "-- load: failed requests (status/curl exit code):$load_detail"
   local code rc w n t
-  grep -v '^200 ' run/load.txt | head -20 | while read -r code rc w n t; do
+  grep -v '^200 rc=0 ' run/load.txt | head -20 | while read -r code rc w n t; do
     echo "   $code $rc $w $n $t"
     dc logs --since "$load_since" traefik 2>&1 | grep -F "/load/?$w&$n " | head -3
   done
