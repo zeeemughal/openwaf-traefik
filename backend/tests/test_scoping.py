@@ -854,6 +854,10 @@ def test_expand_chain_stops_at_cycles_and_fan_out():
     names, complete = scoping.expand_chain(["c0@file"], fan)
     assert not complete and len(names) <= scoping.MAX_CHAIN_MEMBERS + 1
     assert scoping.inspected(["a@docker"], WAF, loop) and scoping.inspected(["c0@file"], WAF, fan)
+    empty = {f"c{i}@file": {"type": "chain", "members": [f"c{i + 1}@file"] * 20} for i in range(7)}
+    empty["c7@file"] = {"type": "chain", "members": []}  # fan-out that ends in an empty chain: no leaf at all
+    names, complete = scoping.expand_chain(["c0@file"], empty)
+    assert not complete and names == []
     ok = {"c@file": {"type": "chain", "members": ["rt@file", "waf@file"]}, "rt@file": {"type": "headers"}}
     assert scoping.expand_chain(["c@file", "c@file"], ok) == (["rt@file", "waf@file"] * 2, True)
 

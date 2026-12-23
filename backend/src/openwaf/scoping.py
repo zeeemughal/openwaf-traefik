@@ -186,22 +186,24 @@ NOT_OPENWAF_TYPES = SAFE_MIDDLEWARE_TYPES | frozenset({
     "stripprefix", "stripprefixregex", "replacepath", "replacepathregex", "addprefix",
 })  # fmt: skip
 MAX_CHAIN_DEPTH = 8
-MAX_CHAIN_MEMBERS = 256  # middlewares of one router after chains are resolved
+MAX_CHAIN_MEMBERS = 256  # middlewares (chains included) walked for one router when chains are resolved
 
 
 def expand_chain(chain: list[str], types: dict[str, dict[str, Any]] | None = None) -> tuple[list[str], bool]:
     """The middlewares a router runs, in order, with every `chain` middleware replaced by its members (Traefik runs
     them in its place). Complete False - and the list stops there: a chain whose members are unknown, a cycle, a
-    nesting deeper than MAX_CHAIN_DEPTH or more than MAX_CHAIN_MEMBERS middlewares."""
+    nesting deeper than MAX_CHAIN_DEPTH or more than MAX_CHAIN_MEMBERS middlewares walked (chains included)."""
     out: list[str] = []
+    steps = [0]  # every middleware walked, chains included
 
     def walk(names: list[str], path: tuple[str, ...]) -> bool:
         for name in names:
+            steps[0] += 1
+            if steps[0] > MAX_CHAIN_MEMBERS:
+                return False
             kind = (types or {}).get(name) or {}
             if kind.get("type") != "chain":
                 out.append(name)
-                if len(out) > MAX_CHAIN_MEMBERS:
-                    return False
                 continue
             members = kind.get("members")
             if name in path or len(path) >= MAX_CHAIN_DEPTH or not isinstance(members, list):
