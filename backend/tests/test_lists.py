@@ -3,12 +3,17 @@ import gzip
 import hashlib
 import json
 import os
+import http.server
 import shutil
+import socket
+import threading
 import time
 
 import pytest
 
 from openwaf import lists
+
+REAL_HTTP_GET = lists.http_get  # before the `net` fixture replaces it
 
 
 def accept(lst, name, **kwargs):
@@ -593,12 +598,13 @@ def test_ipv6_creep_is_bounded_by_the_rolling_budget(tor):
     assert done == [True, True] + [False] * 6  # 3 x /24 applied; 4.5 would reach the /22 budget
 
 
-def test_a_stale_list_gets_at_most_the_long_gap_allowance(tor):
+def test_a_stale_list_gets_at_most_the_long_gap_allowance(tor, net):
     lst, serve, clock = tor
-    for _ in range(84):  # the source serves junk for 12 weeks: every download fails (no hold)
+    responses, _ = net
+    for _ in range(84):  # the source is unreachable for 12 weeks: every download fails (a network error)
         clock.days(1)
-        serve(BASE[:10])
-        assert "only 10 entries" in lst.update(["tor"])["tor"]["error"]
+        responses["torbulkexitlist"] = OSError("network down")
+        assert "network down" in lst.update(["tor"])["tor"]["error"]
     clock.days(1)
     serve([*BASE, *under_8(25), *under_8(26), *under_8(28), *under_8(29)])  # ~4 x /8
     assert "for a list in use 85 days old" in lst.update(["tor"])["tor"]["error"]
@@ -801,3 +807,264 @@ def test_an_accept_is_bound_to_the_reviewed_sha256(tor):
     now = lst.state()["tor"]["refused"]["sha256"]
     assert lst.update(["tor"], accept_large_change=True, expected_sha256={"tor": now.upper()})["tor"]["updated"]
     assert v4_added(lst) == 2
+
+
+# fixes #65 (N2): only network failures age the list in use
+def test_a_source_serving_junk_does_not_age_the_list(tor):
+    lst, serve, clock = tor
+    for _ in range(84):  # the source serves a list that fails the checks for 12 weeks
+        clock.days(1)
+        serve(BASE[:10])
+        assert "only 10 entries" in lst.update(["tor"])["tor"]["error"]
+    clock.days(1)
+    serve([*BASE, "30.0.0.0/8", "33.0.0.0/8", "53.0.0.0/9"])  # 2.5 x /8: the limit of a list in use 1 day old
+    assert "for a list in use 1 day old" in lst.update(["tor"])["tor"]["error"]
+
+
+def test_a_damaged_not_aged_never_widens_the_limit(tor):
+    lst, serve, clock = tor
+    clock.days(60)
+    state = lst.state()
+    state["tor"]["not_aged"] = "x"
+    lst._save_state(state)
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/9"])  # 1.5 x /8: allowed for a list in use 60 days old, not for age 0
+    assert "for a list in use 1 day old" in lst.update(["tor"])["tor"]["error"]
+
+
+# fixes #65 (N1): what the docs say about the cooling-off after a hold, exactly
+def test_cooling_off_lets_a_part_under_a_days_allowance_apply_and_holds_the_rest(tor):
+    lst, serve, clock = tor
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8", "26.0.0.0/9"])  # 1.5 x /8: held
+    assert lst.update(["tor"])["tor"]["held"]
+    clock.days(1)
+    serve([*BASE, *under_8(25)])  # just under a day's allowance of the held space: applies at once
+    assert lst.update(["tor"])["tor"]["updated"]
+    for _ in range(3):  # the rest stays held for COOLING_DAYS after the last hold
+        clock.days(1)
+        serve([*BASE, "25.0.0.0/8"])
+        assert lst.update(["tor"])["tor"]["held"]
+    clock.days(lists.COOLING_DAYS + 1)
+    assert lst.update(["tor"])["tor"]["updated"]  # then the 30-day budget applies as usual
+
+
+# fixes #77: state saved per list, holds shown only with their held list, interrupted updates, snapshots
+def test_upgrade_from_a_0_1_3_hold_persists_each_list_and_shows_no_stale_hold(settings, net, monkeypatch):
+    """0.1.3 state: datacenter held (old reason, sha, no since / age), its held file present, no history. A round
+    applies a normal datacenter update and then dies on a later list: the datacenter outcome is already in
+    state.json, status shows no hold, the seed copy survives, and an accept with the old SHA-256 refuses."""
+    responses, _ = net
+    lst = lists.Lists(settings.data_dir)
+    old = fixture_list("in-use")
+    serve_list(responses, "datacenter", old)
+    lst.update(["datacenter"])
+    text = "".join(e + "\n" for e in [*old, "2a0d::/31"])  # what 0.1.3 held (its /32 IPv6 cap)
+    with open(lst.refused_path("datacenter"), "w") as f:
+        f.write(text)
+    state = lst.state()
+    stale = hashlib.sha256(text.encode()).hexdigest()
+    state["datacenter"] = {"entries": len(old), "updated": int(time.time() - 5 * lists.DAY), "error": "held",
+                           "refused": {"time": int(time.time() - 3600), "reason": "the new list changes too much",
+                                       "sha256": stale}}  # fmt: skip
+    shutil.rmtree(lst._history_dir("datacenter"), ignore_errors=True)
+    lst._save_state(state)
+    serve_list(responses, "datacenter", fixture_list("refused"))  # a normal update now
+
+    real = lists.http_get
+
+    def crawlers_hang(url, method="GET", timeout=0):
+        if "googlebot" in url:
+            raise Killed  # the round dies on a later list
+        return real(url, method, timeout)
+
+    monkeypatch.setattr(lists, "http_get", crawlers_hang)
+    with pytest.raises(Killed):
+        lst.update(["datacenter", "crawlers"])
+    item = lst.state()["datacenter"]
+    in_use = lst.text("datacenter") or ""
+    assert "refused" not in item and item["entries"] == 54563 and not item["error"]  # persisted per list
+    assert item["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
+    assert "refused" not in lst.summary()["datacenter"] and not os.path.exists(lst.refused_path("datacenter"))
+    snapshots = lst._snapshots("datacenter")
+    assert len(snapshots) == 2  # the seed and the new copy (same second: a suffix, nothing overwritten)
+    seed = lst._stem(snapshots[0][1])
+    assert lst._confirmed("datacenter")[seed] >= time.time() - 60  # a 0.1.3 hold: confirmed recently (strict)
+    r = lst.update(["datacenter"], accept_large_change=True, expected_sha256={"datacenter": stale})["datacenter"]
+    assert "nothing is held" in r["error"]
+
+
+def test_a_0_1_3_hold_is_migrated_once(tor):
+    lst, serve, clock = tor
+    state = lst.state()
+    state["tor"]["refused"] = {"time": int(clock.now - D), "reason": "x", "sha256": "0" * 64}
+    lst._save_state(state)
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/8"])
+    lst.update(["tor"])
+    refused = lst.state()["tor"]["refused"]
+    assert refused["age"] == 0 and refused["legacy"] is True and refused["since"] == int(clock.now)
+    clock.days(2)
+    lst.update(["tor"])
+    assert lst.state()["tor"]["refused"]["since"] == refused["since"]  # held since the migration
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed"])
+def test_a_hold_is_shown_and_accepted_only_with_its_held_list(tor, capsys, damage):
+    lst, serve, _clock = tor
+    serve([*BASE, "25.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    assert lst.summary()["tor"]["refused"]["sha256"]
+    if damage == "missing":
+        os.remove(lst.refused_path("tor"))
+    else:
+        with open(lst.refused_path("tor"), "a") as f:
+            f.write("26.0.0.0/8\n")
+    shown = lst.summary()["tor"]
+    assert "refused" not in shown and "nothing to accept" in shown["stale_hold"]
+    result = accept(lst, "tor")["tor"]
+    assert "nothing is held to accept any more" in result["error"] and v4_added(lst) == 0
+    assert lst.state()["tor"]["refused"]["age"] == 0  # the record still freezes the age
+    assert lst.update(["tor"])["tor"]["held"]  # the next download writes the held list again
+    assert lst.summary()["tor"]["refused"]["sha256"]
+
+
+class Killed(BaseException):
+    pass
+
+
+def boom(*args):
+    raise Killed
+
+
+def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor):
+    """The list in use is written first, its state entry after: an interruption in between leaves a list that passed
+    every check without its entry - status and the next round record it (no list in use without its record, and the
+    hold it replaced is over)."""
+    lst, serve, clock = tor
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8"])
+    assert lst.update(["tor"])["tor"]["held"]
+    clock.days(1)
+    serve([*BASE, "203.0.99.0/24"])  # a normal update: applied, then the process dies before the state is saved
+    lst._save_state = boom
+    with pytest.raises(Killed):
+        lst.update(["tor"])
+    lst = lists.Lists(os.path.dirname(lst.dir))  # restarted
+    in_use = lst.text("tor") or ""
+    assert "203.0.99.0/24" in in_use and lst.state()["tor"].get("refused")  # the entry is behind the file
+    shown = lst.summary()["tor"]  # status reads it as the files show it
+    assert "refused" not in shown and shown["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
+    assert lst.update(["tor"])["tor"]["updated"] is False  # the next round records it; the download is identical
+    item = lst.state()["tor"]
+    assert "refused" not in item and item["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
+    assert not os.path.exists(lst.refused_path("tor"))
+    assert (lst._snapshot_text(lst._snapshots("tor")[-1][1]) or "") == in_use  # its accepted copy too
+
+
+def test_a_hold_interrupted_before_its_held_list_keeps_the_hold(tor):
+    """A hold's record is saved first, its held list after: an interruption in between keeps the record (the age
+    stays frozen, nothing is lost), nothing is shown as held and nothing can be accepted until the next download."""
+    lst, serve, clock = tor
+    clock.days(1)
+    serve([*BASE, "25.0.0.0/8"])
+    lst._write_held = boom
+    with pytest.raises(Killed):
+        lst.update(["tor"])
+    lst = lists.Lists(os.path.dirname(lst.dir))  # restarted
+    refused = lst.state()["tor"]["refused"]
+    assert refused["sha256"] and not os.path.exists(lst.refused_path("tor"))
+    assert "refused" not in lst.summary()["tor"] and "nothing is held" in accept(lst, "tor")["tor"]["error"]
+    clock.days(40)
+    again = lst.update(["tor"])["tor"]
+    assert again["held"] and lst.state()["tor"]["refused"]["since"] == refused["since"]  # the same hold
+    assert lst.summary()["tor"]["refused"]["sha256"] == refused["sha256"] and v4_added(lst) == 0
+
+
+def test_the_state_is_saved_after_each_list(tor, net, monkeypatch):
+    lst, serve, clock = tor
+    responses, _ = net
+    clock.days(1)
+    serve([*BASE, "203.0.99.0/24"])
+    saved = []
+    real = lst._save_state
+    monkeypatch.setattr(lst, "_save_state", lambda state: saved.append(json.loads(json.dumps(state))) or real(state))
+    lst.update(["tor", "vpn"])
+    assert len(saved) == 2 and saved[0]["tor"]["updated"] == int(clock.now) and "vpn" not in saved[0]
+
+
+def test_snapshots_are_never_overwritten(tor):
+    lst, _serve, clock = tor
+    when = int(clock.now)
+    first = lst._snapshots("tor")
+    assert [os.path.basename(p) for _t, p in first] == [f"{when}.txt.gz"]  # BASE, applied by the fixture
+    for _ in range(3):
+        lst._add_snapshot("tor", "198.51.102.0\n", when)
+    names = [os.path.basename(p) for _t, p in lst._snapshots("tor")]
+    assert names == [f"{when}.txt.gz", *(f"{when}-{n}.txt.gz" for n in (1, 2, 3))]
+    assert (lst._snapshot_text(first[0][1]) or "").split() == lists.merge(BASE)  # the first copy is unchanged
+
+
+def test_the_upgrade_seed_is_named_from_its_confirmation_time(tor):
+    lst, serve, clock = tor
+    shutil.rmtree(lst._history_dir("tor"))  # as installed by 0.1.3
+    updated = lst.state()["tor"]["updated"]
+    clock.days(3)
+    serve([*BASE, "203.0.99.0/24"])
+    assert lst.update(["tor"])["tor"]["updated"]
+    (seed_time, seed), (new_time, _new) = lst._snapshots("tor")
+    assert seed_time == updated and new_time == int(clock.now)
+    assert lst._confirmed("tor")[lst._stem(seed)] == updated
+
+
+# fixes #77 / #69: one deadline for the whole download, the real http_get against a local server
+class SlowHeaders(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        try:
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            for _ in range(50):  # one header byte every 0.2 s: each read is quick, the whole answer is not
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                time.sleep(0.2)
+        except OSError:
+            pass
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def slow_server():
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowHeaders)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_a_download_has_one_deadline_for_the_whole_request(slow_server):
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        REAL_HTTP_GET(slow_server + "/list", timeout=1.0)
+    assert time.monotonic() - started < 2.5  # 50 x 0.2 s = 10 s without it
+
+
+def test_the_deadline_covers_the_dns_lookup(monkeypatch):
+    def slow_dns(*args, **kwargs):
+        time.sleep(3)
+        raise OSError("no DNS in tests")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_dns)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        REAL_HTTP_GET("https://lists.example.invalid/x", timeout=0.5)
+    assert time.monotonic() - started < 2
+
+
+def test_a_list_download_past_the_deadline_is_a_network_failure(settings, slow_server, monkeypatch):
+    monkeypatch.setattr(lists, "http_get", REAL_HTTP_GET)
+    monkeypatch.setattr(lists, "DOWNLOAD_DEADLINE", 1.0)
+    monkeypatch.setitem(lists.ANON_SOURCES["tor"], "urls", [slow_server + "/tor"])
+    lst = lists.Lists(settings.data_dir)
+    started = time.monotonic()
+    result = lst.update(["tor"])["tor"]
+    assert "timed out after 1 s" in result["error"] and time.monotonic() - started < 2.5
+    assert "not_aged" not in lst.state()["tor"]

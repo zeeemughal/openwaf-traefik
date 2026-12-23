@@ -7,8 +7,9 @@ Country database - the user chooses the source (countries.database), there is no
 
 Anonymous networks and exemptions: see ANON_SOURCES.
 
-Every download goes through `http_get` (tests replace it). A failed or implausibly small download keeps the list in
-use. Ranges are merged (adjacent / overlapping networks collapsed) to keep Apache's memory and start-up time down.
+Every download goes through `http_get` (tests replace it): one deadline for the whole request (DOWNLOAD_DEADLINE).
+A failed or implausibly small download keeps the list in use. Ranges are merged (adjacent / overlapping networks
+collapsed) to keep Apache's memory and start-up time down.
 
 Downloads are applied without review (daily, by `openwaf serve`), so they are checked first (`sane`): entries that
 overlap private, loopback, link-local, multicast or otherwise special address space (Traefik's own network, the
@@ -29,6 +30,7 @@ import csv
 import fcntl
 import gzip
 import hashlib
+import http.client
 import io
 import ipaddress
 import json
@@ -44,12 +46,14 @@ from functools import lru_cache
 from typing import IO, Any, NoReturn, TypedDict
 
 from .config import Config
-from .util import ip_address, ip_network, list_text_ok, net_str, norm_ip
+from .util import atomic_write, fsync_dir, ip_address, ip_network, list_text_ok, net_str, norm_ip, run_with_deadline
 
 log = logging.getLogger(__name__)
 
 USER_AGENT = "openwaf-traefik"
-HTTP_TIMEOUT = 180
+DOWNLOAD_DEADLINE = 300.0  # seconds for one whole download: DNS, connect, TLS, headers and body (run_with_deadline)
+SOCKET_TIMEOUT = 15.0  # each network operation (a connect attempt per address, the TLS handshake, a read)
+CHUNK = 65536
 DBIP_URL = "https://download.db-ip.com/free/dbip-country-lite-{}.csv.gz"
 DBIP_MONTHS_BACK = 3  # try this month and the previous ones (a new month appears a few days late)
 UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv{}.csv"
@@ -94,8 +98,9 @@ ADDED_SPACE_CAP = AGE_CAPS[0][1]  # one day of churn
 HARD_ADDED_SPACE_CAP = {4: 2**26, 6: 2**108}  # four /8s, a /20
 # The rolling budget: an update is also compared with the list that was in use WINDOW_DAYS ago (an accepted copy in
 # <lists>/history/<name>/) and may add less than the 30-day row of AGE_CAPS - so a change split over days ("creep")
-# adds at most that much a month. For COOLING_DAYS after a hold, a list may hold less than one day's allowance of the
-# space held updates added - a held change does not come back whole or in large parts.
+# adds at most that much a month. For COOLING_DAYS after the last hold, an update is held when the new list contains a
+# day's allowance or more of the space held updates added: a held change never comes back whole, but a part just under
+# a day's allowance can apply at once (within the budget), the rest only after the cooling-off.
 WINDOW_DAYS = 30
 BUDGET_SLACK_DAYS = 7  # the copy compared with was last confirmed up to this long before the window (37 days: 1.27)
 COOLING_DAYS = 30
@@ -149,11 +154,24 @@ ANON_SOURCES: dict[str, AnonSource] = {
 }  # fmt: skip
 
 
-def http_get(url: str, method: str = "GET", timeout: float = HTTP_TIMEOUT) -> tuple[bytes, dict[str, str]]:
-    """Return (body bytes, headers). Replaced in tests."""
+def _download(url: str, method: str, deadline: float) -> tuple[bytes, dict[str, str]]:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # fixed https URLs above
-        return response.read(), dict(response.headers.items())
+    with urllib.request.urlopen(request, timeout=SOCKET_TIMEOUT) as response:  # fixed https URLs above
+        body = bytearray()
+        while chunk := response.read(CHUNK):
+            body += chunk
+            if time.monotonic() > deadline:  # the worker stops too (the caller stopped waiting already)
+                raise TimeoutError("download deadline passed")
+        return bytes(body), dict(response.headers.items())
+
+
+def http_get(url: str, method: str = "GET", timeout: float = 0) -> tuple[bytes, dict[str, str]]:
+    """Return (body bytes, headers); the whole request - DNS, connect, TLS, headers and body - within `timeout`
+    seconds (default DOWNLOAD_DEADLINE; TimeoutError), each network operation within SOCKET_TIMEOUT. Replaced in
+    tests."""
+    seconds = timeout or DOWNLOAD_DEADLINE
+    deadline = time.monotonic() + seconds
+    return run_with_deadline(lambda: _download(url, method, deadline), seconds)
 
 
 def _number(value: Any) -> float:
@@ -520,6 +538,7 @@ class ChangeRefused(RuntimeError):
         age: float = 0.0,
         monitor: bool = False,
         beyond_hard_cap: bool = False,
+        text: str = "",
     ) -> None:
         super().__init__(message)
         self.digest = digest
@@ -529,6 +548,15 @@ class ChangeRefused(RuntimeError):
         self.age = age
         self.monitor = monitor
         self.beyond_hard_cap = beyond_hard_cap  # accepting it needs beyond_hard_cap as well
+        self.text = text  # the held list (Lists.update writes it to <name>.refused.txt after the state)
+
+
+class DownloadFailed(RuntimeError):
+    """A download of a list failed (network, TLS, HTTP error, timeout): only these failures age the list in use."""
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _when(value: Any, now: float) -> float:
@@ -571,11 +599,7 @@ class Lists:
         return item
 
     def _save_state(self, state: dict[str, Any]) -> None:
-        os.makedirs(self.dir, exist_ok=True)
-        tmp = self.state_file + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(state, f, indent=1)
-        os.replace(tmp, self.state_file)
+        atomic_write(self.state_file, json.dumps(state, indent=1).encode())
 
     # ---------------------------------------------------------------- anonymous networks
     def path(self, name: str) -> str:
@@ -610,16 +634,46 @@ class Lists:
                 text = f.read()
         except OSError:
             return None
-        if not text or hashlib.sha256(text.encode()).hexdigest() != digest:
+        if not text or _sha256(text) != digest:
             return None
         return text
 
+    def _held_ok(self, name: str, item: dict[str, Any]) -> bool:
+        """The hold record of a list has its held list: <name>.refused.txt exists with the recorded SHA-256. Without
+        it nothing is shown as held and nothing can be accepted (the record still freezes the age)."""
+        digest = (item.get("refused") or {}).get("sha256")
+        try:
+            with open(self.refused_path(name)) as f:
+                return bool(digest) and _sha256(f.read()) == digest
+        except OSError:
+            return False
+
+    def _reconciled(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
+        """The state entry of a list as the files show it. An update writes the list in use first and its state entry
+        after: when the list in use does not match the recorded SHA-256, the update was interrupted in between - the
+        list on disk passed every check before it was written, so it is the list in use, applied when it was written
+        (its mtime); a hold it replaced ended. (A hold is recorded first and its held list written after: an
+        interrupted hold keeps its record - see _held_ok.)"""
+        text = self.text(name)
+        recorded = item.get("sha256")
+        if not text or not recorded or _sha256(text) == recorded or not list_text_ok(text):
+            return item  # (a list that is not clean was not written by an update: the checks compare without it)
+        try:
+            written = int(os.stat(self.path(name)).st_mtime)
+        except OSError:
+            return item
+        adopted = {"entries": len(text.split()), "updated": written, "error": "", "sha256": _sha256(text)}
+        if isinstance(item.get("cooling"), dict):
+            adopted["cooling"] = item["cooling"]
+        return adopted
+
     def _baseline_age(self, name: str) -> float:
         """Seconds since the list in use was last confirmed current (a download applied it or was identical to it):
-        grows while downloads fail or are not made (a stale baseline). While an update is held, the age recorded when
-        the hold started is used (frozen), so a held update never applies just because time passes. Never wider when
-        unsure: 0 for a hold without a valid recorded age (e.g. one from 0.1.3), and 0 without a valid `updated` (a
-        lost state.json) - never the file's age."""
+        grows while downloads fail for network reasons or are not made (a stale baseline) - not while the source
+        serves a list that fails the checks (`not_aged`). While an update is held, the age recorded when the hold
+        started is used (frozen), so a held update never applies just because time passes. Never wider when unsure:
+        0 for a hold without a valid recorded age (e.g. one from 0.1.3), 0 without a valid `updated` (a lost
+        state.json) - never the file's age - and 0 for a damaged `not_aged`."""
         item = self._item(name)
         refused = item.get("refused")
         if refused:
@@ -627,25 +681,36 @@ class Lists:
             return float(age) if isinstance(age, (int, float)) and 0 <= age < 10000 * DAY else 0.0
         now = time.time()
         when = _when(item.get("updated"), now)
-        return now - when if when else 0.0
+        not_aged = item.get("not_aged", 0)
+        if not when or isinstance(not_aged, bool) or not isinstance(not_aged, (int, float)) or not_aged < 0:
+            return 0.0
+        return max(0.0, now - when - not_aged)
 
     # ---------------------------------------------------------------- accepted copies (rolling budget)
     def _history_dir(self, name: str) -> str:
         return os.path.join(self.dir, HISTORY_DIR, name)
 
     def _snapshots(self, name: str) -> list[tuple[int, str]]:
-        """(time applied, path) of the accepted copies of a list, oldest first."""
+        """(time applied, path) of the accepted copies of a list, oldest first. A copy is <time>.txt.gz, or
+        <time>-<n>.txt.gz when another copy has the same second."""
         directory = self._history_dir(name)
-        out = []
+        found = []
         with contextlib.suppress(OSError):
             for file in os.listdir(directory):
                 stem = file.removesuffix(".txt.gz")
-                if stem != file and stem.isdigit():
-                    out.append((int(stem), os.path.join(directory, file)))
-        return sorted(out)
+                when, _, seq = stem.partition("-")
+                if stem != file and when.isdigit() and (seq.isdigit() or stem == when):
+                    found.append((int(when), int(seq or 0), os.path.join(directory, file)))
+        return [(when, path) for when, _seq, path in sorted(found)]
+
+    @staticmethod
+    def _stem(path: str) -> str:
+        return os.path.basename(path).removesuffix(".txt.gz")
 
     def _add_snapshot(self, name: str, text: str, when: int, reset: bool = False) -> None:
-        """Keep an accepted copy (applied at `when`); `reset` (an admin accepted it): the only copy from now on."""
+        """Keep an accepted copy (applied at `when`), never overwriting one: written to a temp file, then linked to a
+        free name (O_EXCL semantics; a suffix when the second is taken). `reset` (an admin accepted it): the only copy
+        from now on."""
         directory = self._history_dir(name)
         os.makedirs(directory, exist_ok=True)
         if reset:
@@ -654,10 +719,23 @@ class Lists:
                     os.remove(path)
             with contextlib.suppress(OSError):
                 os.remove(self._confirmed_path(name))
-        path = os.path.join(directory, f"{when}.txt.gz")
-        with open(path + ".tmp", "wb") as f:
+        tmp = os.path.join(directory, f".{when}.tmp")
+        with open(tmp, "wb") as f:
             f.write(gzip.compress(text.encode(), mtime=0))
-        os.replace(path + ".tmp", path)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            for seq in range(1000):
+                try:
+                    os.link(tmp, os.path.join(directory, f"{when}-{seq}.txt.gz" if seq else f"{when}.txt.gz"))
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise OSError(f"{name}: no free name for an accepted copy at {when}")
+        finally:
+            os.remove(tmp)
+        fsync_dir(directory)
 
     def _prune(self, name: str, keep_from: float) -> None:
         """Remove the copies older than the newest one applied at or before `keep_from`."""
@@ -667,9 +745,9 @@ class Lists:
             with contextlib.suppress(OSError):
                 os.remove(path)
 
-    def _reference(self, name: str, at: float) -> tuple[int, dict[int, list[tuple[int, int]]]] | None:
-        """(time applied, intervals) of the accepted copy that was in use at `at` (the newest applied at or before
-        it; a younger history: the oldest copy). None without a readable copy."""
+    def _reference(self, name: str, at: float) -> tuple[int, str, dict[int, list[tuple[int, int]]]] | None:
+        """(time applied, name, intervals) of the accepted copy that was in use at `at` (the newest applied at or
+        before it; a younger history: the oldest copy). None without a readable copy."""
         snapshots = self._snapshots(name)
         if not snapshots:
             return None
@@ -678,7 +756,7 @@ class Lists:
         try:
             with gzip.open(path, "rt") as f:
                 entries = f.read().split()
-            return applied, {v: _intervals(entries, v) for v in (4, 6)}
+            return applied, self._stem(path), {v: _intervals(entries, v) for v in (4, 6)}
         except (OSError, ValueError, EOFError):
             log.warning("%s: the accepted copy %s is not readable", name, path)
             return None
@@ -703,14 +781,17 @@ class Lists:
         before = {v: _intervals(old, v) for v in (4, 6)}
         after = {v: _intervals(new, v) for v in (4, 6)}
         if not self._snapshots(name):  # an install from before 0.1.4: the list in use is the first copy
-            self._add_snapshot(name, "".join(e + "\n" for e in old), int(now))
+            # named from its confirmation time (now - age: `updated`, or now for a hold from 0.1.3 / a lost state -
+            # an older time would widen the 30-day budget, never a later one); the new copy gets another name
+            self._add_snapshot(name, "".join(e + "\n" for e in old), int(now - age))
+            self._set_confirmed(name, self._stem(self._snapshots(name)[0][1]), now - age)
         reference = self._reference(name, clock - WINDOW_DAYS * DAY)
         if reference is None:  # a damaged history never widens the limit: hold until an admin accepts
             return f"the accepted copies in {self._history_dir(name)} are not readable (the 30-day budget)", age
-        applied, ref = reference
+        applied, stem, ref = reference
         if ref != before:
             # unknown confirmation time: the strict (30-day) row
-            confirmed = self._confirmed(name).get(applied, clock)
+            confirmed = self._confirmed(name).get(stem, clock)
             elapsed = clock - confirmed
             window = WINDOW_DAYS * DAY if elapsed <= (WINDOW_DAYS + BUDGET_SLACK_DAYS) * DAY else elapsed
             for version in (4, 6):
@@ -742,23 +823,20 @@ class Lists:
     def _confirmed_path(self, name: str) -> str:
         return os.path.join(self._history_dir(name), "confirmed.json")
 
-    def _confirmed(self, name: str) -> dict[int, float]:
-        """{time applied: last confirmed current} of the accepted copies that were replaced."""
+    def _confirmed(self, name: str) -> dict[str, float]:
+        """{copy name (its file name without .txt.gz): last confirmed current} of the accepted copies."""
         try:
             with open(self._confirmed_path(name)) as f:
                 raw = json.load(f)
-            return {int(k): float(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+            return {str(k): float(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
         except (OSError, ValueError, TypeError):
             return {}
 
-    def _set_confirmed(self, name: str, applied: int, confirmed: float) -> None:
-        known = {t: c for t, c in self._confirmed(name).items() if t in {s[0] for s in self._snapshots(name)}}
-        known[applied] = confirmed
-        os.makedirs(self._history_dir(name), exist_ok=True)
-        path = self._confirmed_path(name)
-        with open(path + ".tmp", "w") as f:
-            json.dump({str(t): c for t, c in known.items()}, f)
-        os.replace(path + ".tmp", path)
+    def _set_confirmed(self, name: str, stem: str, confirmed: float) -> None:
+        stems = {self._stem(path) for _when_applied, path in self._snapshots(name)}
+        known = {k: c for k, c in self._confirmed(name).items() if k in stems}
+        known[stem] = confirmed
+        atomic_write(self._confirmed_path(name), json.dumps(known).encode())
 
     def _suspect_path(self, name: str) -> str:
         return os.path.join(self._history_dir(name), "held-space.json.gz")
@@ -786,12 +864,8 @@ class Lists:
         for version in (4, 6):
             added = _difference(_intervals(new, version), _intervals(old, version))
             spans[version] = _union(spans.get(version, []), added)
-        os.makedirs(self._history_dir(name), exist_ok=True)
-        path = self._suspect_path(name)
         data = {str(v): [[f"{a:x}", f"{b:x}"] for a, b in spans[v]] for v in (4, 6)}
-        with open(path + ".tmp", "wb") as f:
-            f.write(gzip.compress(json.dumps(data).encode(), mtime=0))
-        os.replace(path + ".tmp", path)
+        atomic_write(self._suspect_path(name), gzip.compress(json.dumps(data).encode(), mtime=0))
 
     def _forget_holds(self, name: str) -> None:
         with contextlib.suppress(OSError):
@@ -810,7 +884,11 @@ class Lists:
         source = ANON_SOURCES[name]
         entries: list[str] = []
         for url in source["urls"]:
-            body, _ = http_get(url)
+            try:
+                body, _ = http_get(url)
+            except (OSError, http.client.HTTPException) as error:  # incl. timeouts and HTTP errors
+                failed = f"{name}: download of {url} failed: {error} - keeping the previous list"
+                raise DownloadFailed(failed) from error
             entries += parse(source["parser"], body.decode("utf-8", "replace"))
         entries, rejected = sane(entries)
         log_rejected(name, rejected)
@@ -832,8 +910,6 @@ class Lists:
                 raise RuntimeError(f"{name}: the list in use has no valid entries - remove {self.path(name)} to "
                                    "download a new one (the first download is not compared with anything)")  # fmt: skip
         if old_text == text:  # also ends a hold (the source went back to the list in use)
-            with contextlib.suppress(OSError):
-                os.remove(self.refused_path(name))
             if not polluted:
                 return len(entries), False, ""
             self._write_list(name, text)  # the same entries, without the invalid lines (no new snapshot)
@@ -841,7 +917,7 @@ class Lists:
         old = old_text.split() if old_text else []
         digest = hashlib.sha256(text.encode()).hexdigest()
         refused = self._item(name).get("refused") or {}
-        accepted, note = False, ""
+        accepted, note, age = False, "", 0.0
         if accept_large_change and refused.get("sha256") == digest:  # exactly the held bytes (sane() checked)
             problem = hard_problem(old, entries)
             if problem and not beyond_hard_cap:
@@ -860,13 +936,11 @@ class Lists:
                 self._refuse(name, text, digest, problem, old, entries, age)
             if accept_large_change and refused.get("sha256"):
                 note = "the held list is gone (the source moved on); this download is normal and was applied"
-        with contextlib.suppress(OSError):
-            os.remove(self.refused_path(name))
-        self._write_list(name, text)
+        self._write_list(name, text)  # first the list, then (Lists.update) its state entry - see _reconciled
         now = int(time.time())
         snapshots = self._snapshots(name)
         if old and snapshots and not accepted:  # the copy being replaced was last confirmed current then
-            self._set_confirmed(name, snapshots[-1][0], _when(self._item(name).get("updated"), now) or now)
+            self._set_confirmed(name, self._stem(snapshots[-1][1]), time.time() - age)  # age: network failures
         self._add_snapshot(name, text, now, reset=accepted or not old)  # (a polluted list in use never resets)
         if accepted:
             self._forget_holds(name)
@@ -874,23 +948,17 @@ class Lists:
         return len(entries), True, note
 
     def _write_list(self, name: str, text: str) -> None:
-        os.makedirs(self.dir, exist_ok=True)
-        tmp = self.path(name) + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(text)
-        os.replace(tmp, self.path(name))
+        atomic_write(self.path(name), text.encode())
+
+    def _write_held(self, name: str, text: str) -> None:
+        atomic_write(self.refused_path(name), text.encode())
 
     def _refuse(
         self, name: str, text: str, digest: str, problem: str, old: list[str], new: list[str], age: float
     ) -> NoReturn:
-        """Keep the held list for review and raise ChangeRefused (Lists.update records it in the state). The next
-        download is checked again: a normal one applies by itself."""
+        """Raise ChangeRefused with the held list: Lists.update records the hold in the state, then keeps the held list
+        for review in <name>.refused.txt. The next download is checked again: a normal one applies by itself."""
         previous = (self._item(name).get("refused") or {}).get("sha256")
-        os.makedirs(self.dir, exist_ok=True)
-        tmp = self.refused_path(name) + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(text)
-        os.replace(tmp, self.refused_path(name))
         self._hold_space(name, old, new)
         change = Change(old, new)
         monitor = name in MONITOR_HELD and change.added_entries <= max(MAX_CHANGE * len(old), MIN_ENTRY_CHANGE)
@@ -907,6 +975,7 @@ class Lists:
             age,
             monitor,
             bool(hard_problem(old, new)),
+            text,
         )
 
     # ---------------------------------------------------------------- country database
@@ -1119,10 +1188,50 @@ class Lists:
                 busy = "another list update is running - try again when it is done"
                 return {name: {"error": busy, "updated": False} for name in names}
             try:
+                self._prepare(time.time())
                 return self._update(names, geo_source, force, accept_large_change, beyond_hard_cap,
                                     expected_sha256 or {})  # fmt: skip
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _prepare(self, now: float) -> None:
+        """Under the lock, before a round: finish an update interrupted between the list and its state entry
+        (_reconciled: its accepted copy too), remove held lists without a hold record, and migrate hold records from
+        0.1.3 (no `since` / `age`): age 0 (the strictest limits), held since now, not used by monitor mode, `legacy`."""
+        state = self.state()
+        changed = False
+        for name in ANON_SOURCES:
+            item = state.get(name)
+            if not item:
+                continue
+            fixed = self._reconciled(name, item)
+            if fixed is not item:
+                log.warning("%s: the list in use was written but its state entry was not (an interrupted update) - "
+                            "recorded now", name)  # fmt: skip
+                snapshots = self._snapshots(name)
+                text = self.text(name) or ""
+                if not snapshots or self._snapshot_text(snapshots[-1][1]) != text:
+                    self._add_snapshot(name, text, int(fixed["updated"]))
+                item = state[name] = fixed
+                changed = True
+            refused = item.get("refused")
+            if isinstance(refused, dict) and "age" not in refused and "since" not in refused:
+                refused.update(age=0, since=int(now), monitor=False, legacy=True)
+                changed = True
+        if changed:
+            self._save_state(state)
+        for name in ANON_SOURCES:
+            if not (state.get(name) or {}).get("refused"):
+                with contextlib.suppress(OSError):
+                    os.remove(self.refused_path(name))
+
+    @staticmethod
+    def _snapshot_text(path: str) -> str | None:
+        try:
+            with gzip.open(path, "rt") as f:
+                return f.read()
+        except (OSError, ValueError, EOFError):
+            return None
 
     def _update(
         self,
@@ -1133,9 +1242,15 @@ class Lists:
         beyond_hard_cap: bool,
         expected_sha256: dict[str, str],
     ) -> dict[str, Any]:
+        """Each list's outcome is saved as soon as it is known (state.json written atomically after every list).
+        Order: an applied list is written before its state entry (an interruption in between: Lists._prepare records
+        it), a hold's record before its held list (an interruption in between: the record keeps the hold, nothing is
+        shown as held or can be accepted until the next download writes the held list); a held list is removed after
+        the state entry that ends its hold."""
         state = self.state()
         out: dict[str, Any] = {}
         for name in names:
+            held_text = ""
             try:
                 if accept_large_change:  # only the held list the admin reviewed (its SHA-256), checked first
                     self._check_reviewed(name, state.get(name) or {}, expected_sha256.get(name, ""))
@@ -1149,7 +1264,8 @@ class Lists:
                     count, changed, note = self.update_anon(name, accept_large_change, beyond_hard_cap)
                     previous = state.get(name) or {}
                     now = int(time.time())
-                    state[name] = {"entries": count, "updated": now, "error": ""}
+                    state[name] = {"entries": count, "updated": now, "error": "",
+                                   "sha256": _sha256(self.text(name) or "")}  # fmt: skip
                     cooling = _when((previous.get("cooling") or {}).get("since"), now)
                     accepted = accept_large_change and changed and note.startswith("accepted")
                     if cooling and now < cooling + COOLING_DAYS * DAY and not accepted:
@@ -1163,36 +1279,56 @@ class Lists:
                     raise RuntimeError(f"unknown list {name!r} (known: geo, {', '.join(ANON_SOURCES)})")
                 log.info("%s: %s", name, out[name])
             except (OSError, RuntimeError, ValueError) as error:  # keep the list in use, report the error
-                state.setdefault(name, {})["error"] = str(error)
+                item = state.setdefault(name, {})
+                item["error"] = str(error)
                 out[name] = {"error": str(error), "updated": False}
+                now = int(time.time())
                 if isinstance(error, ChangeRefused):
-                    now = int(time.time())
-                    previous = state[name].get("refused") or {}
+                    previous = item.get("refused") or {}
                     since = _when(previous.get("since"), now) or now  # held since (until an update applies)
                     if previous:  # still held: the age stays frozen (0 for a hold without one, e.g. from 0.1.3)
                         age = previous.get("age")
                         age = age if isinstance(age, (int, float)) and age >= 0 else 0
                     else:
                         age = int(error.age)
-                    state[name]["refused"] = {"time": now, "since": int(since), "age": age, "reason": str(error),
-                                              "sha256": error.digest, "problem": error.problem,
-                                              "summary": error.summary, "monitor": error.monitor,
-                                              "beyond_hard_cap": error.beyond_hard_cap}  # fmt: skip
+                    item["refused"] = {"time": now, "since": int(since), "age": age, "reason": str(error),
+                                       "sha256": error.digest, "problem": error.problem,
+                                       "summary": error.summary, "monitor": error.monitor,
+                                       "beyond_hard_cap": error.beyond_hard_cap}  # fmt: skip
+                    if previous.get("legacy"):
+                        item["refused"]["legacy"] = True
                     if name in ANON_SOURCES:
-                        state[name]["cooling"] = {"since": now}  # the last hold: cooling off from here
+                        item["cooling"] = {"since": now}  # the last hold: cooling off from here
+                        held_text = error.text
                     out[name].update(held=True, held_changed=error.held_changed)
+                elif name in ANON_SOURCES and not item.get("refused"):
+                    # only network failures age the list in use: a source that serves a list failing the checks
+                    # does not widen the allowance (the time since the last attempt is set aside)
+                    last = max(_when(item.get("attempted"), now), _when(item.get("updated"), now))
+                    not_aged = item.get("not_aged", 0)
+                    if last and not isinstance(error, DownloadFailed) and isinstance(not_aged, (int, float)):
+                        item["not_aged"] = int(not_aged + now - last)
+                    item["attempted"] = now
                 log.error("%s: %s", name, error)
-        self._save_state(state)
+            self._save_state(state)
+            if held_text:
+                self._write_held(name, held_text)
+            elif name in ANON_SOURCES and not (state.get(name) or {}).get("refused"):
+                with contextlib.suppress(OSError):
+                    os.remove(self.refused_path(name))
         return out
 
-    @staticmethod
-    def _check_reviewed(name: str, item: dict[str, Any], expected: str) -> None:
+    def _check_reviewed(self, name: str, item: dict[str, Any], expected: str) -> None:
         """An accept applies only the held list the admin reviewed: `expected` must be its recorded SHA-256 (the
-        country database: its version). Raises RuntimeError (nothing is applied) otherwise."""
+        country database: its version), and a list's held list must still be there with that SHA-256. Raises
+        RuntimeError (nothing is applied) otherwise."""
         refused = item.get("refused") or {}
         held = str(refused.get("sha256") or "")
         if not held:
             raise RuntimeError(f"{name}: nothing is held to accept (a held update may have been applied by itself)")
+        if name in ANON_SOURCES and not self._held_ok(name, item):
+            raise RuntimeError(f"{name}: nothing is held to accept any more - the held list {self.refused_path(name)} "
+                               "is missing or changed; the next download checks the list again")  # fmt: skip
         how = f"`openwaf lists status` shows it; accept with `--accept-large-change {name} --sha256 {held}`"
         if not expected:
             raise RuntimeError(f"{name}: an accept needs the SHA-256 of the held list you reviewed - {how}")
@@ -1204,7 +1340,8 @@ class Lists:
             )
 
     def summary(self, geo_source: str = "user") -> dict[str, Any]:
-        """State of every list plus its source and credit."""
+        """State of every list plus its source and credit. A list's hold is shown only with its held list
+        (_held_ok); a record without it is reported as `stale_hold` (nothing to accept)."""
         state = self.state()
         out: dict[str, Any] = {}
         geo = dict(state.get("geo") or {})
@@ -1212,7 +1349,12 @@ class Lists:
         geo["source_info"] = GEO_SOURCES.get(geo.get("source") or geo_source)
         out["geo"] = geo
         for name, source in ANON_SOURCES.items():
-            item = dict(state.get(name) or {})
+            item = dict(self._reconciled(name, state.get(name) or {}))
+            if item.get("refused") and not self._held_ok(name, item):
+                since = _when(item.pop("refused").get("since"), time.time())
+                when = f" since {time.strftime('%Y-%m-%d %H:%M', time.gmtime(since))} UTC" if since else ""
+                item["stale_hold"] = (f"{name}: a hold is recorded{when}, but its held list is missing or changed - "
+                                      "nothing to accept; the next download checks the list again")  # fmt: skip
             item["available"] = bool(self.text(name))
             item["source_info"] = {k: source[k] for k in ("title", "credit", "license", "link")}  # type: ignore[literal-required]
             out[name] = item
