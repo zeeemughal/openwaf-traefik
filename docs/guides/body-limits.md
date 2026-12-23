@@ -163,7 +163,7 @@ Raise a limit only on the path that needs it. Larger bodies cost the engine memo
   path only, with these two lines in the custom rules (put in your path and host; the id is yours to choose):
 
     ```
-    SecRule REQUEST_FILENAME "@beginsWith /api/upload" "id:1010,phase:1,t:none,t:urlDecodeUni,t:normalizePath,pass,nolog,chain"
+    SecRule REQUEST_FILENAME "@streq /api/upload" "id:1010,phase:1,t:none,t:urlDecodeUni,t:normalizePath,pass,nolog,chain"
     SecRule REQUEST_HEADERS:Host "@rx ^app\.example\.com\.?(?::[0-9]+)?$" "t:none,t:lowercase,ctl:ruleRemoveTargetById=200005;TX:MSC_MULTIPART_FILENAME_MISMATCH"
     ```
 

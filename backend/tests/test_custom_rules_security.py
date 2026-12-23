@@ -75,7 +75,7 @@ def test_the_documented_filename_mismatch_exception_is_accepted():
 def test_the_documented_scoped_filename_mismatch_exception_is_accepted():
     # docs/guides/body-limits.md: the same exception for one path and host (phase 1, chained, ctl)
     text = (
-        'SecRule REQUEST_FILENAME "@beginsWith /api/upload" '
+        'SecRule REQUEST_FILENAME "@streq /api/upload" '
         '"id:1010,phase:1,t:none,t:urlDecodeUni,t:normalizePath,pass,nolog,chain"\n'
         'SecRule REQUEST_HEADERS:Host "@rx ^app\\.example\\.com\\.?(?::[0-9]+)?$" '
         '"t:none,t:lowercase,ctl:ruleRemoveTargetById=200005;TX:MSC_MULTIPART_FILENAME_MISMATCH"\n'
