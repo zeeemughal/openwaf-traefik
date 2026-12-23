@@ -40,5 +40,4 @@ docker exec openwaf-backend openwaf apply              # load it; the old rules 
 ```
 
 The CLI, UI, MCP and REST API rewrite this file when they change something: your comments in it are not kept.
-`openwaf apply` can rewrite it too, once, when a rate limit has no `collection` yet (it stores the counter slot it
-assigned - see [Rate limits](rate-limits.md#good-to-know)). Keep your own commented copy elsewhere if you need one.
+`openwaf apply` never writes it. Keep your own commented copy elsewhere if you edit with both.

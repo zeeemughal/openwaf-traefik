@@ -17,7 +17,8 @@ subdirectories). The gate and the rules contain only its SHA-1, and no interface
 
 Rotation (`openwaf key --rotate`): a gate and rules accepting the new and the previous key are applied, then the new
 key file replaces the old one (the plugin re-reads it within seconds), and the previous key's digest - kept in
-`<state>/engine-key-rotation.json`, never the key - is dropped by the first apply after a grace period.
+`<state>/engine-key-rotation.json`, never the key - is dropped after a grace period: by `openwaf serve` on its own,
+or by the first apply after it.
 """
 
 from __future__ import annotations

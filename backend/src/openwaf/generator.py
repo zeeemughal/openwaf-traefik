@@ -19,7 +19,6 @@ matched URL-decoded and normalised. Rule ids come from the named blocks in rulei
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,7 +26,7 @@ from typing import Any
 
 from . import countries, exempt, ruleids
 from .choices import DEFAULT_ARGS, DEFAULT_BODY_BYTES
-from .config import HOST_RE, PATH_SAFE_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit
+from .config import HOST_RE, PATH_SAFE_RE, AccessRule, Config, Exclusion, PathLimit, RateLimit, rate_counter_key
 from .config import custom_rule_patterns as config_patterns
 from .engine_files import MULTIPART_SCRIPT, SUPPORT_FILES
 from .ruleids import BLOCKS
@@ -1035,7 +1034,7 @@ def rate_keys_in_rules(before_conf: str) -> set[tuple[str, str]]:
 def rate_key(rule: RateLimit) -> str:
     """Collection variable of a rate rule: stable while the name stays (counters survive edits of other rules), short
     (the per-IP record is small, see ruleids.RATE_COLLECTIONS)."""
-    return "rl" + hashlib.sha256(rule.name.lower().encode()).hexdigest()[:6]
+    return rate_counter_key(rule.name)
 
 
 # how each collection is opened for the client IP (each has its own action; the key prefix keeps the records apart

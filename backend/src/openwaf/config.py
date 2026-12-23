@@ -10,6 +10,7 @@ docs/reference/configuration.md.
 from __future__ import annotations
 
 import builtins
+import hashlib
 import ipaddress
 import logging
 import os
@@ -720,7 +721,8 @@ class RateLimit(Strict):
     penalty: int = Field(0, ge=0, le=3600, description="seconds the IP stays blocked (block only), 0 = window end")
     status: DenyStatus = 429
     # the engine collection holding this rule's counters (ruleids.RATE_COLLECTIONS); "" = assigned when the config is
-    # validated (the least-full one) and kept from then on - set by OpenWAF, not by hand
+    # validated: the one the rule had in the last apply (parse: stored_collections), else the least-full one. Saved by
+    # the CLI, MCP and REST API changes, kept from then on - set by OpenWAF, not by hand
     collection: Literal["", "resource", "session", "user"] = ""
 
     @field_validator("name")
@@ -1101,25 +1103,55 @@ def _format(error: ValidationError) -> list[str]:
     return out
 
 
-def parse(data: Any) -> Config:
-    """Validate parsed YAML / JSON data. Raises ConfigError with one readable line per problem."""
+def rate_counter_key(name: str) -> str:
+    """The counter variable of the rate limit named `name` (generator.rate_key): stable while the name stays."""
+    return "rl" + hashlib.sha256(name.lower().encode()).hexdigest()[:6]
+
+
+def _with_stored_collections(data: dict[str, Any], stored: dict[str, str]) -> dict[str, Any]:
+    """`data` with the stored collection (`stored`: counter key -> collection, see parse) filled in for every rate
+    limit that has none - as long as that collection has room next to the ones written in the file."""
+    rules = data.get("rate_limits")
+    if not stored or not isinstance(rules, list):
+        return data
+    count = dict.fromkeys(RATE_COLLECTIONS, 0)
+    for rule in rules:
+        if isinstance(rule, dict) and rule.get("collection") in count:
+            count[rule["collection"]] += 1
+    filled: list[Any] = []
+    for rule in rules:
+        if isinstance(rule, dict) and not rule.get("collection") and isinstance(rule.get("name"), str):
+            collection = stored.get(rate_counter_key(rule["name"]), "")
+            if collection in count and count[collection] < RATE_RULES_PER_COLLECTION:
+                rule = {**rule, "collection": collection}
+                count[collection] += 1
+        filled.append(rule)
+    return {**data, "rate_limits": filled}
+
+
+def parse(data: Any, stored_collections: dict[str, str] | None = None) -> Config:
+    """Validate parsed YAML / JSON data. Raises ConfigError with one readable line per problem.
+
+    `stored_collections` (counter key -> collection, from the backend's state: the rules last applied) gives a rate
+    limit without `collection` in the data the one it had before; the others get the least-full one. So a rule written
+    by hand keeps its counters across later hand edits without OpenWAF writing to openwaf.yml."""
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise ConfigError(["the config file must contain a mapping (key: value)"])
     try:
-        return Config.model_validate(data)
+        return Config.model_validate(_with_stored_collections(data, stored_collections or {}))
     except ValidationError as error:
         raise ConfigError(_format(error)) from None
 
 
-def loads(text: str) -> Config:
-    """Parse and validate YAML text. Raises ConfigError."""
+def loads(text: str, stored_collections: dict[str, str] | None = None) -> Config:
+    """Parse and validate YAML text (`stored_collections`: see parse). Raises ConfigError."""
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise ConfigError([f"YAML syntax error: {error}"]) from None
-    return parse(data)
+    return parse(data, stored_collections)
 
 
 def load(path: str) -> Config:

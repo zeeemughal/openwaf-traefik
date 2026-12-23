@@ -249,6 +249,21 @@ def test_a_config_without_collections_migrates_deterministically():
     assert sorted(r["collection"] for r in first).count("user") == ruleids.RATE_RULES_PER_COLLECTION
 
 
+# #19: the collections of the last apply (the backend's state) fill rules without one; one in the file wins
+def test_stored_collections_fill_rules_without_one():
+    rules = [{"name": n, "limit": 5} for n in names(3)]
+    stored = {config.rate_counter_key("rule1"): "user", config.rate_counter_key("RULE2"): "user"}
+    cfg = config.parse({"rate_limits": [*rules, {"name": "x", "limit": 5, "collection": "session"}]}, stored)
+    got = {r.name: r.collection for r in cfg.rate_limits}
+    assert got == {"rule1": "user", "rule2": "user", "rule3": "resource", "x": "session"}
+    assert all(generator.rate_key(r) == config.rate_counter_key(r.name) for r in cfg.rate_limits)
+    in_file = config.parse({"rate_limits": [dict(rules[0], collection="session")]}, stored)
+    assert in_file.rate_limits[0].collection == "session"  # the file wins
+    full = [{"name": f"s{i}", "limit": 5, "collection": "user"} for i in range(10)]
+    cfg = config.parse({"rate_limits": [*full, rules[0]]}, stored)  # its stored collection is full: the least-full
+    assert cfg.rate_limits[-1].collection == "resource"
+
+
 def test_a_hand_written_overfull_collection_is_a_clear_error():
     rules = [{"name": n, "limit": 5, "collection": "session"} for n in names(11)]
     with pytest.raises(ConfigError, match="more than 10 rules have collection session"):

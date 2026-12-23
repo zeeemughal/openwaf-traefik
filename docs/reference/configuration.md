@@ -4,8 +4,7 @@ The WAF policy lives in one YAML file, `openwaf.yml` (on the server: `deploy/dat
 example is in [`deploy/openwaf.example.yml`](#example). `openwaf validate` checks it strictly
 (unknown keys are errors), `openwaf config` prints it with every default filled in, `openwaf apply` loads it.
 Changes made with the CLI, the web UI, the MCP server or the REST API rewrite this file (comments are not kept).
-`openwaf apply` may rewrite it too: when a rate limit has no `collection` yet, it stores the one it assigned (see
-[`rate_limits`](#rate_limits-list-at-most-30)) - so keep a copy of a hand-commented file.
+`openwaf apply`, list updates and `openwaf serve` never write it.
 
 Where the backend finds things and which interfaces it runs is set with [environment variables](environment.md). The
 Traefik middleware has its own [plugin options](plugin-options.md).
@@ -127,10 +126,10 @@ every refused request after it (a ban, for login pages: a client that keeps send
 shorter than the window). Released automatically, the count then starts again. One log event
 per IP, rule and episode (repeats are not logged). Each rule keeps one counter per client IP in the engine; at most 30
 rules, any names. ModSecurity stores the counters of one IP in three small records (`collection`, at most 10 rules
-each, disabled ones included): OpenWAF gives a new rule the least-full record and stores it in `openwaf.yml`, so
-editing, disabling or removing other rules never moves a rule's counter or lifts its ban. `openwaf apply` writes the
-file back when a rule has no `collection` yet (a hand-written rule, an older config) - comments in the file are lost
-then. Requests of one
+each, disabled ones included): OpenWAF gives a new rule the least-full record and keeps it, so editing, disabling or
+removing other rules never moves a rule's counter or lifts its ban. The CLI, UI, MCP and REST API store it as
+`collection` in `openwaf.yml`; for a rule written by hand (no `collection`), `openwaf apply` remembers the record it
+used in the backend's state (`rate-removed.json`) and keeps using it - the file is not rewritten. Requests of one
 IP that arrive at the same moment are all counted but read the same stored counter: a burst of parallel requests can
 pass before it is counted (the next request is then refused). A request in progress when a ban starts can end the
 ban of a client that then stays silent at the end of the window - a limit of ModSecurity's persistent collections,
@@ -153,7 +152,7 @@ has that name).
 | `action` | `block` | `block`, or `count` (only log: try a rule out; events are labelled `counted`). |
 | `penalty` | `0` | `block` only: once over the limit, the IP stays blocked this many seconds from that request on, and from every refused request after it (0 = until the window ends; at most 3600 - ModSecurity drops an idle per-IP record after an hour). |
 | `status` | `429` | HTTP status while blocked (400-599, not 511). |
-| `collection` | assigned | Set by OpenWAF, not by you: the engine record (`resource`, `session` or `user`) that holds this rule's counters. Assigned when the rule is created and kept from then on (also by `rate add --replace`). Leave it out of rules you write by hand; `openwaf apply` fills it in. More than 10 rules with the same `collection` is an error. |
+| `collection` | assigned | Set by OpenWAF, not by you: the engine record (`resource`, `session` or `user`) that holds this rule's counters. Assigned when the rule is created and kept from then on (also by `rate add --replace`). Leave it out of rules you write by hand: `openwaf apply` assigns one and remembers it in the backend's state (the file is not changed). More than 10 rules with the same `collection` is an error. |
 
 Presets (`openwaf rate preset login|api [--site HOST]`): `login` - POST to login pages
 (`^/(?:wp-login\.php|xmlrpc\.php|.*log-?in.*|.*sign-?in.*)`), 20 per 300 s, then a 900 s ban; `api` - `/api/`, 300
