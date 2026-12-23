@@ -171,14 +171,14 @@ and **if the plugin cannot be loaded, every site answers 404** - keep the undo b
 
 ```sh
 cd /opt/traefik && docker compose up -d
-docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error'   # empty output is good
+docker compose logs --tail 50 traefik 2>&1 | grep -i -E 'plugin|error' | grep -v 'acme-http@internal'   # empty output is good
 docker compose exec traefik test -r /dynamic/openwaf/engine-key && echo "Traefik can read the key"
 ```
 
-The `grep` printing nothing is the good result: Traefik logs nothing when the plugin loads. With ACME (Let's
-Encrypt) you may also see one harmless line at start, `ERR middleware "openwaf@file" does not exist` for
-`routerName=acme-http@internal` ([why](../operations/troubleshooting.md#every-site-answers-404)). The real proof is the
-test attack in step 7.
+The `grep` printing nothing is the good result: Traefik logs nothing when the plugin loads. The second `grep` hides
+the one harmless line Traefik logs at every start with ACME (Let's Encrypt), `ERR middleware "openwaf@file" does
+not exist` for `routerName=acme-http@internal` ([why](../operations/troubleshooting.md#every-site-answers-404)). The
+real proof is the test attack in step 7.
 
 If the last command does not print `Traefik can read the key`, every site answers `502` (the engine refuses requests
 without the key): check the folder's owner and mode (step 3) and the `engineKeyFile` path.

@@ -144,4 +144,6 @@ networks:
   traefik:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}
-  openwaf-ui: {}                           # the UI only: its published port (named <project>_openwaf-ui by compose)
+  # the UI only: its published port (named <project>_openwaf-ui by compose). Keep the key and do not set `name:`:
+  # every release since 0.1.0 uses this name, so upgrades and rollbacks between them never re-create the network
+  openwaf-ui: {}
