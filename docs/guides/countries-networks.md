@@ -107,7 +107,47 @@ Before a new list is used, OpenWAF checks it:
       apply at once, within the 30-day budget; the rest only when no hold has happened for 30 days. The day's normal
       churn still applies.
 
-    For the country database: more than 10% of the IPv4 addresses moved to other countries.
+    For the country database (the same checks as OpenWAF for aaPanel), a new database from the same source is held
+    when:
+
+    - it has less than half or more than twice the ranges of the database in use,
+    - more than 10% of all IPv4 addresses change country, or more than 5% compared with the database in use 30
+      days ago,
+    - a country your rules use loses or gains too much of its addresses, **and** at least a `/16` (IPv4) / a `/32`
+      (IPv6). Gains and losses are checked for every country a rule uses, blocked or allowed, and are counted on the
+      country's own ranges before and after - wherever they went or came from:
+
+      | Source | Per update | Compared with 30 days ago |
+      |---|---|---|
+      | user-country | more than 10%, or a `/8` (IPv4) / a `/20` (IPv6) or more | more than 20%, or two `/8`s / two `/20`s or more |
+      | DB-IP (IPv4 only) | more than 30%, or four `/8`s or more | the same (one release a month) |
+
+      DB-IP's IPv6 is checked by the ranges check only: its monthly releases move very large IPv6 blocks between
+      countries, so a per-country limit would hold almost every release.
+
+    These checks catch wholesale changes to the countries your rules use. They cannot detect a small range being
+    moved from one country to another: a change below the limits above applies like normal churn.
+
+    "The countries your rules use" are all countries of the global rule and of every site's rule, blocked or
+    allowed (a country can be both). A country that you add to a rule is checked from the next download on, also
+    against the database in use 30 days ago: if it changed a lot in that time while no rule used it, the next update
+    is held - review it, or it applies by itself once the copy from before the change is more than 30 days old
+    (copies are kept at most once a week).
+
+    Unlike the other lists, a country database hold that only the 30-day check makes ends by itself: the copy it is
+    compared with is replaced by a copy of the database in use once that one is 30 days old (at most about 37 days
+    after the hold started). A change that is too large for one update stays held until a normal download or an
+    accept. If the newest DB-IP month cannot be downloaded, a hold stays as it is until that month is checked again.
+
+    The first download and a switch of the source (user-country / DB-IP) are not compared with anything: the two
+    sources differ by design, and switching is your choice.
+
+    The limits were replayed on public history of both sources. user-country (60 daily updates and 33 30-day
+    windows, October - December 2026), with every country in use: only VG and SC would have been held for IPv4 (small
+    offshore registrations that change often) and five small countries once each for IPv6; no large country. DB-IP
+    (27 monthly releases, August 2024 - December 2026) moves large parts of some countries at once (GB -27% and CA
+    -26% of their IPv4, the US up to 3.1 `/8`s in one release); with the limits above 5 of the 27 releases would have
+    been held, for VG and four small countries.
 
 The limits are calibrated on a year of the X4BNet lists (one download a day). The largest gross added space of the
 datacenter list was 0.92 x `/8` IPv4 in a day (99% of the days: less than 0.54 x `/8`), 1.11 x `/8` in 30 days, 1.27
@@ -174,8 +214,13 @@ To look at it or apply it now:
     adds more - after a reorganisation of the source - needs one more explicit flag: `--accept-large-change NAME
     --beyond-hard-cap --sha256 HEX` (REST / UI: `beyond_hard_cap`, **Accept beyond the hard limit…**). The CLI error and the UI
     show what it changes first ("IPv6: added 2 x /20 ..."); it applies only the held list's exact bytes (same
-    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary. A held
-    country database is accepted only for the same version.
+    SHA-256), the entry checks still apply, and the audit trail records the accepted SHA-256 and the summary.
+
+    A held **country database** works the same way: its download is kept in `lists/geo.refused.txt` with its SHA-256
+    (`openwaf lists update geo --accept-large-change --sha256 <the full SHA-256>`). Accepting builds exactly that
+    download - nothing is downloaded again - and only while the source in use is the one it was held for. It starts
+    the 30-day budget afresh. A country database held by 0.1.5 or older (recorded by its version, without a kept
+    download) is shown as a hold with nothing to accept; the next download is checked again.
 
     !!! note "Stuck since the 2026 X4BNet reorganisations"
         The X4BNet datacenter list added more IPv6 than the hard limit twice in 2026 (IPv6 added in August: about 1.6

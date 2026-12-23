@@ -20,6 +20,11 @@ use) is held: the list in use is kept, the reason is recorded in the state (`ope
 download is checked again - a normal one applies by itself. A category in monitor mode uses a held tor / vpn /
 datacenter list (held_text), block mode never does. An admin can apply it: `openwaf lists update
 --accept-large-change NAME`. `force` only means "download again".
+
+A new country database from the same source is held (geo_problem) when far more ranges change, or IPv4 addresses
+change country, than normal, or a country the rules use changes too much (per update and against the copy in use 30
+days ago); the held download is kept in geo.refused.txt. The first download and a switch of the source are not
+compared with anything.
 """
 
 from __future__ import annotations
@@ -108,7 +113,33 @@ COOLING_DAYS = 30
 HISTORY_DIR = "history"
 # Lists whose held update a category in monitor mode uses (it cannot block anyone); never the exemption lists
 MONITOR_HELD = ("tor", "vpn", "datacenter")
-GEO_MAX_MOVED = 0.1  # share of the country database's IPv4 addresses that may change country in one update
+# Country database (geo_problem). All IPv4 changing country: at most 0.2% in 30 days (user-country), 1.9% in three
+# months (DB-IP), measured from per-country totals (OpenWAF for aaPanel).
+GEO_MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
+GEO_MAX_MOVED_30D = 0.05  # ... compared with the database in use 30 days ago
+COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # a country's change below a /16 / a /32 (a usual ISP allocation): normal
+
+
+class CountryLimits(TypedDict):
+    share: float  # a country a rule uses loses or gains more than this share of an IP version in one update ...
+    share_30d: float  # ... or compared with the database in use 30 days ago (and at least COUNTRY_MIN_CHANGE) ...
+    cap: dict[int, int]  # ... or this much or more at once ...
+    cap_30d: dict[int, int]  # ... or in 30 days, whatever its size: held. IP versions not listed are not checked.
+
+
+# Per source, replayed on public history (ip-location-db git history and npm), every country in use:
+# - user-country, 60 daily updates and 33 30-day windows (October - December 2026): held only VG and SC (IPv4, small
+#   offshore registrations that change often) and five small countries once each (IPv6); no large country.
+# - DB-IP, 27 monthly releases (August 2024 - December 2026): releases move large parts of countries (GB -27% and CA
+#   -26% of their IPv4, US 1.3 - 3.1 /8 in one release). 30% and four /8s hold 5 of the 27 (VG twice, four small
+#   countries once); 10% and one /8 held 19 (US 9, CA 10). Its IPv6 moves very large blocks between countries (DE, NL,
+#   BE lose 87 - 99% in a month): no share or cap tells that from a wrong release (100% and a /8 still held 23 of
+#   27), so DB-IP's IPv6 is checked by the ranges check only. One release a month: the 30-day limits are the same.
+COUNTRY_LIMITS: dict[str, CountryLimits] = {
+    "user": {"share": 0.10, "share_30d": 0.20, "cap": {4: 2**24, 6: 2**108}, "cap_30d": {4: 2 * 2**24, 6: 2 * 2**108}},
+    "dbip": {"share": 0.30, "share_30d": 0.30, "cap": {4: 4 * 2**24}, "cap_30d": {4: 4 * 2**24}},
+}
+GEO_COPY_EVERY = 7 * DAY  # a copy of the database (every country, IPv4 + IPv6) for the 30-day budget, at most weekly
 LOGGED_REJECTS = 10  # rejected entries named in the log (the rest are counted)
 
 
@@ -153,6 +184,8 @@ ANON_SOURCES: dict[str, AnonSource] = {
               "urls": ["https://mask-api.icloud.com/egress-ip-ranges.csv"], "parser": "first_csv_column",
               "min_entries": 10000},
 }  # fmt: skip
+# Lists whose held update is kept in <name>.refused.txt for review (the country database: its held download)
+HELD_LISTS = ("geo", *ANON_SOURCES)
 
 
 def _download(url: str, method: str, deadline: float) -> tuple[bytes, dict[str, str]]:
@@ -505,27 +538,90 @@ def too_different(old: Iterable[str], new: Iterable[str]) -> bool:
     return bool(change_problem(old, new))
 
 
-def _v4_sizes(cc_dir: str) -> dict[str, int]:
-    """IPv4 addresses per country of a cc/ directory."""
-    out: dict[str, int] = {}
+CountryNets = dict[int, dict[str, list[tuple[int, int]]]]  # {IP version: {country: merged intervals}}
+
+
+def _geo_nets(cc_dir: str) -> CountryNets:
+    """The IPv4 and IPv6 intervals of every country of a cc/ directory."""
+    out: CountryNets = {4: {}, 6: {}}
     for name in os.listdir(cc_dir):
-        with open(os.path.join(cc_dir, name)) as f:
-            nets = _valid_nets(line.strip() for line in f if line.strip() and ":" not in line)
-            out[name.removesuffix(".txt")] = sum(net.num_addresses for net in nets)
+        if name.endswith(".txt"):
+            with open(os.path.join(cc_dir, name)) as f:
+                lines = [line.strip() for line in f if line.strip()]
+            for version in (4, 6):
+                out[version][name.removesuffix(".txt")] = _intervals(lines, version)
     return out
 
 
-def _countries_moved(old_dir: str, new_dir: str) -> tuple[int, int]:
-    """(IPv4 addresses that changed country - estimated from the per-country totals, all IPv4 addresses before)."""
-    old, new = _v4_sizes(old_dir), _v4_sizes(new_dir)
-    moved = sum(abs(new.get(cc, 0) - old.get(cc, 0)) for cc in old.keys() | new.keys()) // 2
-    return moved, sum(old.values())
+def _countries_moved(old: dict[str, list[tuple[int, int]]], new: dict[str, list[tuple[int, int]]]) -> tuple[int, int]:
+    """(addresses whose country changed, all addresses before) of one IP version - counted range by range, so a swap
+    of equal-sized ranges between two countries counts in full."""
+    before = sorted((first, last, code) for code, spans in old.items() for first, last in spans)
+    after = sorted((first, last, code) for code, spans in new.items() for first, last in spans)
+    moved, i, j = 0, 0, 0
+    while i < len(before) and j < len(after):
+        low, high = max(before[i][0], after[j][0]), min(before[i][1], after[j][1])
+        if low <= high and before[i][2] != after[j][2]:
+            moved += high - low + 1
+        if before[i][1] < after[j][1]:
+            i += 1
+        else:
+            j += 1
+    return moved, sum(_size(spans) for spans in old.values())
+
+
+def _country_problem(
+    old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], share: float, caps: dict[int, int], label: str
+) -> str:
+    """A country a rule uses changes too much ("" = fine): per IP version in `caps` it loses, or gains, more than
+    `share` of its addresses and at least COUNTRY_MIN_CHANGE, or `caps` or more whatever its size. Losses and gains are
+    the country's own addresses before and after: wherever they went or came from."""
+    allow, block = watch
+    for code in sorted(allow | block):
+        if code in allow and code in block:
+            rule = "on allow-only and block rules"
+        else:
+            rule = "on an allow-only rule" if code in allow else "on a block rule"
+        for version in sorted(caps):
+            before, after = old[version].get(code, []), new[version].get(code, [])
+            size = _size(before)
+            common = _overlap(before, after)
+            for verb, count in (("loses", size - common), ("gains", _size(after) - common)):
+                if count >= COUNTRY_MIN_CHANGE[version] and (count > share * size or count >= caps[version]):
+                    part = f"{100 * count / size:.0f}% of its IPv{version}" if size else f"it had no IPv{version}"
+                    return f"{code} ({rule}) {verb} {_addresses(count, version)} ({part}{label})"
+    return ""
+
+
+def _addresses(count: int, version: int) -> str:
+    return f"{count:,} IPv4 addresses" if version == 4 else f"{describe_space(count, 6)} of IPv6"
+
+
+def geo_problem(
+    old: CountryNets, new: CountryNets, watch: tuple[set[str], set[str]], reference: CountryNets, source: str = "user"
+) -> str:
+    """Why a new country database is held ("" = fine), compared with the database in use (`old`) and with the copy
+    in use about 30 days ago (`reference`, the 30-day budget): more than GEO_MAX_MOVED / GEO_MAX_MOVED_30D of all
+    IPv4 addresses change country, or a watched country (countries.watched) changes too much (_country_problem with
+    the COUNTRY_LIMITS of `source`)."""
+    limits = COUNTRY_LIMITS[source]
+    moved, total = _countries_moved(old[4], new[4])
+    if total and moved > GEO_MAX_MOVED * total:
+        return f"{moved:,} of {total:,} IPv4 addresses changed country"
+    problem = _country_problem(old, new, watch, limits["share"], limits["cap"], "")
+    if problem:
+        return problem
+    moved, total = _countries_moved(reference[4], new[4])
+    if total and moved > GEO_MAX_MOVED_30D * total:
+        return f"{moved:,} of {total:,} IPv4 addresses changed country compared with 30 days ago"
+    return _country_problem(reference, new, watch, limits["share_30d"], limits["cap_30d"],
+                            ", compared with 30 days ago")  # fmt: skip
 
 
 class ChangeRefused(RuntimeError):
     """An update changes too much to be applied unattended (Lists.problem): it is held, the list in use is kept.
-    `digest` identifies the held content (SHA-256 of the list; the country database: its version); `problem` why it is
-    held and `summary` what it changes (readable, for status / UI / audit); `held_changed`: the held content is new
+    `digest` identifies the held content (SHA-256 of the list; the country database: of its download); `problem` why it
+    is held and `summary` what it changes (readable, for status / UI / audit); `held_changed`: the held content is new
     (rules that use held lists for monitoring must be generated again); `age`: the age of the list in use the check
     used (frozen for the rest of the hold); `monitor`: monitor mode may use the held list (it passed the entry rule)."""
 
@@ -540,6 +636,7 @@ class ChangeRefused(RuntimeError):
         monitor: bool = False,
         beyond_hard_cap: bool = False,
         text: str = "",
+        version: str = "",
     ) -> None:
         super().__init__(message)
         self.digest = digest
@@ -550,6 +647,7 @@ class ChangeRefused(RuntimeError):
         self.monitor = monitor
         self.beyond_hard_cap = beyond_hard_cap  # accepting it needs beyond_hard_cap as well
         self.text = text  # the held list (Lists.update writes it to <name>.refused.txt after the state)
+        self.version = version  # the country database: the version of the held download
 
 
 class DownloadFailed(RuntimeError):
@@ -575,6 +673,7 @@ class Lists:
         self.geo_dir = os.path.join(self.dir, "geo")
         self.state_file = os.path.join(self.dir, "state.json")
         self.lock_file = os.path.join(self.dir, ".update.lock")
+        self._held_hashes: dict[str, tuple[tuple[int, int, int], str]] = {}  # _held_ok: path -> (stat, SHA-256)
 
     # ---------------------------------------------------------------- state
     def state(self) -> dict[str, Any]:
@@ -631,7 +730,7 @@ class Lists:
         if not digest or refused.get("monitor") is not True:
             return None
         try:
-            with open(self.refused_path(name)) as f:
+            with open(self.refused_path(name), newline="") as f:
                 text = f.read()
         except OSError:
             return None
@@ -643,11 +742,20 @@ class Lists:
         """The hold record of a list has its held list: <name>.refused.txt exists with the recorded SHA-256. Without
         it nothing is shown as held and nothing can be accepted (the record still freezes the age)."""
         digest = (item.get("refused") or {}).get("sha256")
+        path = self.refused_path(name)
         try:
-            with open(self.refused_path(name)) as f:
-                return bool(digest) and _sha256(f.read()) == digest
+            stat = os.stat(path)
+            key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            cached = self._held_hashes.get(path)
+            if cached and cached[0] == key:  # unchanged since it was hashed (a status call must not hash it again)
+                actual = cached[1]
+            else:
+                with open(path, newline="") as f:  # exactly the bytes written (CRLF too)
+                    actual = _sha256(f.read())
+                self._held_hashes[path] = (key, actual)
         except OSError:
             return False
+        return bool(digest) and actual == digest
 
     def _reconciled(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
         """The state entry of a list as the files show it. An update writes the list in use first and its state entry
@@ -990,19 +1098,22 @@ class Lists:
                 year, month = year - 1, 12
         return out
 
-    def _download_dbip(self, have: str = "") -> tuple[str, str | None]:
-        """(version, csv text) of the newest DB-IP month, or (version, None) when that month is already built."""
+    def _download_dbip(self, have: str = "") -> tuple[str, str | None, bool]:
+        """(version, csv text, False) of the newest DB-IP month, or (version, None, newer_failed) when that month is
+        already built (`newer_failed`: a newer month could not be downloaded)."""
+        newer_failed = False
         for month in self._months():
             if month == have:
-                return month, None
+                return month, None, newer_failed
             url = DBIP_URL.format(month)
             log.info("downloading %s", url)
             try:
                 data, _ = http_get(url)
                 if data:
-                    return month, gzip.decompress(data).decode("utf-8")
+                    return month, gzip.decompress(data).decode("utf-8"), False
             except (OSError, EOFError, ValueError) as error:  # try the previous month
                 log.warning("%s failed: %s", url, error)
+            newer_failed = True
         raise RuntimeError("could not download the DB-IP country database")
 
     def _download_user(self, have: str = "") -> tuple[str, str | None]:
@@ -1031,11 +1142,17 @@ class Lists:
         previous: int = 0,
         accept_large_change: bool = False,
         version: str = "",
+        source: str = "user",
+        watch: tuple[set[str], set[str]] | None = None,
+        history: bool = False,
     ) -> tuple[int, int]:
         """Build geo.db and per-country files from start,end,cc CSV. Returns (ranges, countries). Rows in special
-        address space or wider than MIN_GEO_PREFIX are dropped. Refused unless `accept_large_change` (ChangeRefused
-        with `version`, the database in use is kept): far fewer or far more ranges than the `previous` one, or more
-        than GEO_MAX_MOVED of the IPv4 addresses changing country (a source that swaps countries)."""
+        address space or wider than MIN_GEO_PREFIX are dropped. `previous`: the ranges of the database in use from the
+        same `source` (0: the first download or a switch of the source - not compared with anything, a new baseline
+        for the 30-day budget). Held unless `accept_large_change` (ChangeRefused with the SHA-256 of `text`, the
+        database in use is kept): far fewer or far more ranges than the `previous` one, or geo_problem with the
+        countries the rules use (`watch`: allow-only, block). Accepting starts the 30-day budget afresh. `history`:
+        copies were kept before (the state says so) - none found then holds like a damaged history."""
         min_ranges = MIN_GEO_RANGES if min_ranges is None else min_ranges
         tmp_dir = self.geo_dir + ".new"
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1103,16 +1220,43 @@ class Lists:
                 entries = [line.strip() for line in f if line.strip()]
             with open(path, "w") as f:
                 f.write("".join(entry + "\n" for entry in merge(entries)))
-        if previous and not refusal and self.geo_nets_available():
-            moved, total = _countries_moved(self.geo_dir + "/cc", tmp_dir + "/cc")
-            if moved > GEO_MAX_MOVED * total:
-                refusal = f"{moved} of {total} IPv4 addresses changed country"
+        now = time.time()
+        new_nets = _geo_nets(tmp_dir + "/cc")
+        baseline = not previous or not self.geo_nets_available()
+        summary = f"{ranges} ranges (in use: {previous})"
+        old_nets: CountryNets | None = None
+        damaged = False
+        if not baseline and not accept_large_change:
+            old_nets = _geo_nets(self.geo_dir + "/cc")
+            if not self._snapshots("geo") and not history:  # an install from before 0.1.6: the database in use is
+                self._keep_geo_copy(old_nets, source, now)  # the first copy (a lost history holds, see below)
+            moved, total = _countries_moved(old_nets[4], new_nets[4])
+            summary += f"; {moved:,} of {total:,} IPv4 addresses changed country"
+            if not refusal:
+                reference = self._geo_reference(source, now)
+                if reference is None:  # a damaged or lost history never widens the limit: held until an admin accepts
+                    damaged = True
+                    history_dir = self._history_dir("geo")
+                    refusal = f"the copies in {history_dir} are missing or not readable (the 30-day budget)"
+                else:
+                    refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference, source)
         if refusal and not accept_large_change:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+            # held: the database in use stays, and gets its weekly copy too - so a hold that only the 30-day budget
+            # makes ends once that copy is 30 days old
+            if old_nets is not None and not damaged:
+                self._keep_geo_copy(old_nets, source, now)
+            digest = _sha256(text)
             raise ChangeRefused(
-                f"country database: {refusal} - keeping the one in use; check it and accept this version ({version}) "
-                f"with `openwaf lists update geo --accept-large-change --sha256 {version}`",
-                version,
+                f"country database: update held - {refusal} ({summary}); the database in use is kept and the next "
+                f"download is checked again. The held download ({version}, sha256 {digest}) is in "
+                f"{self.refused_path('geo')}; if the change is expected, accept exactly that one with `openwaf lists "
+                f"update geo --accept-large-change --sha256 {digest}`",
+                digest,
+                refusal,
+                summary,
+                text=text,
+                version=version,
             )
         old = self.geo_dir + ".old"
         shutil.rmtree(old, ignore_errors=True)
@@ -1121,28 +1265,90 @@ class Lists:
         os.rename(tmp_dir, self.geo_dir)
         shutil.rmtree(old, ignore_errors=True)
         _lookup_cached.cache_clear()
+        self._keep_geo_copy(new_nets, source, now, reset=baseline or accept_large_change)
         return ranges, len(handles)
 
-    def update_geo(self, source: str, force: bool = False, accept_large_change: bool = False) -> dict[str, Any]:
+    def _keep_geo_copy(self, nets: CountryNets, source: str, now: float, reset: bool = False) -> None:
+        """Keep a copy of a country database in use (every country's IPv4 and IPv6) for the 30-day budget in
+        history/geo/, at most every GEO_COPY_EVERY; `reset` (a new baseline or an accepted database): the only copy
+        from now on."""
+        snapshots = self._snapshots("geo")
+        if not reset and snapshots and now - snapshots[-1][0] < GEO_COPY_EVERY:
+            return
+        text = f"source {source}\n" + "".join(
+            f"{code} {version} {a:x} {b:x}\n"
+            for version in (4, 6)
+            for code in sorted(nets[version])
+            for a, b in nets[version][code]
+        )
+        self._add_snapshot("geo", text, int(now), reset=reset)
+        self._prune("geo", now - (WINDOW_DAYS + 1) * DAY)
+
+    def _geo_reference(self, source: str, now: float) -> CountryNets | None:
+        """The copy of the country database in use about WINDOW_DAYS ago (the newest kept at or before then; a younger
+        history: the oldest copy). None when it is not readable or of another source (never a wider limit)."""
+        snapshots = self._snapshots("geo")
+        older = [s for s in snapshots if s[0] <= now - WINDOW_DAYS * DAY]
+        if not snapshots:
+            return None
+        text = self._snapshot_text((older[-1] if older else snapshots[0])[1]) or ""
+        lines = text.split("\n")
+        if lines[0] != f"source {source}":
+            return None
+        out: CountryNets = {4: {}, 6: {}}
+        try:
+            for line in filter(None, lines[1:]):
+                code, version, first, last = line.split(" ")
+                out[int(version)].setdefault(code, []).append((int(first, 16), int(last, 16)))
+        except (ValueError, KeyError):
+            return None
+        return out
+
+    def update_geo(
+        self,
+        source: str,
+        force: bool = False,
+        accept_large_change: bool = False,
+        watch: tuple[set[str], set[str]] | None = None,
+    ) -> dict[str, Any]:
+        """Download and build the country database. `accept_large_change` builds the held download instead
+        (geo.refused.txt, exactly the bytes whose SHA-256 the hold records - nothing is downloaded), only from the
+        source it was held for."""
         if source not in GEO_SOURCES:
             raise RuntimeError("unknown country database: " + source)
         state = self.state().get("geo") or {}
-        current = state.get("source") == source and not force and self.geo_nets_available()
-        have = state.get("version", "") if current else ""
-        version, text = (self._download_dbip if source == "dbip" else self._download_user)(have)
-        if text is None:
-            return {"source": source, "version": version, "updated": False}
-        previous = int(state.get("ranges") or 0) if state.get("source") == source and self.geo_nets_available() else 0
-        if accept_large_change:  # only the version that was refused (an admin looked at that one)
-            refused = (state.get("refused") or {}).get("sha256", "")
-            if not refused:
-                raise RuntimeError("geo: no refused update to accept")
-            if refused != version:
-                raise ChangeRefused(f"country database: version {version} is not the refused {refused} - check the "
-                                    "new one, then accept it", version)  # fmt: skip
+        same = state.get("source") == source and self.geo_nets_available()
+        previous = int(state.get("ranges") or 0) if same else 0
+        if accept_large_change:
+            refused = state.get("refused") or {}
+            if not same:
+                raise RuntimeError("geo: the country database source was switched since the hold - nothing to accept")
+            try:
+                with open(self.refused_path("geo"), newline="") as f:
+                    text: str | None = f.read()
+            except OSError:
+                text = None
+            if not text or _sha256(text) != refused.get("sha256"):
+                raise RuntimeError(f"geo: the held database {self.refused_path('geo')} is missing or changed - "
+                                   "nothing applied")  # fmt: skip
+            version = str(refused.get("version") or "")
+        else:
+            have = state.get("version", "") if same and not force else ""
+            newer_failed = False
+            if source == "dbip":
+                version, text, newer_failed = self._download_dbip(have)
+            else:
+                version, text = self._download_user(have)
+            if text is None:  # the database in use is the newest (newer_failed: a newer one could not be downloaded)
+                return {"source": source, "version": version, "updated": False, "newer_failed": newer_failed}
         ranges, count = self.build_geo(text, previous=previous, accept_large_change=accept_large_change,
-                                       version=version)  # fmt: skip
-        return {"source": source, "version": version, "updated": True, "ranges": ranges, "countries": count}
+                                       version=version, source=source, watch=watch,
+                                       history=bool(state.get("history")))  # fmt: skip
+        result: dict[str, Any] = {"source": source, "version": version, "updated": True, "ranges": ranges,
+                                  "countries": count}  # fmt: skip
+        if accept_large_change:
+            result["note"] = f"accepted sha256 {_sha256(text)}"
+        return result
 
     def geo_nets_available(self) -> bool:
         return os.path.isdir(os.path.join(self.geo_dir, "cc"))
@@ -1173,11 +1379,13 @@ class Lists:
         accept_large_change: bool = False,
         beyond_hard_cap: bool = False,
         expected_sha256: dict[str, str] | None = None,
+        geo_watch: tuple[set[str], set[str]] | None = None,
     ) -> dict[str, Any]:
         """Update the given lists (default: all). Returns {name: result}; errors are reported per list. `force`:
         download even when unchanged (country database); `accept_large_change`: apply an update the change check
-        held (an admin looked at it). A hold is kept in the state (`refused`) until a later update applies. One update
-        at a time (a lock file in the lists directory): a second one meanwhile fails at once for every list."""
+        held (an admin looked at it); `geo_watch`: the countries the rules use (countries.watched). A hold is kept in
+        the state (`refused`) until a later update applies. One update at a time (a lock file in the lists
+        directory): a second one meanwhile fails at once for every list."""
         names = list(names or ["geo", *ANON_SOURCES])
         os.makedirs(self.dir, exist_ok=True)
         with open(self.lock_file, "a") as lock:
@@ -1189,7 +1397,7 @@ class Lists:
             try:
                 self._prepare(time.time())
                 return self._update(names, geo_source, force, accept_large_change, beyond_hard_cap,
-                                    expected_sha256 or {})  # fmt: skip
+                                    expected_sha256 or {}, geo_watch)  # fmt: skip
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -1223,7 +1431,7 @@ class Lists:
                 changed = True
         if changed:
             self._save_state(state)
-        for name in ANON_SOURCES:
+        for name in HELD_LISTS:
             if not (state.get(name) or {}).get("refused"):
                 with contextlib.suppress(OSError):
                     os.remove(self.refused_path(name))
@@ -1244,6 +1452,7 @@ class Lists:
         accept_large_change: bool,
         beyond_hard_cap: bool,
         expected_sha256: dict[str, str],
+        geo_watch: tuple[set[str], set[str]] | None = None,
     ) -> dict[str, Any]:
         """Each list's outcome is saved as soon as it is known (state.json written atomically after every list).
         Order: an applied list is written before its state entry (an interruption in between: Lists._prepare records
@@ -1258,11 +1467,17 @@ class Lists:
                 if accept_large_change:  # only the held list the admin reviewed (its SHA-256), checked first
                     self._check_reviewed(name, state.get(name) or {}, expected_sha256.get(name, ""))
                 if name == "geo":
-                    result = self.update_geo(geo_source, force, accept_large_change)
-                    ranges = result.get("ranges") or (state.get("geo") or {}).get("ranges")
+                    result = self.update_geo(geo_source, force, accept_large_change, geo_watch)
+                    previous = state.get("geo") or {}
+                    ranges = result.get("ranges") or previous.get("ranges")
                     state["geo"] = {"source": result["source"], "version": result["version"],
-                                    "updated": int(time.time()), "error": "", "ranges": ranges}  # fmt: skip
+                                    "updated": int(time.time()), "error": "", "ranges": ranges,
+                                    "history": bool(result["updated"] or previous.get("history"))}  # fmt: skip
                     out[name] = result
+                    if previous.get("refused") and result.get("newer_failed"):  # not checked again: still held
+                        state["geo"]["refused"] = previous["refused"]
+                    elif previous.get("refused"):  # the hold ended (an update applied, or the source went back)
+                        out[name]["held_changed"] = True
                 elif name in ANON_SOURCES:
                     count, changed, note = self.update_anon(name, accept_large_change, beyond_hard_cap)
                     previous = state.get(name) or {}
@@ -1300,9 +1515,11 @@ class Lists:
                                        "beyond_hard_cap": error.beyond_hard_cap}  # fmt: skip
                     if previous.get("legacy"):
                         item["refused"]["legacy"] = True
+                    if error.version:
+                        item["refused"]["version"] = error.version
                     if name in ANON_SOURCES:
                         item["cooling"] = {"since": now}  # the last hold: cooling off from here
-                        held_text = error.text
+                    held_text = error.text
                     out[name].update(held=True, held_changed=error.held_changed)
                 elif name in ANON_SOURCES and not accept_large_change and not item.get("refused"):
                     # only network failures age the list in use: a source that serves a list failing the checks
@@ -1317,20 +1534,20 @@ class Lists:
             self._save_state(state)
             if held_text:
                 self._write_held(name, held_text)
-            elif name in ANON_SOURCES and not (state.get(name) or {}).get("refused"):
+            elif name in HELD_LISTS and not (state.get(name) or {}).get("refused"):
                 with contextlib.suppress(OSError):
                     os.remove(self.refused_path(name))
         return out
 
     def _check_reviewed(self, name: str, item: dict[str, Any], expected: str) -> None:
-        """An accept applies only the held list the admin reviewed: `expected` must be its recorded SHA-256 (the
-        country database: its version), and a list's held list must still be there with that SHA-256. Raises
+        """An accept applies only the held list the admin reviewed: `expected` must be its recorded SHA-256, and the
+        held list (the country database: its held download) must still be there with that SHA-256. Raises
         RuntimeError (nothing is applied) otherwise."""
         refused = item.get("refused") or {}
         held = str(refused.get("sha256") or "")
         if not held:
             raise RuntimeError(f"{name}: nothing is held to accept (a held update may have been applied by itself)")
-        if name in ANON_SOURCES and not self._held_ok(name, item):
+        if name in HELD_LISTS and not self._held_ok(name, item):
             raise RuntimeError(f"{name}: nothing is held to accept any more - the held list {self.refused_path(name)} "
                                "is missing or changed; the next download checks the list again")  # fmt: skip
         how = f"`openwaf lists status` shows it; accept with `--accept-large-change {name} --sha256 {held}`"
@@ -1348,21 +1565,25 @@ class Lists:
         (_held_ok); a record without it is reported as `stale_hold` (nothing to accept)."""
         state = self.state()
         out: dict[str, Any] = {}
-        geo = dict(state.get("geo") or {})
+        geo = self._shown_hold("geo", dict(state.get("geo") or {}))
         geo["available"] = self.geo_nets_available()
         geo["source_info"] = GEO_SOURCES.get(geo.get("source") or geo_source)
         out["geo"] = geo
         for name, source in ANON_SOURCES.items():
-            item = dict(self._reconciled(name, state.get(name) or {}))
-            if item.get("refused") and not self._held_ok(name, item):
-                since = _when(item.pop("refused").get("since"), time.time())
-                when = f" since {time.strftime('%Y-%m-%d %H:%M', time.gmtime(since))} UTC" if since else ""
-                item["stale_hold"] = (f"{name}: a hold is recorded{when}, but its held list is missing or changed - "
-                                      "nothing to accept; the next download checks the list again")  # fmt: skip
+            item = self._shown_hold(name, dict(self._reconciled(name, state.get(name) or {})))
             item["available"] = bool(self.text(name))
             item["source_info"] = {k: source[k] for k in ("title", "credit", "license", "link")}  # type: ignore[literal-required]
             out[name] = item
         return out
+
+    def _shown_hold(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
+        """A hold is shown only with its held list (_held_ok); a record without it becomes `stale_hold`."""
+        if item.get("refused") and not self._held_ok(name, item):
+            since = _when(item.pop("refused").get("since"), time.time())
+            when = f" since {time.strftime('%Y-%m-%d %H:%M', time.gmtime(since))} UTC" if since else ""
+            item["stale_hold"] = (f"{name}: a hold is recorded{when}, but its held list is missing or changed - "
+                                  "nothing to accept; the next download checks the list again")  # fmt: skip
+        return item
 
 
 _PRIVATE = [
