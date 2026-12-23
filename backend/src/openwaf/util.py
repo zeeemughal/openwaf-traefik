@@ -98,7 +98,9 @@ def list_text_ok(text: str) -> bool:
 def run_with_deadline[T](work: Callable[[], T], seconds: float) -> T:
     """`work()` in a daemon thread; the caller waits at most `seconds` (TimeoutError after that). Bounds what no socket
     timeout does: the DNS lookup, connect attempts across all addresses, a server that trickles its headers or body.
-    The abandoned worker ends by itself (its own socket timeouts and deadline check); exceptions are re-raised here."""
+    The abandoned worker ends by itself (its own socket timeouts and deadline check) - a server that trickles header
+    bytes can keep it alive longer, but its result is discarded: nothing it reads is used or written. Exceptions are
+    re-raised here."""
     values: list[T] = []
     errors: list[BaseException] = []
 

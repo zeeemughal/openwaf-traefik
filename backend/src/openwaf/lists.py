@@ -35,6 +35,7 @@ import io
 import ipaddress
 import json
 import logging
+import math
 import os
 import shutil
 import sqlite3
@@ -651,18 +652,14 @@ class Lists:
     def _reconciled(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
         """The state entry of a list as the files show it. An update writes the list in use first and its state entry
         after: when the list in use does not match the recorded SHA-256, the update was interrupted in between - the
-        list on disk passed every check before it was written, so it is the list in use, applied when it was written
-        (its mtime); a hold it replaced ended. (A hold is recorded first and its held list written after: an
-        interrupted hold keeps its record - see _held_ok.)"""
+        list on disk passed every check before it was written, so it is the list in use, confirmed now (not its
+        mtime: a restored backup keeps old mtimes, which would widen the allowance); a hold it replaced ended. (A hold
+        is recorded first and its held list written after: an interrupted hold keeps its record - see _held_ok.)"""
         text = self.text(name)
         recorded = item.get("sha256")
         if not text or not recorded or _sha256(text) == recorded or not list_text_ok(text):
             return item  # (a list that is not clean was not written by an update: the checks compare without it)
-        try:
-            written = int(os.stat(self.path(name)).st_mtime)
-        except OSError:
-            return item
-        adopted = {"entries": len(text.split()), "updated": written, "error": "", "sha256": _sha256(text)}
+        adopted = {"entries": len(text.split()), "updated": int(time.time()), "error": "", "sha256": _sha256(text)}
         if isinstance(item.get("cooling"), dict):
             adopted["cooling"] = item["cooling"]
         return adopted
@@ -682,7 +679,9 @@ class Lists:
         now = time.time()
         when = _when(item.get("updated"), now)
         not_aged = item.get("not_aged", 0)
-        if not when or isinstance(not_aged, bool) or not isinstance(not_aged, (int, float)) or not_aged < 0:
+        if not when or isinstance(not_aged, bool) or not isinstance(not_aged, (int, float)):
+            return 0.0
+        if not math.isfinite(not_aged) or not_aged < 0:
             return 0.0
         return max(0.0, now - when - not_aged)
 
@@ -1310,7 +1309,8 @@ class Lists:
                     # does not widen the allowance (the time since the last attempt is set aside)
                     last = max(_when(item.get("attempted"), now), _when(item.get("updated"), now))
                     not_aged = item.get("not_aged", 0)
-                    if last and not isinstance(error, DownloadFailed) and isinstance(not_aged, (int, float)):
+                    valid = isinstance(not_aged, (int, float)) and math.isfinite(not_aged)  # damaged: stays (age 0)
+                    if last and not isinstance(error, DownloadFailed) and valid:
                         item["not_aged"] = int(not_aged + now - last)
                     item["attempted"] = now
                 log.error("%s: %s", name, error)

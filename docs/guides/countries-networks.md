@@ -143,7 +143,8 @@ is normal churn.
   One list update runs at a time: a second one started meanwhile (the UI, the CLI) fails at once with "another list
   update is running". Each download has **5 minutes for the whole request** (DNS lookup, connecting - all of the
   source's addresses together -, TLS, headers and body) and 15 s for each connect attempt or read, so one
-  unreachable source cannot stall a round for long. Each list's outcome is saved as soon as it is known: status
+  unreachable source cannot stall a round for long (a download given up at the deadline may still run in
+  the background for a while; nothing it receives is used). Each list's outcome is saved as soon as it is known: status
   is current during a long round, and an interrupted round keeps what it finished.
 - A hold is shown (status, CLI, UI, REST, MCP) and can be accepted only while its held list
   (`<name>.refused.txt`) is there with the recorded SHA-256. A record without it is shown as "a hold is recorded,

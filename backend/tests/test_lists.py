@@ -936,7 +936,8 @@ def boom(*args):
 
 
 @pytest.mark.parametrize("recorded", [True, False])
-def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, recorded):
+@pytest.mark.parametrize("kill_at", ["_add_snapshot", "_save_state"])
+def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, recorded, kill_at):
     """The list in use is written first, its state entry after: an interruption in between leaves a list that passed
     every check without its entry - status and the next round record it (no list in use without its record, and the
     hold it replaced is over). `recorded` False: a state from before 0.1.6 (no SHA-256 of the list in use yet)."""
@@ -950,16 +951,18 @@ def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, r
         lst._save_state(state)
     clock.days(1)
     serve([*BASE, "203.0.99.0/24"])  # a normal update: applied, then the process dies before the state is saved
-    real = lst._save_state
+    real = getattr(lst, kill_at)
 
-    def dies_after_the_list(state):  # the backfill of the SHA-256 (recorded False) is saved; the new entry is not
+    def dies_after_the_list(*args, **kwargs):  # the backfill of the SHA-256 (recorded False) is saved; not the rest
         if "203.0.99.0/24" in (lst.text("tor") or ""):
             raise Killed
-        real(state)
+        real(*args, **kwargs)
 
-    lst._save_state = dies_after_the_list
+    setattr(lst, kill_at, dies_after_the_list)  # _add_snapshot: the new copy is missing too
     with pytest.raises(Killed):
         lst.update(["tor"])
+    old = clock.now - 100 * D  # restored from a backup that kept old mtimes: never the file's age
+    os.utime(lst.path("tor"), (old, old))
     lst = lists.Lists(os.path.dirname(lst.dir))  # restarted
     assert lst.state()["tor"]["sha256"]
     in_use = lst.text("tor") or ""
@@ -967,7 +970,9 @@ def test_an_update_interrupted_between_the_list_and_its_state_is_recorded(tor, r
     shown = lst.summary()["tor"]  # status reads it as the files show it
     assert "refused" not in shown and shown["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
     assert lst.held_text("tor") is None  # monitor mode does not use the hold the update ended
-    assert "nothing is held" in accept(lst, "tor")["tor"]["error"]
+    assert "nothing is held" in accept(lst, "tor")["tor"]["error"]  # (this round recorded it first)
+    assert lst.state()["tor"]["updated"] == int(clock.now)  # confirmed now: the strict limits
+    assert lst._snapshots("tor")[-1][0] == int(clock.now)
     assert lst.update(["tor"])["tor"]["updated"] is False  # the next round records it; the download is identical
     item = lst.state()["tor"]
     assert "refused" not in item and item["sha256"] == hashlib.sha256(in_use.encode()).hexdigest()
@@ -1082,3 +1087,16 @@ def test_a_list_download_past_the_deadline_is_a_network_failure(settings, slow_s
     result = lst.update(["tor"])["tor"]
     assert "timed out after 1 s" in result["error"] and time.monotonic() - started < 2.5
     assert "not_aged" not in lst.state()["tor"]
+
+
+@pytest.mark.parametrize("damage", [float("inf"), float("nan")])
+def test_a_non_finite_not_aged_neither_crashes_nor_widens(tor, damage):
+    lst, serve, clock = tor
+    state = lst.state()
+    state["tor"]["not_aged"] = damage
+    lst._save_state(state)  # json writes Infinity / NaN, and reads them back
+    clock.days(60)
+    serve(BASE[:10])  # a list failing the checks: the accounting runs
+    assert "only 10 entries" in lst.update(["tor"])["tor"]["error"]
+    serve([*BASE, "25.0.0.0/8", "28.0.0.0/9"])
+    assert "for a list in use 1 day old" in lst.update(["tor"])["tor"]["error"]
