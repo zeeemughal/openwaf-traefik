@@ -48,8 +48,8 @@ export function pretty(value: unknown): string {
 // Also the soft hyphen, the Arabic letter mark, Hangul fillers, the Mongolian vowel separator, line / paragraph
 // separators, interlinear annotation controls and the tag characters (U+E0000-E007F).
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
-const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e]/u;
-const FORMATS = /[\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u3164]/u;
+const FORMATS = /[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
 const INVISIBLE = new RegExp(`${CONTROLS.source}|${FORMATS.source}`, 'gu');
 
 /** `text` with invisible / direction-changing characters shown as \u{...} escapes (for confirm texts). */
