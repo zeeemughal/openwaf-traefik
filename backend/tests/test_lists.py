@@ -1171,7 +1171,7 @@ def test_geo_a_country_on_an_allow_rule_losing_much_is_held(geo):
 
 
 def test_geo_small_countries_need_an_absolute_change_too(geo):
-    lst, run, _clock = geo
+    _lst, run, _clock = geo
     run(FILLER + rows("GB", 81, 100), GB)
     assert run(FILLER + rows("GB", 81, 60), GB)["updated"]  # -40%, but only 10,240 addresses
 
@@ -1204,15 +1204,17 @@ def test_geo_accept_refused_for_a_changed_held_file_or_another_source(geo):
 
 
 def test_geo_a_slow_shift_is_held_by_the_30_day_budget(geo):
-    lst, run, _clock = geo
+    _lst, run, _clock = geo
     n = 2000
     run(FILLER + rows("GB", 81, n), GB)
+    held_on = 0
     for day in range(1, 11):
         n = int(n * 0.91)  # just under 10% a day: never held by the per-update rule
         result = run(FILLER + rows("GB", 81, n), GB)
         if result.get("held"):
+            held_on = day
             break
-    assert "compared with 30 days ago" in result["error"] and day <= 3
+    assert "compared with 30 days ago" in result["error"] and 0 < held_on <= 3
 
 
 def test_geo_a_large_blocked_country_cannot_gain_a_slash8_at_once(geo):
