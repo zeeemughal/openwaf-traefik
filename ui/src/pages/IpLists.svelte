@@ -71,10 +71,10 @@
 </section>
 
 {#if config.data}
-  {@const data = config.data}
+  {const data = $derived(config.data)}
   <div class="grid">
     {#each LISTS as l (l.name)}
-      {@const entries = l.name === 'block' ? data.ip_block : data.ip_allow}
+      {const entries = $derived(l.name === 'block' ? data.ip_block : data.ip_allow)}
       <section class="card" aria-label={l.title}>
         <h2>{l.title} ({entries.length})</h2>
         <p class="muted">{l.text}</p>

@@ -43,7 +43,7 @@
 {#if apps.error}<ErrorNote message={apps.error} />{/if}
 
 {#if apps.data}
-  {@const data = apps.data}
+  {const data = $derived(apps.data)}
   {#if !data.enforced}
     <Notice tone="warn">
       <strong>Not enforced yet.</strong>
@@ -130,7 +130,7 @@
           <thead><tr><th>Route</th><th>How</th><th>Why</th><th>Routers</th></tr></thead>
           <tbody>
             {#each app.routes as key (key)}
-              {@const route = routesByKey.get(key)}
+              {const route = $derived(routesByKey.get(key))}
               <tr>
                 <td><Breakable text={key} /></td>
                 <td>
