@@ -59,7 +59,7 @@
 {#if explained.loading && !explained.data}<p class="muted">Loading…</p>{/if}
 
 {#if explained.data?.type === 'event'}
-  {@const ev = explained.data}
+  {const ev = $derived(explained.data)}
   <section class="card">
     <h2>Request</h2>
     <dl>
@@ -141,7 +141,7 @@
     </section>
   {/if}
 {:else if explained.data?.type === 'ip'}
-  {@const info = explained.data}
+  {const info = $derived(explained.data)}
   <section class="card">
     <h2>{info.ip}</h2>
     <p>Country: {info.country || 'unknown'}</p>
