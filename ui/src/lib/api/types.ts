@@ -73,7 +73,7 @@ export interface ListState {
     /** first held (unix time; a hold ends when an update applies) */
     since?: number;
     reason: string;
-    /** SHA-256 of the held list (the country database: its version) - an accept is bound to it */
+    /** SHA-256 of the held list (the country database: of its held download) - an accept is bound to it */
     sha256?: string;
     /** why it is held, readable ("IPv4: added /8, more than the limit of ...") */
     problem?: string;
