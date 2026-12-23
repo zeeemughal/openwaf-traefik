@@ -169,19 +169,17 @@ OPENWAF_KEYS = {"wafurl", "settingsonly"}
 def openwaf_middlewares(api_url: str, auth: str = "", fetch: Fetch | None = None) -> dict[str, dict[str, Any]]:
     """{middleware name: plugin options} of every OpenWAF plugin instance (recognised by its wafUrl / settingsOnly
     option). Values are as Traefik reports them (label values are strings). Raises OSError / ValueError."""
-    fetch = fetch or http_get_json
+    return openwaf_of(http_middlewares(api_url, auth, fetch))
+
+
+def openwaf_of(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{middleware name: plugin options} of the OpenWAF plugin instances among Traefik's middlewares."""
     out: dict[str, dict[str, Any]] = {}
-    for page in range(1, MAX_PAGES + 1):
-        items = fetch(f"{api_url.rstrip('/')}/api/http/middlewares?per_page={PAGE_SIZE}&page={page}", auth=auth)
-        if not isinstance(items, list) or not items:
-            break
-        for item in items:
-            plugin = item.get("plugin") if isinstance(item, dict) else None
-            if not isinstance(plugin, dict):
-                continue
-            for options in plugin.values():
-                if isinstance(options, dict) and OPENWAF_KEYS & {str(k).lower() for k in options}:
-                    out[str(item.get("name", ""))] = options
-        if len(items) < PAGE_SIZE:
-            break
+    for item in items:
+        plugin = item.get("plugin")
+        if not isinstance(plugin, dict):
+            continue
+        for options in plugin.values():
+            if isinstance(options, dict) and OPENWAF_KEYS & {str(k).lower() for k in options}:
+                out[str(item.get("name", ""))] = options
     return out

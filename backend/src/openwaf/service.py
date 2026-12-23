@@ -938,8 +938,9 @@ class Service:
             out["discovery"] = "ok"
             known = True
             try:
-                middlewares = discovery.openwaf_middlewares(api, auth)
-                types = scoping.middleware_types(discovery.http_middlewares(api, auth))  # chains, as scoping does
+                raw_middlewares = discovery.http_middlewares(api, auth)
+                middlewares = discovery.openwaf_of(raw_middlewares)
+                types = scoping.middleware_types(raw_middlewares)  # chains resolved as the scoping plan does
             except (OSError, ValueError) as error:  # the hosts are still worth listing: verdicts "unknown"
                 log.warning("reading the OpenWAF middlewares from Traefik failed: %s", error)
                 out["discovery"] = f"error: OpenWAF middlewares not readable, inspection unknown: {error}"

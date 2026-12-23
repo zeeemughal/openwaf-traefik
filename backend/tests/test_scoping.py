@@ -824,6 +824,7 @@ def test_a_negated_matcher_is_never_a_fixed_host(rule):
     assert hp["ambiguous"].startswith("router neg@file (no fixed host)"), hp
     assert scoping.effective(plan, "h.example.com", "/x")["mode"] == "monitor"
     # it only loses to the host's routers: on its own entrypoint it serves the host's other paths with own settings
+    yaml_text = "mode: monitor\napps: {open: {routes: [h.example.com/app], mode: off}}"
     plan = plan_of(yaml_text, router("root", "Host(`h.example.com`) && PathPrefix(`/app`)", ("web",)),
                    router("neg", rule, ("web",), priority=1))  # fmt: skip
     hp = host_plan(plan, "h.example.com")
