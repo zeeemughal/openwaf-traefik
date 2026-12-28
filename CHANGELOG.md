@@ -5,6 +5,72 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-28
+
+### Upgrade notes
+- **`openwaf apply` no longer writes to `openwaf.yml`** (#91). A rate limit without `collection` in the file (written
+  by hand) gets the record it had in the last apply, from the backend's state (`rate-removed.json`); CLI, UI, MCP and
+  REST API changes still save `collection` in the file. If that state file is lost, such rules are assigned again in
+  file order once (their counters start again). **Rolling back to 0.1.5 rewrites `openwaf.yml` once:** 0.1.5's
+  `openwaf apply` writes the collections into the file.
+- **A country database update is held when a country your rules use gains or loses much** (see Changed). A held database is kept in `lists/geo.refused.txt` and accepted by its SHA-256:
+  `openwaf lists update geo --accept-large-change --sha256 <sha256>` (`openwaf lists status` shows it). A country
+  database hold from 0.1.5 is shown as a stale hold with nothing to accept; the next download is checked again.
+- **Copies for the 30-day check** are kept in `lists/history/geo/`. The first new database after the upgrade starts
+  them with the database in use. Back up `lists/` with the rest of `data/backend`: missing or unreadable copies hold
+  country database updates until you accept one.
+
+### Changed
+- **Country database (#95):** Country database updates now check gains and losses for every country a rule uses,
+  blocked or allowed, IPv4 and IPv6, per update and against the database in use 30 days ago, with limits per source
+  (user-country: 10% per update / 20% in 30 days, at most a `/8` (IPv4) or a `/20` (IPv6) per update and twice that
+  in 30 days; DB-IP IPv4: 30%, four `/8`s; DB-IP IPv6: ranges check only). These
+  checks catch wholesale changes, not a small range moved between countries. A held database is kept as
+  `geo.refused.txt` and an accept builds exactly that download, bound to its SHA-256 (no new download, only from the
+  source it was held for); a hold from 0.1.5 is shown as stale. A copy of the database in use is kept in
+  `lists/history/geo/` at most once a week; missing or unreadable copies hold the update until it is accepted. The
+  first download, a switch of the source and an accept start the copies afresh. With DB-IP, country rules get no
+  per-country check for IPv6 (the countries guide says so; use user-country if that matters).
+- **Lists (#88):** `lists/state.json` is written atomically after each list, with the SHA-256 of the list in use; an
+  update interrupted between a list and its state entry is recorded by the next round. A hold is shown, and can be
+  accepted, only while its held file is there with the recorded SHA-256 (otherwise a stale hold, nothing to accept).
+  Every list download has one deadline for the whole request (300 s; 15 s per network operation), the update check
+  10 s for the whole request. History copies are never overwritten and never left truncated. Only failed downloads
+  age the list in use (#65).
+- **Sites view (#87):** routers protected through a `chain` middleware are shown as inspected, resolved like the
+  scoping plan (#75); `!Host(...)` is not taken as a fixed host (#42).
+- **Engine key rotation:** the `openwaf key --rotate` message says that `openwaf serve` drops the previous key on its
+  own after `OPENWAF_KEY_ROTATION_GRACE` (without `serve`: at the first change applied after that time) (#91).
+- **Apply result:** `rate_state_saved` (`false`, and an error in the log, when the rate limits' state could not be
+  saved after the rules were loaded). The stored collections are read in a fixed order.
+- Static-file paths: the engine's rules and the plugin treat the same non-ASCII whitespace and control characters as
+  not static (shared test fixture, #94).
+- UI: more invisible characters are shown escaped, also in the top lists; `/mcp` sends `Pragma` and has its own
+  answer when MCP over HTTP is not reachable (#94). Svelte 5.63 (Dependabot, #89).
+- Audit trail: the actor is cut to 64 characters before `@` becomes `_at_` (#94).
+- Docs (#92, #94, #87): the setup checks filter Traefik's start-up line about `acme-http@internal` (#24); the upgrade
+  guide shows `COMPOSE_PROFILES` / `COMPOSE_FILE` in `deploy/.env` and says to update the images and the checkout
+  together (with the engine's regex limit check); custom rules with `nolog,auditlog` lose their rule id in the
+  event list (#72); `/mcp` on the published domain answers `421` with MCP over HTTP on, `502` with it off; "about
+  50 KB" and "about 350 KB or more can" in the regex-limit notes.
+
+### Fixed (tests and CI)
+- e2e: `openwaf.yml` is unchanged after apply and a ban survives a later hand edit (40); monitor mode, site off and
+  URL allowlist cases for the regex limit, with a block-mode control (60); the chain fixture moved to
+  `tests/e2e/dynamic/`.
+- The CI bundle check asserts the "no tag" refusal; `tools/release-bundle.sh` accepts `--untagged` in any position.
+- `ui-image.yml` builds on main only for UI changes; every `v*` tag still builds and pushes.
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.6` and `ghcr.io/zeeemughal/openwaf-ui:0.1.6`
+  (`deploy/docker-compose.yml`). **Engine image and `engine/` files unchanged:** `docker compose up -d` does not
+  re-create the engine.
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.**
+- Release asset `openwaf-traefik-0.1.6.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.6`
+  for the released images, in a folder `openwaf-traefik-0.1.6/`, built by `tools/release-bundle.sh` from the tag.
+- Upgrade: `git checkout v0.1.6`, pull the images, `docker compose up -d`, `openwaf apply` - see the upgrade guide.
+  `openwaf.yml` is unchanged; rolling back to 0.1.5 needs no edits (0.1.5 rewrites the file once, see Upgrade notes).
+
 ## [0.1.5] - 2026-12-23
 
 ### Upgrade notes

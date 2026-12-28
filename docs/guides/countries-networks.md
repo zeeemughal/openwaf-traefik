@@ -122,7 +122,8 @@ Before a new list is used, OpenWAF checks it:
       | DB-IP (IPv4 only) | more than 30%, or four `/8`s or more | the same (one release a month) |
 
       DB-IP's IPv6 is checked by the ranges check only: its monthly releases move very large IPv6 blocks between
-      countries, so a per-country limit would hold almost every release.
+      countries, so a per-country limit would hold almost every release. With DB-IP, country rules get no
+      per-country check for IPv6; use user-country if that matters to you.
 
     These checks catch wholesale changes to the countries your rules use. They cannot detect a small range being
     moved from one country to another: a change below the limits above applies like normal churn.

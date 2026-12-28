@@ -51,7 +51,8 @@ from .service import STATS_MAX_HOURS, OpError, Service
 from .settings import MIN_TOKEN_LENGTH, Settings
 
 CONFIG_HASH = r"^[0-9a-f]{64}$"
-ACTOR_RE = re.compile(r"[^A-Za-z0-9._+@-]")  # what is kept of a user name (64 at most); "@" becomes "_at_" (see auth)
+# what is kept of a user name: 64 characters at most, then "@" becomes "_at_" (up to 256 characters; see auth)
+ACTOR_RE = re.compile(r"[^A-Za-z0-9._+@-]")
 
 
 class StrictQueryRoute(APIRoute):

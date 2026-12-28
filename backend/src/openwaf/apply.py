@@ -50,6 +50,7 @@ class ApplyResult:
     changed: list[str] = field(default_factory=list)
     rolled_back: bool = False
     rollback_result: str = ""
+    rate_state_saved: bool = True  # False: the rate limits' state (ratestate.STATE_FILE) could not be saved
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

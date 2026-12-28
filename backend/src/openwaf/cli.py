@@ -679,7 +679,7 @@ def cmd_key(service: Service, args: argparse.Namespace) -> int:
         until = time.strftime("%H:%M:%S", time.localtime(result.get("previous_until", 0)))
         print(f"engine key replaced in {result['file']}, rules applied; the previous key stays accepted until "
               f"{until} (OPENWAF_KEY_ROTATION_GRACE; the plugin re-reads the file within seconds), then `openwaf "
-              "serve` drops it on its own (without serve: the first `openwaf apply` after that time)")  # fmt: skip
+              "serve` drops it on its own (without serve: any change that applies after that time)")  # fmt: skip
     elif result["created"]:
         print(f"engine key created in {result['file']}, rules applied")
     else:
