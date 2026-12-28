@@ -353,6 +353,8 @@ Other changes in 0.1.0:
 !!! note "Back to 0.1.5 from 0.1.6"
     `openwaf.yml` needs no edits. 0.1.5's `openwaf apply` rewrites `openwaf.yml` once: it writes a `collection` into
     every rate limit that has none (written by hand), so the comments and formatting of the file are not kept.
+    If 0.1.5 applies a new country database and you then upgrade again, the copies in `lists/history/geo/` are older
+    than the database in use; this can hold an update that would otherwise apply, never the other way round.
 
 !!! warning "Back to 0.1.3 from 0.1.4"
     0.1.3 refuses `apps:` and `update_check:` in `openwaf.yml`. Remove every app first (`openwaf app remove

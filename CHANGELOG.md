@@ -23,7 +23,8 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 - **Country database (#95):** Country database updates now check gains and losses for every country a rule uses,
   blocked or allowed, IPv4 and IPv6, per update and against the database in use 30 days ago, with limits per source
-  (user-country: 10% / 20%, a `/8` / a `/20`; DB-IP IPv4: 30%, four `/8`s; DB-IP IPv6: ranges check only). These
+  (user-country: 10% per update / 20% in 30 days, at most a `/8` (IPv4) or a `/20` (IPv6) per update and twice that
+  in 30 days; DB-IP IPv4: 30%, four `/8`s; DB-IP IPv6: ranges check only). These
   checks catch wholesale changes, not a small range moved between countries. A held database is kept as
   `geo.refused.txt` and an accept builds exactly that download, bound to its SHA-256 (no new download, only from the
   source it was held for); a hold from 0.1.5 is shown as stale. A copy of the database in use is kept in
@@ -39,7 +40,7 @@ All notable changes to this project are documented here. The format is based on
 - **Sites view (#87):** routers protected through a `chain` middleware are shown as inspected, resolved like the
   scoping plan (#75); `!Host(...)` is not taken as a fixed host (#42).
 - **Engine key rotation:** the `openwaf key --rotate` message says that `openwaf serve` drops the previous key on its
-  own after `OPENWAF_KEY_ROTATION_GRACE`, without serve any change that applies after that time (#91).
+  own after `OPENWAF_KEY_ROTATION_GRACE` (without `serve`: at the first change applied after that time) (#91).
 - **Apply result:** `rate_state_saved` (`false`, and an error in the log, when the rate limits' state could not be
   saved after the rules were loaded). The stored collections are read in a fixed order.
 - Static-file paths: the engine's rules and the plugin treat the same non-ASCII whitespace and control characters as
