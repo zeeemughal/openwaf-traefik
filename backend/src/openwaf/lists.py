@@ -131,7 +131,7 @@ class CountryLimits(TypedDict):
 # - user-country, 60 daily updates and 33 30-day windows (October - December 2026): held only VG and SC (IPv4, small
 #   offshore registrations that change often) and five small countries once each (IPv6); no large country.
 # - DB-IP, 27 monthly releases (August 2024 - December 2026): releases move large parts of countries (GB -27% and CA
-#   -26% of their IPv4, US 1.3 - 3.1 /8 in one release). 30% and four /8s hold 5 of the 27 (VG twice, four small
+#   -26% of their IPv4, the US up to 3.1 /8s in one release). 30% and four /8s hold 5 of the 27 (VG twice, four small
 #   countries once); 10% and one /8 held 19 (US 9, CA 10). Its IPv6 moves very large blocks between countries (DE, NL,
 #   BE lose 87 - 99% in a month): no share or cap tells that from a wrong release (100% and a /8 still held 23 of
 #   27), so DB-IP's IPv6 is checked by the ranges check only. One release a month: the 30-day limits are the same.

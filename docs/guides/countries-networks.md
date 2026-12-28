@@ -107,8 +107,7 @@ Before a new list is used, OpenWAF checks it:
       apply at once, within the 30-day budget; the rest only when no hold has happened for 30 days. The day's normal
       churn still applies.
 
-    For the country database (the same checks as OpenWAF for aaPanel), a new database from the same source is held
-    when:
+    For the country database, a new database from the same source is held when:
 
     - it has less than half or more than twice the ranges of the database in use,
     - more than 10% of all IPv4 addresses change country, or more than 5% compared with the database in use 30
@@ -140,7 +139,9 @@ Before a new list is used, OpenWAF checks it:
     accept. If the newest DB-IP month cannot be downloaded, a hold stays as it is until that month is checked again.
 
     The first download and a switch of the source (user-country / DB-IP) are not compared with anything: the two
-    sources differ by design, and switching is your choice.
+    sources differ by design, and switching is your choice. If the copies for the 30-day check
+    (`lists/history/geo/`) are missing or cannot be read, the next update is held until you accept it or switch the
+    source; an install from before 0.1.6, which has no copies yet, starts them with the database in use.
 
     The limits were replayed on public history of both sources. user-country (60 daily updates and 33 30-day
     windows, October - December 2026), with every country in use: only VG and SC would have been held for IPv4 (small

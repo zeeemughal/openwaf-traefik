@@ -1392,9 +1392,21 @@ def test_geo_db_ip_limits(geo, monkeypatch):
     month = iter(["2026-10", "2026-11", "2026-12"])
     monkeypatch.setattr(lst, "_months", lambda: [next(month)])  # one new release per round
     v6 = "2a0f:db8::,2a0f:db8:ffff:ffff:ffff:ffff:ffff:ffff,GB\n2a10::,2a10:0:ffff:ffff:ffff:ffff:ffff:ffff,US\n"
-    run(FILLER + rows("GB", 81, 1000), GB, source="dbip", v6=v6)
-    assert run(FILLER + rows("GB", 81, 750), GB, source="dbip", v6=v6.replace(",US", ",GB"))["updated"]
-    assert "GB (on an allow-only rule) loses 64,000" in run(FILLER + rows("GB", 81, 500), GB, source="dbip")["error"]
+    run(FILLER + rows("GB", 81, 2000), GB, source="dbip", v6=v6)
+    # GB loses 25% of its IPv4 (128,000: over the /16 floor, held with user-country's 10%) and doubles its IPv6
+    assert run(FILLER + rows("GB", 81, 1500), GB, source="dbip", v6=v6.replace(",US", ",GB"))["updated"]
+    held = run(FILLER + rows("GB", 81, 1000), GB, source="dbip")["error"]
+    assert "GB (on an allow-only rule) loses 128,000 IPv4 addresses (33% of its IPv4)" in held
+
+
+def test_geo_a_lost_history_holds_but_a_source_switch_starts_one(geo, monkeypatch):
+    lst, run, _clock = geo
+    monkeypatch.setattr(lst, "_months", lambda: ["2026-12"])
+    run(FILLER + rows("GB", 81, 2000), GB)
+    shutil.rmtree(lst._history_dir("geo"))
+    assert "missing or not readable" in run(FILLER + rows("GB", 81, 1999), GB)["error"]
+    assert run(FILLER + rows("GB", 81, 1999), GB, source="dbip")["updated"]  # a new baseline
+    assert len(lst._snapshots("geo")) == 1
 
 
 def test_geo_a_hold_from_0_1_5_is_shown_as_stale(geo):
