@@ -1232,14 +1232,12 @@ class Lists:
                 self._keep_geo_copy(old_nets, source, now)  # the first copy (a lost history holds, see below)
             moved, total = _countries_moved(old_nets[4], new_nets[4])
             summary += f"; {moved:,} of {total:,} IPv4 addresses changed country"
-            if not refusal:
-                reference = self._geo_reference(source, now)
-                if reference is None:  # a damaged or lost history never widens the limit: held until an admin accepts
-                    damaged = True
-                    history_dir = self._history_dir("geo")
-                    refusal = f"the copies in {history_dir} are missing or not readable (the 30-day budget)"
-                else:
-                    refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference, source)
+            reference = self._geo_reference(source, now)
+            damaged = reference is None  # a damaged or lost history never widens the limit: held until an admin
+            if damaged and not refusal:  # accepts (and no copy is kept meanwhile, whatever else holds the update)
+                refusal = f"the copies in {self._history_dir('geo')} are missing or not readable (the 30-day budget)"
+            elif reference is not None and not refusal:
+                refusal = geo_problem(old_nets, new_nets, watch or (set(), set()), reference, source)
         if refusal and not accept_large_change:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             # held: the database in use stays, and gets its weekly copy too - so a hold that only the 30-day budget

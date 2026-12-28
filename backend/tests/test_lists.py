@@ -1378,6 +1378,8 @@ def test_geo_a_lost_history_holds_but_an_install_from_before_0_1_6_starts_one(ge
     shutil.rmtree(lst._history_dir("geo"))
     lost = run(FILLER + rows("GB", 81, 1999), GB)
     assert "are missing or not readable (the 30-day budget)" in lost["error"]
+    assert "ranges instead of" in run(rows("US", 20, 2000), GB, days=8)["error"]  # held by the ranges check ...
+    assert not lst._snapshots("geo")  # ... keeps no copy either
     assert "missing or not readable" in run(FILLER + rows("GB", 81, 1999), GB, days=8)["error"]  # no new copy meanwhile
     state = lst.state()
     del state["geo"]["history"]  # as written by 0.1.5: no copies yet
