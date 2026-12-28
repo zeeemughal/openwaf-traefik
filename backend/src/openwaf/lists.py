@@ -1515,6 +1515,8 @@ class Lists:
                         item["refused"]["legacy"] = True
                     if error.version:
                         item["refused"]["version"] = error.version
+                    if name == "geo" and self._snapshots("geo"):  # copies are kept now (an install from before
+                        item["history"] = True  # 0.1.6: its first one), so a lost history later holds
                     if name in ANON_SOURCES:
                         item["cooling"] = {"since": now}  # the last hold: cooling off from here
                     held_text = error.text

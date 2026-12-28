@@ -119,6 +119,7 @@ class ApplyOutcome(TypedDict):
     changed: list[str]
     rolled_back: bool
     rollback_result: str
+    rate_state_saved: bool
 
 
 class ApplyPreview(TypedDict):
@@ -364,7 +365,7 @@ class Service:
 
     def _stored_collections(self) -> dict[str, str]:
         """Counter key -> collection of the rate limits in the config last applied."""
-        return {key: collection for collection, key in ratestate.load(self.settings.state_dir).keys}
+        return {key: collection for collection, key in sorted(ratestate.load(self.settings.state_dir).keys)}
 
     def context(self) -> generator.Context:
         return generator.Context(
@@ -507,7 +508,8 @@ class Service:
             try:
                 ratestate.save(self.settings.state_dir, self._pending_rate)
             except OSError as error:
-                log.warning("rate limits: could not save %s: %s", ratestate.STATE_FILE, error)
+                log.error("rate limits: could not save %s: %s", ratestate.STATE_FILE, error)
+                outcome.rate_state_saved = False
         if outcome.ok and self._dropping_previous:  # the engine no longer accepts the previous key
             enginekey.rotation_end(self.settings.state_dir)
             self._dropping_previous = False

@@ -585,3 +585,19 @@ def test_apply_keeps_hand_edit_collections_without_rewriting_the_file(basic_conf
         assert "collection" not in f.read()
     assert svc(basic_config).status()["rules_in_sync"]
     assert audit.tail(basic_config.audit_trail)[-1]["command"] == "apply"
+
+
+def test_apply_reports_a_rate_state_that_could_not_be_saved(basic_config, watcher, monkeypatch, caplog):
+    from openwaf import ratestate
+
+    s = svc(basic_config)
+    s.rate_add({"name": "Login", "limit": 5, "path": "/login"})
+    assert s.apply()["rate_state_saved"] is True
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ratestate, "save", fail)
+    result = svc(basic_config).apply()
+    assert result["ok"] and result["rate_state_saved"] is False
+    assert any(r.levelname == "ERROR" and "could not save" in r.getMessage() for r in caplog.records)

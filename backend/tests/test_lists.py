@@ -1389,6 +1389,19 @@ def test_geo_a_lost_history_holds_but_an_install_from_before_0_1_6_starts_one(ge
     assert len(lst._snapshots("geo")) == 1
 
 
+def test_geo_an_install_from_before_0_1_6_records_its_history_also_when_the_round_holds(geo):
+    lst, run, _clock = geo
+    run(FILLER + rows("GB", 81, 2000), GB)
+    shutil.rmtree(lst._history_dir("geo"))
+    state = lst.state()
+    del state["geo"]["history"]  # as written by 0.1.5: no copies yet
+    lst._save_state(state)
+    assert "GB (on an allow-only rule) loses" in run(FILLER + rows("GB", 81, 1000), GB)["error"]  # held ...
+    assert len(lst._snapshots("geo")) == 1 and lst.state()["geo"]["history"]  # ... with its first copy recorded
+    shutil.rmtree(lst._history_dir("geo"))
+    assert "missing or not readable" in run(FILLER + rows("GB", 81, 1999), GB)["error"]  # a lost copy holds
+
+
 def test_geo_db_ip_limits(geo, monkeypatch):
     lst, run, _clock = geo
     month = iter(["2026-10", "2026-11", "2026-12"])

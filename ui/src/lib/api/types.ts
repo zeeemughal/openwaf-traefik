@@ -489,6 +489,7 @@ export interface ApplyOutcome {
   changed: string[];
   rolled_back: boolean;
   rollback_result: string;
+  rate_state_saved: boolean;
 }
 
 /** The answer to a change: a preview (`dry_run`) or the applied change. */
