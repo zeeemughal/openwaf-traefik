@@ -185,8 +185,10 @@ def render_update(update: dict[str, Any]) -> str:
     current = update.get("current") or "unknown"
     if update.get("update_available"):
         text = f"OpenWAF {update['latest']} is available (you run {current}) - release notes {update['release_url']}"
+        if update.get("upgrade_command"):
+            text += f"; upgrade on the host: {update['upgrade_command']}"
     elif not update.get("checked_at"):
-        return f"not checked yet (you run {current}; `openwaf serve` checks once a day)"
+        return f"not checked yet (you run {current}; `openwaf serve` checks once a day, `openwaf update-check` now)"
     elif update.get("latest") and update.get("note"):
         text = f"latest release {update['latest']} ({update['note']})"
     elif update.get("latest"):
@@ -780,6 +782,17 @@ def cmd_test(service: Service, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update_check(service: Service, args: argparse.Namespace) -> int:
+    result = service.update_check_now()
+    if args.json:
+        emit(result)
+        return 0
+    if result.get("retry_after"):
+        print(f"checked less than a minute ago - try again in {result['retry_after']} s; the last check:")
+    print("update:     " + render_update(result["update"]))
+    return 0
+
+
 def cmd_audit(service: Service, args: argparse.Namespace) -> int:
     for entry in service.audit_trail(args.n):
         print(json.dumps(entry, ensure_ascii=False, default=str))
@@ -1044,6 +1057,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _sub(lists_group, "status", "list state, sources and credits", cmd_lists_status)
 
+    build.command(
+        "update-check", "ask GitHub now for the latest OpenWAF release (at most once a minute)", cmd_update_check
+    )
     test = build.command("test", "canary: a fake attack through Traefik must be blocked", cmd_test)
     test.add_argument(
         "--url",

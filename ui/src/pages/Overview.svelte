@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import type { CanaryResult } from '../lib/api/types';
+  import type { CanaryResult, UpdateStatus } from '../lib/api/types';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -10,9 +10,10 @@
   import StatTile from '../lib/components/StatTile.svelte';
   import TimeChart from '../lib/components/TimeChart.svelte';
   import TopList from '../lib/components/TopList.svelte';
+  import UpdateCheck from '../lib/components/UpdateCheck.svelte';
   import { fmtAgo, fmtNumber } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { dismissVersion, dismissedVersion, releaseLink, updateNotice } from '../lib/update';
+  import { UPGRADE_DOCS, dismissVersion, dismissedVersion, releaseLink, updateNotice } from '../lib/update';
 
   const PERIODS = [
     { hours: 1, label: 'Last hour' },
@@ -65,6 +66,10 @@
     dismissed = version;
   }
 
+  function setUpdate(value: UpdateStatus) {
+    if (status.data) status.data = { ...status.data, update: value };
+  }
+
   const attacks = $derived(
     stats.data ? stats.data.totals.blocked + stats.data.totals.monitored + stats.data.totals.counted : 0,
   );
@@ -93,7 +98,15 @@
         OpenWAF {update.latest} is available (you run {update.current}) -
         <a href={releaseLink(update.latest)} target="_blank" rel="noopener noreferrer">release notes</a>
       </span>
-      <button type="button" class="link" onclick={() => dismissUpdate(update.latest)}>Dismiss</button>
+      <span class="update-actions">
+        {#if s?.update}<UpdateCheck update={s.update} onchecked={setUpdate} />{/if}
+        <button type="button" class="link" onclick={() => dismissUpdate(update.latest)}>Dismiss</button>
+      </span>
+    </div>
+    <div class="upgrade">
+      Upgrade on the host in your OpenWAF checkout - see the
+      <a href={UPGRADE_DOCS} target="_blank" rel="noopener noreferrer">upgrade guide</a>:
+      <code data-testid="upgrade-command">{update.command}</code>
     </div>
   </Notice>
 {/if}
@@ -217,6 +230,20 @@
 
   .lists {
     --grid-min: 320px;
+  }
+
+  .update-actions {
+    display: inline-flex;
+    gap: var(--space-2);
+    align-items: baseline;
+  }
+
+  .upgrade {
+    margin-top: var(--space-2);
+  }
+
+  .upgrade code {
+    word-break: break-all;
   }
 
   .update {

@@ -21,6 +21,7 @@ unknown query parameters are refused with `400`, invalid or unknown body fields 
 | `GET /api/limits` | Request body limits: global, `ceilings`, every site's effective limits and path limits - like `openwaf limits show` |
 | `POST /api/validate` | Validate the current config, or `{"yaml": "..."}` |
 | `POST /api/test` | The canary; optional `{"url": "...", "host": "..."}` |
+| `POST /api/update/check` | Ask GitHub now for the latest release (the web UI's **Check now**): `{"checked": true, "update": {...}}` with the notice as in `status`. At most one request a minute: within it `checked: false` and `retry_after` (seconds); with `update_check: false` (or an invalid `openwaf.yml`) no request is made (`checked: false`). Nothing is installed: `update.upgrade_command` is the command to run on the host |
 
 Logs and statistics are served from the stored events even while `openwaf.yml` is invalid.
 

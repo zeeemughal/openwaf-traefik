@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Update notice: `openwaf serve` asks GitHub at most once a day (plus a random delay) whether a newer OpenWAF for
-Traefik release exists. It only TELLS the admin (status, CLI, REST, MCP, web UI) - it never downloads or installs
-anything.
+Traefik release exists; the admin can also ask now ("Check now": check_now, at most once a minute). It only TELLS the
+admin (status, CLI, REST, MCP, web UI) and names the host command that upgrades (deploy/upgrade.sh, run by the admin) -
+the backend never downloads or installs anything.
 
 What is sent: one HTTPS GET to api.github.com (TLS verified, no redirects followed, one 10 s deadline for the whole
 request - DNS, connect, TLS, headers and body) with a generic User-Agent - no install id, host name, version, config,
@@ -15,6 +16,7 @@ is <data>/state/update-check.json; a damaged state file never breaks the status 
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import math
@@ -26,6 +28,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,6 +50,9 @@ FIRST_RUN = (300.0, 3600.0)  # never checked: the first request 5-60 minutes aft
 RECHECK_CONFIG = 600.0  # off or an invalid openwaf.yml: read the setting again after this many seconds
 MAX_TIME = 2.0**53  # larger "timestamps" in the state file are damage, not time
 STATE_FILE = "update-check.json"
+LOCK_FILE = "update-check.lock"  # one check at a time (serve, CLI, REST, MCP), and the state written by one of them
+COOLDOWN = 60.0  # "Check now": at most one request a minute (GitHub's unauthenticated rate limit is per IP address)
+UPGRADE_COMMAND = "cd <checkout>/deploy && sudo ./upgrade.sh v"  # the backend does not know where the checkout is
 
 _NUM = r"(0|[1-9][0-9]{0,5})"
 VERSION_RE = re.compile(rf"\A{_NUM}\.{_NUM}\.{_NUM}\Z", re.ASCII)
@@ -233,6 +240,44 @@ def read_state(state_dir: str) -> dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
+@contextmanager
+def _locked(state_dir: str) -> Iterator[None]:
+    """Only one check (and state write) at a time, across processes: `openwaf serve`'s schedule and "Check now"."""
+    os.makedirs(state_dir, exist_ok=True)
+    with open(os.path.join(state_dir, LOCK_FILE), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _log_result(state: dict[str, Any]) -> None:
+    if state["ok"]:
+        log.info("update check: latest release %s", state["latest"] or "-")
+    else:
+        log.info("update check: could not check: %s", state["error"])
+
+
+def check_now(state_dir: str, fetcher: Fetcher | None = None, clock: Callable[[], float] = time.time) -> dict[str, Any]:
+    """The "Check now" button: one request without waiting for the daily schedule - unless the last check (by anyone)
+    was less than COOLDOWN seconds ago. The caller has already read `update_check` (off: no request). Returns
+    {"checked": True} or {"checked": False, "retry_after": seconds}; the result is in the state (status). The daily
+    schedule is not moved."""
+    with _locked(state_dir):
+        state = read_state(state_dir)
+        now = clock()
+        since = now - _number(state.get("checked_at"))
+        if 0 <= since < COOLDOWN:  # a checked_at in the future (the clock went back) does not block the button
+            return {"checked": False, "retry_after": max(1, math.ceil(COOLDOWN - since))}
+        new = check(state, fetcher or https_get, now)
+        if _number(state.get("next_check")):
+            new["next_check"] = int(_number(state.get("next_check")))
+        save_state(state_dir, new)
+    _log_result(new)
+    return {"checked": True}
+
+
 def save_state(state_dir: str, state: dict[str, Any]) -> None:
     os.makedirs(state_dir, exist_ok=True)
     path = state_path(state_dir)
@@ -292,15 +337,13 @@ class UpdateCheck:
             self._skip("update_check: false")
             return None
         self._skipped = ""
-        state = check(read_state(self.state_dir), self.fetcher or https_get, self.clock())
-        delay = self._delay()
-        self.next_run = self.monotonic() + delay
-        state["next_check"] = int(self.clock() + delay)
-        save_state(self.state_dir, state)
-        if state["ok"]:
-            log.info("update check: latest release %s", state["latest"] or "-")
-        else:
-            log.info("update check: could not check: %s", state["error"])
+        with _locked(self.state_dir):
+            state = check(read_state(self.state_dir), self.fetcher or https_get, self.clock())
+            delay = self._delay()
+            self.next_run = self.monotonic() + delay
+            state["next_check"] = int(self.clock() + delay)
+            save_state(self.state_dir, state)
+        _log_result(state)
         return state
 
 
@@ -321,6 +364,7 @@ def status(state_dir: str, enabled: bool, current: str, reason: str = "") -> dic
             "latest": latest,
             "update_available": available,
             "release_url": release_url(latest) if available else "",
+            "upgrade_command": UPGRADE_COMMAND + latest if available else "",
             "published_at": _published(state.get("published_at")) if latest else "",
             "checked_at": int(_number(state.get("checked_at"))),
             "next_check": int(_number(state.get("next_check"))),

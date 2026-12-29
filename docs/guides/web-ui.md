@@ -64,7 +64,7 @@ Open sessions get a 401 and return to the sign-in form. With the dashboard on a 
 | Countries & networks | Country and Tor / VPN / datacenter settings (read-only for now), the state of every list, **Update lists now** / force download; **Accept new list…** for an update the safety check held (it marks a held list that monitor mode uses). |
 | Custom rules | Edit your ModSecurity rules. |
 | Rate limits | List, add, edit (replace), remove; the login and API presets. |
-| Settings | Global mode, the per-app label policy (allowed, stricter only, rules apps may exclude), validate / test / apply, check a YAML file, the effective configuration. |
+| Settings | Global mode, the per-app label policy (allowed, stricter only, rules apps may exclude), validate / test / apply, **Updates** (the last check, **Check now**, and the upgrade command when a newer release exists), check a YAML file, the effective configuration. |
 | Audit log | Every change from every interface (CLI, MCP, REST API, this UI) with arguments and result. |
 
 <div class="grid" markdown>

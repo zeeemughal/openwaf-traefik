@@ -7,7 +7,7 @@ uses once a day (`lists_update_interval`, plus jitter; 0 = off). With OPENWAF_TR
 last-known membership every APPS_EVERY seconds (joins / leaves to the audit trail; read-only towards Traefik) and
 apply the rules again when the app plan changed.
 Update notice (openwaf.yml `update_check`, default on): at most one request a day to GitHub's API for the latest
-release (updatecheck.py) - shown in the status, never installed.
+release (updatecheck.py) - shown in the status, never installed ("Check now" asks at once: updatecheck.check_now).
 Optional (off by default, so a CLI-only install opens no ports): the REST API (OPENWAF_API=on) and the MCP server
 over streamable HTTP (OPENWAF_MCP_HTTP=on). Both need OPENWAF_API_TOKEN. SIGTERM / SIGINT stop everything promptly
 (PID 1 in a container).

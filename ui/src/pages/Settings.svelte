@@ -2,15 +2,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, ApiError } from '../lib/api';
-  import { GLOBAL_MODES, type CanaryResult, type GlobalMode, type ValidateResult } from '../lib/api/types';
+  import {
+    GLOBAL_MODES,
+    type CanaryResult,
+    type GlobalMode,
+    type UpdateStatus,
+    type ValidateResult,
+  } from '../lib/api/types';
   import type { PendingChange } from '../lib/change';
   import ChangeHost from '../lib/components/ChangeHost.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import UpdateCheck from '../lib/components/UpdateCheck.svelte';
   import { fmtAgo, pretty, splitList } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { releaseLink, updateNotice } from '../lib/update';
+  import { UPGRADE_DOCS, releaseLink, updateNotice } from '../lib/update';
 
   const config = new Resource(() => api.config());
   const status = new Resource(() => api.status());
@@ -26,6 +33,10 @@
   let busy = $state('');
   const update = $derived(status.data?.update);
   const notice = $derived(updateNotice(update));
+
+  function setUpdate(value: UpdateStatus) {
+    if (status.data) status.data = { ...status.data, update: value };
+  }
 
   async function load() {
     void status.reload();
@@ -208,10 +219,9 @@
       </p>
     {:else}
       <p class="muted">
-        Once a day the backend asks GitHub's API for the latest release (GitHub sees this server's IP
-        address). It only tells you - nothing is downloaded or installed. Turn it off with <code>
-          update_check: false
-        </code>.
+        Once a day, and when you click <b>Check now</b>, the backend asks GitHub's API for the latest release
+        (GitHub sees this server's IP address). It only tells you - the dashboard downloads and installs
+        nothing. Turn it off with <code>update_check: false</code>.
       </p>
       <p class="muted">
         You run {update.current}.
@@ -229,7 +239,17 @@
           Could not check {fmtAgo(update.checked_at)}: {update.error}
         {/if}
       </p>
+      {#if notice}
+        <p class="muted">
+          To upgrade, run this on the host in your OpenWAF checkout - see the
+          <a href={UPGRADE_DOCS} target="_blank" rel="noopener noreferrer">upgrade guide</a>:
+        </p>
+        <pre class="command" data-testid="upgrade-command">{notice.command}</pre>
+      {/if}
     {/if}
+    <div class="card-actions">
+      <UpdateCheck {update} onchecked={setUpdate} />
+    </div>
   </section>
 {/if}
 
@@ -277,6 +297,15 @@
 
   .muted {
     margin: 0;
+  }
+
+  .command {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border-radius: var(--radius);
+    white-space: pre-wrap;
+    word-break: break-all;
   }
 
   .config {
