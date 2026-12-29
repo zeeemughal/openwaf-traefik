@@ -349,7 +349,9 @@ def test_a_group_the_backend_is_not_in_writes_nothing(tmp_path, monkeypatch):
     assert enginekey.read(path) == KEY and os.listdir(tmp_path) == ["engine-key"]  # no temp file left
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "abc", "1_0", "+5", "1e3", "2147483648", "99999999999", " 1 2 ", " 65532 ", "065532", "00", " "])
+@pytest.mark.parametrize(
+    "value", ["0", "-1", "abc", "1_0", "+5", "1e3", "2147483648", "99999999999", " 1 2 ", " 65532 ", "065532", "00", " "]
+)
 def test_an_invalid_group_is_an_error(monkeypatch, value):
     monkeypatch.setenv("OPENWAF_ENGINE_KEY_GID", value)
     with pytest.raises(ValueError, match="OPENWAF_ENGINE_KEY_GID must be a numeric group id"):
