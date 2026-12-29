@@ -235,7 +235,7 @@ def test_refuses_a_dirty_tracked_tree(run, setup):
 
 
 def test_refuses_a_local_commit_the_release_does_not_have(run, setup):
-    (setup["install"] / "deploy" / "docker-compose.yml").write_text("edited\n")
+    (setup["install"] / "engine" / "waf-vhosts.conf").write_text("edited\n")
     git(setup["install"], "commit", "-qam", "local edit")
     result = run("v0.1.7")
     assert result.returncode == 1 and "leave them behind" in result.stderr
