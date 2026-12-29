@@ -1,0 +1,22 @@
+# Sites behind a CDN or another proxy (15-trusted-proxies.sh): the proxied entrypoint keeps forwarded headers from
+# everyone (forwardedHeaders.insecure, test only), so the plugin's trustedProxies alone decides the visitor address.
+# 192.0.2.254 is replaced by the neighbour container's address (the "proxy") when the section starts.
+http:
+  middlewares:
+    waf-proxied:
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          engineKeyFile: /dynamic/openwaf/engine-key
+          trustedProxies:
+            - 192.0.2.254/32      # the neighbour container (set by the section)
+            - 198.51.100.0/24     # a second proxy hop (only ever written into X-Forwarded-For)
+  routers:
+    proxied:
+      rule: Host(`proxied.localhost`)
+      entryPoints: [proxied]
+      service: proxied-app
+  services:
+    proxied-app:
+      loadBalancer:
+        servers: [{url: "http://app:80"}]

@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Plugin option `trustedProxies`** for sites behind a CDN or another proxy: addresses / CIDR ranges (IPv4 and
+  IPv6) of the proxies in front of Traefik. When the peer is one of them, the plugin reads `X-Forwarded-For` from right
+  to left, skipping trusted entries, and sets `X-Real-Ip` to the first untrusted address - for the engine (logs, rate
+  limits, IP lists, countries) and for the app. From any other peer, forwarded headers are ignored. An entry that is
+  not an address stops the walk (the last trusted address is used); all entries trusted: the leftmost. Vendor headers
+  are never read; `X-Forwarded-For` is passed on unchanged. Accepted only on inspecting file-provider middlewares; an
+  invalid entry stops the middleware from loading. Unset: no change. Guide: Behind a CDN or another proxy. The catalog
+  plugin gets the option with its next release.
+
 ## [0.1.7] - 2026-12-30
 
 ### Upgrade notes

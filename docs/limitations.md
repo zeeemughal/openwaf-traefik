@@ -94,5 +94,6 @@ regex-heavy input - see the [environment variables](reference/environment.md).
 - **WebSocket messages are not inspected**, only the handshake that opens the connection.
 - **`openwaf.yml` loses its comments** when the CLI, the web UI, MCP or the REST API change it - and
   `openwaf apply` can rewrite it too, to store the counter slot of new [rate limits](guides/rate-limits.md).
-- **Not tested behind Cloudflare** or another CDN yet: see the [FAQ](faq.md#does-it-work-behind-cloudflare).
+- **Behind Cloudflare or another CDN** the visitor address needs `trustedProxies`:
+  [Behind a CDN or another proxy](guides/behind-a-proxy.md). The tests cover a trusted proxy, not a real CDN.
 - The [roadmap](roadmap.md) lists what is planned.

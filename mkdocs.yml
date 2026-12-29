@@ -115,6 +115,7 @@ nav:
       - Per-app settings (Docker labels): guides/per-app-labels.md
       - Custom rules: guides/custom-rules.md
       - Engine key: guides/engine-key.md
+      - Behind a CDN or another proxy: guides/behind-a-proxy.md
       - Web UI: guides/web-ui.md
       - AI assistants (MCP): guides/mcp.md
       - Command line (CLI): guides/cli.md

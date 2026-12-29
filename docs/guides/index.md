@@ -13,6 +13,7 @@ Short, task-based pages. Each one shows the commands to copy. Most tasks can be 
 | Allow larger forms / JSON bodies on one path, or lower the limits | [Body size and field limits](body-limits.md) |
 | Set the WAF per app with Docker labels | [Per-app settings](per-app-labels.md) |
 | Write my own ModSecurity rules | [Custom rules](custom-rules.md) |
+| See the visitor's address behind a CDN or another proxy | [Behind a CDN or another proxy](behind-a-proxy.md) |
 | Understand or rotate the engine key, fix `511` / `502` after setup | [Engine key](engine-key.md) |
 | Click instead of type | [Web UI](web-ui.md) |
 | Let Claude, Cursor or another assistant manage it | [AI assistants (MCP)](mcp.md) |

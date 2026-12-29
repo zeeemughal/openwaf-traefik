@@ -23,6 +23,11 @@ services:
       # the WAF without the buffering middleware (Traefik's buffering holds whole responses: no server-sent events)
       - --entrypoints.stream.address=:82
       - --entrypoints.stream.http.middlewares=waf@file
+      # sites behind a CDN or another proxy (15-trusted-proxies.sh): forwarded headers kept from everyone (test only;
+      # a real setup lists the CDN in forwardedHeaders.trustedIPs), the plugin's trustedProxies decides
+      - --entrypoints.proxied.address=:84
+      - --entrypoints.proxied.forwardedheaders.insecure=true
+      - --entrypoints.proxied.http.middlewares=waf-proxied@file
       # HTTPS like a Dokploy server (the web UI on a domain, ui-test.sh): the WAF on it, Traefik's default certificate
       # (the resolver's CA is unreachable on purpose: no certificate is ever requested from Let's Encrypt)
       - --entrypoints.websecure.address=:443
@@ -35,7 +40,7 @@ services:
       - --certificatesresolvers.le-http.acme.storage=/tmp/acme-http.json
       - --certificatesresolvers.le-http.acme.caserver=https://127.0.0.1:9/directory
       - --certificatesresolvers.le-http.acme.httpchallenge.entrypoint=web
-    ports: ["8000:80", "8001:81", "8002:82", "8443:443"]
+    ports: ["8000:80", "8001:81", "8002:82", "8004:84", "8443:443"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./run/dynamic:/dynamic:ro
