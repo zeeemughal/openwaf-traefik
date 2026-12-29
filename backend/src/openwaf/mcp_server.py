@@ -59,7 +59,6 @@ READ_ONLY_TOOLS = frozenset(
         "explain",
         "audit_trail",
         "test_protection",
-        "update_check",
         "rate_limits",
         "limits",
         "apps",
@@ -76,6 +75,7 @@ CHANGING_TOOLS = frozenset(
         "exclusion_remove",
         "custom_rules_set",
         "lists_update",
+        "update_check",
         "rate_add",
         "rate_preset",
         "rate_remove",
@@ -205,7 +205,7 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         site discovered from Traefik or configured (block mode first) are used; the result names the target."""
         return dict(_run(make().canary, url, host))
 
-    @mcp.tool(annotations=READ_NET)
+    @mcp.tool(annotations=CHANGE_NET)  # sends a request to GitHub and writes the check's state
     def update_check() -> dict[str, Any]:
         """Ask GitHub now whether a newer OpenWAF release exists (otherwise checked once a day; at most once a minute;
         nothing when update_check is false in openwaf.yml). `update` is the notice, as in status; `upgrade_command`

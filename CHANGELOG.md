@@ -10,8 +10,9 @@ All notable changes to this project are documented here. The format is based on
   (`cd <checkout>/deploy && sudo ./upgrade.sh v0.1.7`; without a version: the latest release the update check found).
   Before anything changes it checks the checkout (no local changes to tracked files), the tag (a newer `vX.Y.Z`;
   `--force` for the same or an older one), that the compose command matches the running containers (it uses
-  `COMPOSE_FILE` / `COMPOSE_PROFILES` from `deploy/.env`, or `OPENWAF_COMPOSE`), makes a backup of `.env` and
-  `data/backend` (a consistent copy of `events.db`) in `data/upgrade-backups/`, and validates `openwaf.yml` with the
+  `COMPOSE_FILE` / `COMPOSE_PROFILES` from `deploy/.env`, or `OPENWAF_COMPOSE`; `--skip-compose-check` skips it),
+  makes a backup of `.env` and `data/backend` (a consistent copy of `events.db`) in `data/upgrade-backups/` (the
+  newest 2 are kept after a successful upgrade), and validates `openwaf.yml` with the
   new backend image. Then `git checkout`, `pull` (or `--build`), `up -d`, the engine re-created when its files
   changed, `openwaf apply` and `openwaf status`. `--dry-run` prints the commands. The backend still has no Docker
   access: it never runs the script.

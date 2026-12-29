@@ -3,12 +3,13 @@
 # Upgrade OpenWAF for Traefik to a release: the steps of docs/operations/upgrade.md, run by you on the host, from the
 # git checkout. The backend has no Docker access and never runs this; the web UI only shows the command.
 #
-# Usage: cd <checkout>/deploy && sudo ./upgrade.sh [--dry-run] [--force] [--build] [vX.Y.Z]
+# Usage: cd <checkout>/deploy && sudo ./upgrade.sh [--dry-run] [--force] [--skip-compose-check] [--build] [vX.Y.Z]
 #   vX.Y.Z     the release tag (default: the latest release the backend's update check found)
 #   --dry-run  run the checks and print the commands that would change something, change nothing (`git fetch --tags`
 #              and the validation, which pulls the new backend image, still run)
-#   --force    also the same or an older version, and skip the check that the compose command matches the running
-#              containers
+#   --force    also the same or an older version (read the roll-back notes in docs/operations/upgrade.md first)
+#   --skip-compose-check  do not check that the compose command matches the running containers. Risky: with a
+#              profile or override file left out, `up -d` stops or re-creates containers with other settings
 #   --build    you build the images from source (docker-compose.build.yml in COMPOSE_FILE / OPENWAF_COMPOSE):
 #              `up -d --build` instead of `pull`
 # Compose: `docker compose` in deploy/, which reads COMPOSE_FILE and COMPOSE_PROFILES from deploy/.env, or your own
@@ -24,13 +25,14 @@
 set -eu
 
 main() {
-  dry_run=0 force=0 build=0 target=""
+  dry_run=0 force=0 skip_compose=0 build=0 target=""
   for arg in "$@"; do
     case "$arg" in
       --dry-run) dry_run=1 ;;
       --force) force=1 ;;
+      --skip-compose-check) skip_compose=1 ;;
       --build) build=1 ;;
-      -h | --help) sed -n '3,23p' "$0"; return 0 ;;
+      -h | --help) sed -n '3,24p' "$0"; return 0 ;;
       -*) die "unknown option $arg (see --help)" ;;
       *) [ -z "$target" ] || die "one version only"; target=$arg ;;
     esac
@@ -80,9 +82,11 @@ in docs/operations/upgrade.md" ;;
   services=$(dc config --services)
   running=$(docker ps --filter "label=com.docker.compose.project=$project" \
     --format '{{.Label "com.docker.compose.service"}}' | sort -u)
-  [ -n "$running" ] || [ "$force" = 1 ] || die "no running container of compose project $project: is the compose \
-command right? (COMPOSE_FILE / COMPOSE_PROFILES in .env, or OPENWAF_COMPOSE; --force: upgrade anyway)"
-  [ "$force" = 1 ] || check_compose
+  if [ "$skip_compose" = 0 ]; then
+    [ -n "$running" ] || die "no running container of compose project $project: is the compose command right? \
+(COMPOSE_FILE / COMPOSE_PROFILES in .env, or OPENWAF_COMPOSE). $SKIP_RISK"
+    check_compose
+  fi
   if [ "$build" = 0 ] && dc config | grep -Eq '^    build:'; then
     die "your compose files build images from source: add --build"
   fi
@@ -135,8 +139,27 @@ Backup: $backup_dir"
     say "the Traefik plugin changed in this release: update it in Traefik as the release notes and \
 docs/operations/upgrade.md say (that restarts Traefik)"
   fi
-  [ "$dry_run" = 1 ] || say "backup: $backup_dir"
+  if [ "$dry_run" = 0 ]; then
+    say "backup: $backup_dir"
+    prune_backups
+  fi
   return 0
+}
+
+SKIP_RISK="--skip-compose-check skips this check - only if you are sure: with a profile or override file left out, \
+\`up -d\` stops or re-creates containers with other settings (sites can answer 502)"
+KEEP_BACKUPS=2 # after a successful upgrade, the newest ones are kept
+
+# only after a successful upgrade: keep the newest KEEP_BACKUPS backups (names start with the date)
+prune_backups() {
+  dir=$deploy/data/upgrade-backups
+  total=$(find "$dir" -mindepth 1 -maxdepth 1 -type d | wc -l)
+  [ "$total" -gt "$KEEP_BACKUPS" ] || return 0
+  find "$dir" -mindepth 1 -maxdepth 1 -type d | sort | head -n "$((total - KEEP_BACKUPS))" |
+    while IFS= read -r old; do
+      rm -rf "$old"
+      say "removed an older backup: $old"
+    done
 }
 
 die() {
@@ -208,21 +231,25 @@ container_id() {
 check_compose() {
   for service in $running; do
     printf '%s\n' "$services" | grep -qx "$service" || die "$service is running but \`$compose\` does not know it: \
-add its profile (COMPOSE_PROFILES in .env) or file (COMPOSE_FILE), or set OPENWAF_COMPOSE"
+add its profile (COMPOSE_PROFILES in .env) or file (COMPOSE_FILE), or set OPENWAF_COMPOSE. $SKIP_RISK"
     want=$(dc config --hash "$service" | awk '{ print $2 }')
     have=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$(container_id "$service")")
     [ "$want" = "$have" ] || die "$service runs with other settings than \`$compose\` describes (a compose file such \
 as docker-compose.override.yml left out, or a change to .env / the compose files not applied yet). Use the command \
-you started it with (OPENWAF_COMPOSE or COMPOSE_FILE / COMPOSE_PROFILES in .env); --force skips this check"
+you started it with (OPENWAF_COMPOSE or COMPOSE_FILE / COMPOSE_PROFILES in .env). $SKIP_RISK"
   done
 }
 
 # .env and data/backend, readable by root only; events.db as a consistent copy made by the running backend
 backup() {
   backup_dir="$deploy/data/upgrade-backups/$(date +%Y%m%d-%H%M%S)-v$current"
+  if [ "$dry_run" = 1 ]; then
+    say "backup to $backup_dir.XXXXXX"
+    return 0
+  fi
+  (umask 077 && mkdir -p "${backup_dir%/*}")
+  backup_dir=$(mktemp -d "$backup_dir.XXXXXX") # mode 700, never an earlier backup's folder
   say "backup to $backup_dir"
-  [ "$dry_run" = 0 ] || return 0
-  (umask 077 && mkdir -p "$backup_dir")
   [ ! -f .env ] || cp -p .env "$backup_dir/"
   [ -d data/backend ] || return 0
   mkdir "$backup_dir/backend"

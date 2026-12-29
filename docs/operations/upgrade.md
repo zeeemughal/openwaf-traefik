@@ -48,13 +48,14 @@ Before it changes anything it checks, and stops on the first problem:
 - the version is a release tag `vX.Y.Z` newer than your checkout (`--force` for the same or an older one - read
   [Roll back](#roll-back) first),
 - the compose command describes the running containers exactly: every running OpenWAF container is in it, with the
-  same settings - so a left-out profile or override file cannot stop or change containers half-way,
+  same settings - so a left-out profile or override file cannot stop or change containers half-way
+  (`--skip-compose-check` skips this; only when you are sure the command is right),
 - your images are not built from source (then add `--build`: `up -d --build` instead of `pull`),
 - the new backend image accepts your `openwaf.yml` (it reads `data/backend` read-only, without network).
 
 It backs up `.env` and `data/backend` (`openwaf.yml`, `api-token`, the audit trail, `lists/`, and a consistent copy
-of `events.db` made by the running backend) to `deploy/data/upgrade-backups/<date>-v<old version>/`, readable by
-root only. Then: `git checkout` of the tag, `pull`, `up -d`, the engine re-created if its files changed and `up -d`
+of `events.db` made by the running backend) to `deploy/data/upgrade-backups/<date>-v<old version>.<random>/`, readable by
+root only; after a successful upgrade only the newest 2 backups are kept. Then: `git checkout` of the tag, `pull`, `up -d`, the engine re-created if its files changed and `up -d`
 did not re-create it, `openwaf apply` and `openwaf status`. At the end it prints the release-notes link, and says
 so when the Traefik plugin changed in the release - updating the plugin in Traefik stays a manual step (it
 restarts Traefik). If a step after the checkout fails, it stops and prints how to go back to the previous release;

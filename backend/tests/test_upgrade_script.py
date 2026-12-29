@@ -173,7 +173,7 @@ def test_upgrade_runs_the_documented_steps_in_order(run, setup):
 def test_backup_is_complete_private_and_uses_a_consistent_events_db(run, setup):
     assert run("v0.1.7").returncode == 0
     [backup] = backups(setup)
-    assert backup.name.endswith("-v0.1.6")
+    assert "-v0.1.6." in backup.name
     assert stat.S_IMODE(backup.stat().st_mode) == 0o700
     assert (backup / ".env").read_text() == "COMPOSE_PROFILES=backend\n"
     assert (backup / "backend" / "openwaf.yml").read_text() == "mode: block\n"
@@ -256,7 +256,35 @@ def test_refuses_a_compose_command_without_a_running_service(run):
 def test_refuses_a_compose_command_with_other_settings(run):
     result = run("v0.1.7", FAKE_WANT_HASH="other")  # e.g. docker-compose.override.yml left out
     assert result.returncode == 1 and "other settings" in result.stderr
+    assert "--skip-compose-check" in result.stderr and "override file" in result.stderr  # the flag and its risk
     assert result.head == "v0.1.6" and not changes(result.calls)
+
+
+def test_force_does_not_skip_the_compose_check_but_skip_compose_check_does(run):
+    forced = run("--force", "v0.1.7", FAKE_WANT_HASH="other")
+    assert forced.returncode == 1 and "other settings" in forced.stderr and forced.head == "v0.1.6"
+    skipped = run("--skip-compose-check", "v0.1.7", FAKE_WANT_HASH="other", FAKE_RUNNING="")
+    assert skipped.returncode == 0, skipped.stderr
+    assert skipped.head == "v0.1.7"
+    assert not any(c.startswith("compose config --hash") for c in skipped.calls)
+
+
+def test_skip_compose_check_does_not_allow_a_downgrade(run, setup):
+    git(setup["install"], "checkout", "-q", "v0.1.7")
+    result = run("--skip-compose-check", "v0.1.6")
+    assert result.returncode == 1 and "older" in result.stderr and result.head == "v0.1.7"
+
+
+def test_keeps_the_newest_two_backups_after_a_successful_upgrade(run, setup):
+    folder = setup["install"] / "deploy" / "data" / "upgrade-backups"
+    for name in ("20260101-000000-v0.1.4", "20260102-000000-v0.1.5", "20260103-000000-v0.1.5"):
+        (folder / name).mkdir(parents=True)
+    failed = run("v0.1.7", FAKE_UP_FAIL="1")  # a failed upgrade removes nothing
+    assert failed.returncode == 1 and len(backups(setup)) == 4
+    git(setup["install"], "checkout", "-q", "v0.1.6")
+    assert run("v0.1.7").returncode == 0
+    names = [b.name for b in backups(setup)]
+    assert len(names) == 2 and all("-v0.1.6." in n for n in names)  # the failed run's and this one
 
 
 def test_openwaf_compose_is_used_for_every_compose_command(run):
