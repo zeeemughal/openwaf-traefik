@@ -13,8 +13,9 @@ All notable changes to this project are documented here. The format is based on
   (`git fetch --tags`, then `git show v0.1.7:deploy/upgrade.sh` into a temporary file and run it with `sudo sh` in
   `deploy/`, as the upgrade guide shows), or use the manual steps once.
 - **Traefik as a non-root user:** the new optional `OPENWAF_ENGINE_KEY_GID` in `deploy/.env` gives the engine key
-  file that group and mode `0640`. After setting it, add the group to the Traefik service and run
-  `openwaf key --rotate`: a key file written before keeps `0600` until then (`openwaf status` warns). Unset: no change.
+  file that group and mode `0640`. After setting it, add the group to the Traefik service, re-create the backend
+  (`docker compose up -d`) and run `openwaf key --rotate`: a key file written before keeps `0600` until then
+  (`openwaf status` warns). See the engine key guide. Unset: no change.
 - **The backend service has `group_add`** in `deploy/docker-compose.yml`: the group of `OPENWAF_ENGINE_KEY_GID`,
   default `999`, the backend's own group (no change).
 

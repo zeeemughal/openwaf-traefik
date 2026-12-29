@@ -214,8 +214,8 @@ The [steps](#steps) as usual: `git checkout v0.1.7`, `wafc pull`, `wafc up -d`, 
 so `up -d` does not re-create the engine and the `--force-recreate` line is not needed. The Traefik plugin is
 unchanged: no plugin update or Traefik restart.
 
-- **`OPENWAF_ENGINE_KEY_GID`** (optional, new): for a Traefik that runs as a non-root user. After setting it, run
-  `openwaf key --rotate` ([Engine key](../guides/engine-key.md#traefik-as-a-non-root-user)). Unset: no change.
+- **`OPENWAF_ENGINE_KEY_GID`** (optional, new): for a Traefik that runs as a non-root user. After setting it, add the group to
+  Traefik, re-create the backend (`wafc up -d`) and run `openwaf key --rotate` ([Engine key](../guides/engine-key.md#traefik-as-a-non-root-user)). Unset: no change.
 - **The backend service has `group_add`**: the group of `OPENWAF_ENGINE_KEY_GID`, by default `999`, the backend's
   own group (no change).
 
