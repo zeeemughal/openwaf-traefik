@@ -85,6 +85,7 @@ docker exec openwaf-backend openwaf logs --action all --hours 1
 
 The IP column must show **your** public address. If it shows a Docker address (like `172.x` or `10.0.x`), the engine
 does not trust Traefik's `X-Real-Ip` header: see [Real IP is wrong](../operations/troubleshooting.md#the-logs-show-traefiks-address-not-the-visitors).
+If it shows a CDN's or proxy's address: [Behind a CDN or another proxy](../guides/behind-a-proxy.md).
 
 !!! note
     Normal requests are not logged unless they match a rule. If the list is empty, run the curl attack from step 2

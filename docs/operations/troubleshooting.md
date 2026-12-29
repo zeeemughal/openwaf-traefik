@@ -14,6 +14,7 @@ docker compose -f openwaf-traefik/deploy/docker-compose.yml ps
 | **Every site answers 502** | The engine is down, unreachable, or refuses the engine key | [502](#every-site-answers-502) |
 | **Every site answers 511** | An old plugin that sends no engine key (catalog v0.1.0) | [511](#every-site-answers-511) |
 | Logs show `172.x` / `10.0.x` instead of visitors | Wrong trusted proxy range | [Real IP](#the-logs-show-traefiks-address-not-the-visitors) |
+| Logs show a CDN's or proxy's address instead of visitors | `trustedProxies` not set, or the entrypoint does not trust the proxy | [Proxy address](#the-logs-show-the-proxys-address) |
 | Sites went 404 after a Dokploy change | Dokploy re-created Traefik | [Dokploy](#dokploy-re-created-traefik) |
 | A normal request gets 403 | A false positive | [403](#a-normal-request-gets-403) |
 | A form or JSON request gets 413 or 400 | The body size or field limit | [413 / 400](#requests-with-a-body-get-413-or-400) |
@@ -104,8 +105,22 @@ docker compose --profile backend up -d           # re-creates the engine with th
 
 Check again with `openwaf logs --action all --hours 1` after opening a site.
 
-Behind Cloudflare or another CDN, `X-Real-Ip` is usually the CDN's address. This setup is not tested yet: see the
-[FAQ](../faq.md#does-it-work-behind-cloudflare).
+Behind Cloudflare or another CDN, see the next section.
+
+## The logs show the proxy's address
+
+Behind a CDN or another proxy, every visitor looks like the proxy (for example a Cloudflare address) until the plugin
+knows which proxies to trust ([Behind a CDN or another proxy](../guides/behind-a-proxy.md)). Check:
+
+- `trustedProxies` on the inspecting middleware lists the proxy's ranges, and every range of a CDN.
+- The entrypoint lists the same ranges in `forwardedHeaders.trustedIPs`. Without it Traefik removes `X-Forwarded-For`
+  from the proxy, and the plugin can only use the peer.
+- The middleware sits on a second entrypoint behind the public one: Traefik's own address must be in both lists too
+  ([how](../guides/behind-a-proxy.md#the-middleware-on-a-second-entrypoint)).
+- An earlier OpenWAF instance without `trustedProxies` (for example on the entrypoint) already inspected the request:
+  a later instance does not change `X-Real-Ip`. Set `trustedProxies` on every inspecting instance.
+- The plugin is this repository's plugin of this version or later. Traefik's log shows an error for the middleware if
+  an entry in `trustedProxies` is not a valid address or range.
 
 ## Dokploy re-created Traefik
 

@@ -86,7 +86,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func mw(t *testing.T, cfg *Config, next http.Handler) http.Handler {
-	h, err := New(context.Background(), next, cfg, "test")
+	h, err := New(context.Background(), next, cfg, "test@file")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,12 +668,12 @@ func TestEngineKeyOptionsRefused(t *testing.T) {
 	c = CreateConfig()
 	c.WafURL = "http://attacker.example"
 	c.EngineKeyFile = "/dynamic/openwaf/engine-key"
-	for _, name := range []string{"x@docker", "x@file@docker", "x@swarm", "x@kubernetescrd"} {
+	for _, name := range []string{"x@docker", "x@file@docker", "x@swarm", "x@kubernetescrd", "test", "x@filex"} {
 		if _, err := New(context.Background(), &app{}, c, name); err == nil {
 			t.Fatalf("engineKeyFile on %s must be refused", name)
 		}
 	}
-	for _, name := range []string{"waf@file", "test"} {
+	for _, name := range []string{"waf@file"} {
 		if _, err := New(context.Background(), &app{}, c, name); err != nil {
 			t.Fatalf("engineKeyFile on %s: %v", name, err)
 		}

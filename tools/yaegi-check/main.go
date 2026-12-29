@@ -85,7 +85,7 @@ func main() {
 		for k, v := range set {
 			cfg.Elem().FieldByName(k).Set(reflect.ValueOf(v))
 		}
-		args := []reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(next), cfg, reflect.ValueOf("check")}
+		args := []reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(next), cfg, reflect.ValueOf("check@file")}
 		out := fnNew.Call(args)
 		if !out[1].IsNil() {
 			panic(out[1].Interface())
@@ -219,6 +219,35 @@ func main() {
 	check("fail open, then another inspecting instance: passed on", code == 200, fmt.Sprintf("code=%d", code))
 
 	check("app reached by every allowed request", reached == 8, fmt.Sprintf("reached=%d", reached))
+
+	// trustedProxies: the visitor from X-Forwarded-For behind a trusted proxy, for the engine and the app
+	ipEngine := ""
+	ipEng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ipEngine = r.Header.Get("X-Real-Ip")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ipEng.Close()
+	ipApp := ""
+	seeIP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ipApp = r.Header.Get("X-Real-Ip")
+		w.WriteHeader(http.StatusOK)
+	})
+	proxied := mk(seeIP, map[string]interface{}{"WafURL": ipEng.URL,
+		"TrustedProxies": []string{"173.245.48.0/20", "2400:cb00::/32"}})
+	for _, c := range []struct{ peer, xff, want string }{
+		{"173.245.48.5:4000", "10.9.9.9, 203.0.113.7", "203.0.113.7"},
+		{"198.51.100.9:4000", "203.0.113.7", "198.51.100.9"},
+		{"[2400:cb00::1]:4000", "2001:db8::7", "2001:db8::7"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://site.test/", nil)
+		req.RemoteAddr = c.peer
+		req.Header.Set("X-Forwarded-For", c.xff)
+		req.Header.Set("X-Real-Ip", "192.0.2.1")
+		rec := httptest.NewRecorder()
+		proxied.ServeHTTP(rec, req)
+		check("trustedProxies: peer "+c.peer+" -> "+c.want, rec.Code == 200 && ipEngine == c.want && ipApp == c.want,
+			fmt.Sprintf("code=%d engine=%q app=%q", rec.Code, ipEngine, ipApp))
+	}
 	if failed > 0 {
 		os.Exit(1)
 	}

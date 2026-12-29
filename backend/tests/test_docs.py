@@ -143,7 +143,18 @@ def test_docs_use_documentation_addresses_only():
         ipaddress.ip_network(n)
         for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "10.0.1.0/24", "172.16.0.0/12")
     ]
-    pages = [p.read_text() for p in sorted(DOCS.rglob("*.md"))]
+    # the CDN guide shows Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4) as its example
+    cloudflare = {
+        "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+        "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+        "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    }  # fmt: skip
+    cdn_guide = DOCS / "guides" / "behind-a-proxy.md"
+    cdn_text = cdn_guide.read_text()
+    for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?", cdn_text):
+        address = ipaddress.ip_address(found.split("/")[0])
+        assert found in cloudflare or address.is_loopback or any(address in n for n in allowed), found
+    pages = [p.read_text() for p in sorted(DOCS.rglob("*.md")) if p != cdn_guide]
     for text in (README, *pages, (ROOT / "deploy" / "traefik-static.yml").read_text()):
         for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
             address = ipaddress.ip_address(found)

@@ -86,6 +86,8 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
   Traefik's address, or every event is logged as Traefik (verified on a 10.0.1.0/24 network like Dokploy's overlay with
   the old fixed 172.16.0.0/12): `deploy/detect-network.sh` writes it to `deploy/.env`, `openwaf status` warns when
   all recent events come from one internal address or from inside the trusted range.
+  Behind a CDN or another proxy, the plugin option `trustedProxies` sets `X-Real-Ip` itself (peer trusted ->
+  `X-Forwarded-For` from right to left, skipping trusted entries), for the engine and the app; the engine is unchanged.
 - Variable names in the audit log: CRS rules log `Matched Data: ... found within <VARIABLE>: ...`. This ModSecurity
   2.9 build names JSON body fields `ARGS:<key>` (nested `ARGS:query.sql`, no `json.` prefix - recorded in the
   fixtures). Exclusion suggestions take the name from that text, never build it.

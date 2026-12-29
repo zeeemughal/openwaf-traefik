@@ -14,3 +14,7 @@ http:
           # refuses requests without the key: then errorStatus applies (or failOpen). Never put the key itself here -
           # Traefik's API shows the dynamic configuration to whoever reaches it.
           engineKeyFile: /etc/traefik/dynamic/openwaf/engine-key   # Dokploy: /etc/dokploy/traefik/dynamic/openwaf/engine-key
+          # behind a CDN or another proxy: its ranges (also in the entrypoint's forwardedHeaders.trustedIPs), so the
+          # engine and the apps see the visitor's address - docs/guides/behind-a-proxy.md
+          # trustedProxies:
+          #   - 173.245.48.0/20
