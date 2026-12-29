@@ -57,6 +57,8 @@ from_proxy 85 "/?$m=$ATTACK" "$VISITOR" --header "Connection: X-Real-Ip" >/dev/n
 sleep 1
 check "trusted by Traefik and the plugin: the engine logs the visitor" test "$(audit_ip "$m")" = "$VISITOR"
 # this host (the gateway) is in the plugin's range here, but not in Traefik's: Traefik removes its X-Forwarded-For
+# Asserted as "neither the visitor nor the forged value", not "== the gateway": the source address of a request to a
+# published port depends on Docker's port mapping (gateway, docker-proxy, NAT), so it is shown for reference only.
 gateway=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' openwaf-e2e_default)
 seen=$(curl -s -H "Host: $P" -H "X-Forwarded-For: $VISITOR" -H "X-Real-Ip: $FORGED" http://127.0.0.1:8005/ | app_real_ip)
 check "not trusted by Traefik: X-Forwarded-For removed, the app gets the peer ($seen, gateway $gateway)" \

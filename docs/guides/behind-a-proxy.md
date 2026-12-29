@@ -103,13 +103,17 @@ instances.
 ### The middleware on a second entrypoint
 
 Some setups route the public entrypoint to a service that points back at a second Traefik entrypoint, and attach the
-middleware only there. The plugin's peer is then Traefik itself, on its Docker network. Add **Traefik's own address**
-to both lists: to `forwardedHeaders.trustedIPs` of the second entrypoint, and to `trustedProxies` next to the CDN
-ranges.
+middleware only there. The plugin's peer is then Traefik itself. Add **Traefik's own address** to both lists: to
+`forwardedHeaders.trustedIPs` of the second entrypoint, and to `trustedProxies` next to the CDN ranges.
+
+- If the service points at `127.0.0.1:<port>`, the peer is `127.0.0.1`: list `127.0.0.1/32`.
+- If it points at Traefik's name or address on a Docker network, the peer is Traefik's address on that network.
 
 Every address in these lists is fully trusted. Listing the whole Docker network would trust every container on it -
-on Dokploy, every app - and any of them could choose the visitor address. Give Traefik a fixed address (or a network
-that only Traefik joins) and list just that address:
+on Dokploy, every app - and any of them could choose the visitor address. Docker gives no fixed address by default:
+a restarted Traefik can come back with another one, and another container could then get the old, trusted address.
+Give Traefik a fixed address on that network (in compose: `networks: <network>: ipv4_address: ...`), or use a network
+that only Traefik joins, and list just that address:
 
 ```yaml
           trustedProxies:
