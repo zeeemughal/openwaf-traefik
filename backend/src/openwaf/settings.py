@@ -34,6 +34,17 @@ def env_bool(name: str, default: bool = False) -> bool:
     return default if not value else value.lower() in TRUE_WORDS
 
 
+def engine_key_gid(value: str) -> int | None:
+    """OPENWAF_ENGINE_KEY_GID: the numeric group that may read the engine key (mode 0640), None = unset (0600).
+    Anything else than a number 1..2147483647 (no leading zero, no spaces: as deploy/engine-key.sh) is an error:
+    never a silent fallback to 0600 or a wider mode."""
+    if value == "":
+        return None
+    if not (value.isascii() and value.isdigit() and value[0] != "0" and int(value) <= 2**31 - 1):
+        raise ValueError(f"OPENWAF_ENGINE_KEY_GID must be a numeric group id 1-2147483647, got {value!r}")
+    return int(value)
+
+
 def _env_list(name: str) -> list[str]:
     return [x.strip() for x in _env(name).split(",") if x.strip()]
 
@@ -75,6 +86,7 @@ class Settings:
     lists_update_jitter: float = 3600.0  # random extra delay, seconds
     log_level: str = "INFO"
     engine_key_path: str = ""  # "" = <data>/engine-key (property engine_key_file)
+    engine_key_gid: int | None = None  # group that may read the key file (0640); None = owner only (0600)
     engine_url: str = "http://openwaf-engine:8080"  # the engine as the backend reaches it (authentication check)
     key_rotation_grace: float = 300.0  # seconds the previous engine key stays accepted after `openwaf key --rotate`
     api_actor_header: str = ""  # REST: request header with the user name a forward-auth proxy sets (audit actor)
@@ -111,6 +123,7 @@ class Settings:
             lists_update_jitter=float(_env("OPENWAF_LISTS_UPDATE_JITTER", "3600")),
             log_level=_env("OPENWAF_LOG_LEVEL", "INFO").upper(),
             engine_key_path=_env("OPENWAF_ENGINE_KEY_FILE"),
+            engine_key_gid=engine_key_gid(os.environ.get("OPENWAF_ENGINE_KEY_GID", "")),  # not stripped
             engine_url=_env("OPENWAF_ENGINE_URL", "http://openwaf-engine:8080"),
             key_rotation_grace=max(MIN_KEY_ROTATION_GRACE, float(_env("OPENWAF_KEY_ROTATION_GRACE", "300"))),
             api_actor_header=_env("OPENWAF_API_ACTOR_HEADER"),

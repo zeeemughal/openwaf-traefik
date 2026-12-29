@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format is based on
   `POST /api/update/check` and the MCP tool `update_check`. At most one request a minute (GitHub's limit for
   unauthenticated requests is per IP address); nothing is sent with `update_check: false`. The notice now shows the
   upgrade command.
+- **`OPENWAF_ENGINE_KEY_GID`:** Traefik running as a non-root user can read the engine key: the backend (and
+  `deploy/engine-key.sh`) give the key file that group and mode `0640`. See the engine key guide.
 
 ## [0.1.6] - 2026-12-28
 

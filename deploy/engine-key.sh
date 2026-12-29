@@ -15,6 +15,8 @@
 # Run as root (sudo) on a server: the key directory and file then belong to KEY_OWNER (default 999:999, the
 # backend's uid/gid - it reads, writes and rotates the key) with modes 755 / 600; Traefik, running as root, reads the
 # file. As another user nothing is chowned (fine for a backend-less engine or a test setup).
+# OPENWAF_ENGINE_KEY_GID=<gid> (Traefik as a non-root user in that group, as for the backend): the key file gets that
+# group and mode 640 instead of 600 (as another user than root: chgrp, which needs membership of the group).
 # The key is never printed. Requirements: sh, head, base64, tr, sed, sha1sum (or shasum).
 set -eu
 
@@ -22,6 +24,16 @@ dir=${1:?usage: engine-key.sh KEY_DIR [RULES_DIR]}
 rules=${2:-}
 key_file="$dir/engine-key"
 owner=${KEY_OWNER:-999:999}
+gid=${OPENWAF_ENGINE_KEY_GID:-}
+mode=600
+if [ -n "$gid" ]; then
+  case $gid in *[!0-9]* | 0*) gid=bad ;; esac
+  if [ "$gid" = bad ] || [ "${#gid}" -gt 10 ] || [ "$gid" -gt 2147483647 ]; then
+    echo "OPENWAF_ENGINE_KEY_GID must be a numeric group id 1-2147483647, got '$OPENWAF_ENGINE_KEY_GID'" >&2
+    exit 1
+  fi
+  mode=640
+fi
 
 umask 077
 mkdir -p "$dir"
@@ -41,10 +53,16 @@ if [ "$(printf '%s\n' "$key" | wc -l | tr -d ' ')" != 1 ] || ! printf '%s' "$key
   exit 1
 fi
 if [ "$(id -u)" = 0 ]; then
+  chmod 600 "$key_file" # first: no other group can read it while the owner and group change
   chown "$owner" "$dir" "$key_file"
+  [ -z "$gid" ] || chgrp "$gid" "$key_file"
   chmod 755 "$dir"
-  chmod 600 "$key_file"
-  echo "key directory and file owned by $owner (the backend), modes 755 / 600"
+  chmod "$mode" "$key_file"
+  echo "key directory and file owned by $owner (the backend)${gid:+, file group $gid}, modes 755 / $mode"
+elif [ -n "$gid" ]; then
+  chgrp "$gid" "$key_file"
+  chmod 640 "$key_file"
+  echo "key file group $gid, mode 640"
 fi
 
 [ -n "$rules" ] || exit 0

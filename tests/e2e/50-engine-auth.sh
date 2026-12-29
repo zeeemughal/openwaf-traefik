@@ -69,8 +69,8 @@ engine_healthy() { # the image's healthcheck calls /healthz without a key: it ge
 check "the engine stays healthy (the image's healthcheck has no key)" engine_healthy
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
-check "the key file belongs to the backend (engine-key.sh as root): 999 600" \
-  test "$(dc exec -T backend stat -c '%u %a' /engine-key/engine-key | tr -d '\r')" = "999 600"
+check "the key file belongs to the backend, group $KEY_GID (engine-key.sh as root, OPENWAF_ENGINE_KEY_GID): 999 $KEY_GID 640" \
+  test "$(dc exec -T backend stat -c '%u %g %a' /engine-key/engine-key | tr -d '\r')" = "999 $KEY_GID 640"
 
 echo "== engine authentication in monitor mode and for sites switched off (the refusal is the first rule, always)"
 mode_case() { # NAME OPENWAF_YML_LINES - forged requests under a rate rule with a penalty, in that mode
@@ -358,4 +358,12 @@ check "the new key works, the previous one is refused" sh -c "
   test \"\$(docker compose exec -T traefik wget -q -S -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $old_key' http://waf:8080/ 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2)\" = 511"
 check "openwaf status: no rotation in progress any more" sh -c \
   "docker compose exec -T backend openwaf status | grep -q '^engine key: set$'"
+# OPENWAF_ENGINE_KEY_GID (Traefik as a non-root user): the rotated key file is 0640 in group KEY_GID - a non-root
+# user in that group reads it, one outside it does not
+key_as() { as_root --user "$1" -v "$PWD/run/dynamic/openwaf:/k:ro" helper cat /k/engine-key 2>/dev/null | tr -d '\r\n'; }
+check "a non-root user in group $KEY_GID reads the rotated key" test "$(key_as "65532:$KEY_GID")" = "$new_key"
+check "a non-root user outside that group cannot read it" \
+  sh -c "! docker compose run --rm --no-deps -T --user 65532:65532 -v '$PWD/run/dynamic/openwaf:/k:ro' helper cat /k/engine-key >/dev/null 2>&1"
+check "openwaf status: no warning about the key file's group" sh -c \
+  "! docker compose exec -T backend openwaf status | grep -q 'not group $KEY_GID'"
 ENGINE_KEY=$new_key

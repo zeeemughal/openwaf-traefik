@@ -559,7 +559,7 @@ class Service:
                     f"the engine key file {path} is not a valid key (32-128 characters A-Z a-z 0-9 _ -) - fix it, "
                     "or replace it with `openwaf key --rotate`"
                 )
-            enginekey.create(path)
+            enginekey.create(path, self.settings.engine_key_gid)
             log.warning("engine key created in %s - Traefik reads it with the plugin option engineKeyFile", path)
         state = enginekey.rotation(self.settings.state_dir)
         if state and time.time() - state["since"] >= self.settings.key_rotation_grace:
@@ -756,7 +756,8 @@ class Service:
         return str(enginekey.rotation(self.settings.state_dir).get("previous_sha1", ""))
 
     def _key_warnings(self) -> list[str]:
-        """Engine key problems for `status`: no key yet, an invalid key file, an overdue rotation."""
+        """Engine key problems for `status`: no key yet, an invalid key file, the wrong group / mode for
+        OPENWAF_ENGINE_KEY_GID, an overdue rotation."""
         path = self.settings.engine_key_file
         out = []
         if not self.engine_key_sha1():
@@ -765,6 +766,8 @@ class Service:
                 f"engine key {path} {what}: the engine refuses every request (the plugin answers its errorStatus, "
                 "or lets requests through uninspected with failOpen) - `openwaf apply` creates it"
             )
+        if problem := enginekey.access_problem(path, self.settings.engine_key_gid):
+            out.append(problem)
         rotation = enginekey.rotation(self.settings.state_dir)
         if rotation and time.time() - rotation["since"] >= self.settings.key_rotation_grace:
             out.append(
@@ -1773,7 +1776,7 @@ class Service:
             key = enginekey.new_key()
             result.update({"created": not current, "rotated": bool(current)})
             try:
-                tmp = enginekey.write_temp(path, key)
+                tmp = enginekey.write_temp(path, key, self.settings.engine_key_gid)
             except OSError as error:
                 result["error"] = f"cannot write the engine key next to {path}: {error} - nothing was changed"
             else:
