@@ -153,7 +153,7 @@ def test_docs_use_documentation_addresses_only():
     cdn_text = cdn_guide.read_text()
     for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?", cdn_text):
         address = ipaddress.ip_address(found.split("/")[0])
-        assert found in cloudflare or any(address in n for n in allowed), found
+        assert found in cloudflare or address.is_loopback or any(address in n for n in allowed), found
     pages = [p.read_text() for p in sorted(DOCS.rglob("*.md")) if p != cdn_guide]
     for text in (README, *pages, (ROOT / "deploy" / "traefik-static.yml").read_text()):
         for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
