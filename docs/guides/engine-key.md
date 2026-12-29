@@ -12,7 +12,7 @@ You set it up once, in the quick start ([Dokploy](../getting-started/dokploy.md)
 
 | Part | What it is |
 |---|---|
-| **The key file** | A file named `engine-key` in a folder of its own **inside Traefik's dynamic configuration directory**, e.g. `/etc/dokploy/traefik/dynamic/openwaf/engine-key` on Dokploy. Owned by uid 999 (the backend), mode `0600`. Traefik ignores it as configuration (it loads only `.yml`, `.yaml` and `.toml` files). |
+| **The key file** | A file named `engine-key` in a folder of its own **inside Traefik's dynamic configuration directory**, e.g. `/etc/dokploy/traefik/dynamic/openwaf/engine-key` on Dokploy. Owned by uid 999 (the backend), mode `0600` (`0640` with [`OPENWAF_ENGINE_KEY_GID`](#traefik-as-a-non-root-user)). Traefik ignores it as configuration (it loads only `.yml`, `.yaml` and `.toml` files). |
 | **`OPENWAF_KEY_DIR`** in `deploy/.env` | That folder on the host. Required: `docker compose` refuses to start the backend without it. The backend mounts only this folder (at `/engine-key`), never the whole dynamic directory. |
 | **`engineKeyFile`** in the middleware | The same file **as the Traefik container sees it**. The plugin reads the key from it (and re-reads it within 2 seconds when it changes). |
 
@@ -84,10 +84,30 @@ Traefik's log then shows `engine authentication failed`. Typical causes:
 | Cause | Fix |
 |---|---|
 | `engineKeyFile` points to the wrong path | Use the path inside the Traefik container (`docker inspect <traefik> --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`). |
-| Traefik cannot read the folder or file | `chmod 755` on the folder; the file stays `0600`, owned by 999 (Traefik runs as root and reads it). |
+| Traefik cannot read the folder or file | `chmod 755` on the folder; the file stays `0600`, owned by 999 (Traefik running as root reads it). Traefik as a non-root user: see [below](#traefik-as-a-non-root-user). |
 | No `openwaf apply` yet | `docker exec openwaf-backend openwaf apply`. |
 | An old plugin (the catalog plugin **v0.1.0**, or a plugin copied before 0.1.0) | It sends no key. Visitors then see the engine's `511` passed on. Use the catalog plugin v0.2.0 or this repository's plugin. |
 | `engineKey: <key>` still in the middleware | The inline option was removed; the plugin refuses the middleware. Replace it with `engineKeyFile`. |
+
+## Traefik as a non-root user
+
+By default only root (and the backend, uid 999) can read the key file. If your Traefik runs as another user (for
+example `user: 65532:65532` with `cap_drop: [ALL]`), give the key file a group of its own:
+
+1. Pick a numeric group id that nothing else uses, e.g. `4242`. Everything in that group can read the key.
+2. In `deploy/.env`: `OPENWAF_ENGINE_KEY_GID=4242`. The compose file adds the backend to that group (`group_add`),
+   so it can give the key file that group; the file is then mode `0640`.
+3. In Traefik's compose file: `group_add: ["4242"]` on the Traefik service.
+4. The folder stays `chmod 755`, owned by 999, as above.
+
+```sh
+docker compose --profile backend up -d               # the backend with the new setting
+docker exec openwaf-backend openwaf key --rotate     # writes the key file again: group 4242, mode 0640
+```
+
+A key file written before the setting keeps `0600` until the next `openwaf key --rotate` (`openwaf status` warns
+about it). A value that is not a number from 1 to 2147483647 stops the backend's commands with an error. Engine
+without the backend: `sudo OPENWAF_ENGINE_KEY_GID=4242 deploy/engine-key.sh ...`.
 
 ## Rotate the key
 
@@ -111,7 +131,7 @@ sudo deploy/engine-key.sh /etc/dokploy/traefik/dynamic/openwaf deploy/data/rules
 ```
 
 It creates `engine-key` (if missing) and writes the key's SHA-1 to `openwaf-gate.conf` in the rules directory. Run
-with `sudo`, it sets the owner 999:999 and the modes 755 / 600. Until the gate file exists, the engine refuses every
+with `sudo`, it sets the owner 999:999 and the modes 755 / 600 (640 and the group with `OPENWAF_ENGINE_KEY_GID`). Until the gate file exists, the engine refuses every
 request.
 
 ## How it works, in plain words
@@ -130,7 +150,7 @@ check off. This also holds in monitor mode and for sites switched `off`.
 
 What it does **not** protect against: whoever can write the rules directory (`deploy/data/rules`: the backend
 container and the server's admins) can change the gate file, and whoever can read the key file (root, the Traefik
-and backend containers) can use the key. On Dokploy, every app's routes are files in the dynamic directory: a user
+and backend containers, and the group of `OPENWAF_ENGINE_KEY_GID` if set) can use the key. On Dokploy, every app's routes are files in the dynamic directory: a user
 who may edit those files could add a middleware that sends the key to a server of their own - give that permission
 only to people you would trust with the key. Details: [Security model](../architecture/security-model.md#engine-key).
 

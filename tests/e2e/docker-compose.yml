@@ -160,6 +160,7 @@ services:
       - OPENWAF_TEST_HOST=app.localhost
       - OPENWAF_COLLECT_INTERVAL=3
       - OPENWAF_ENGINE_KEY_FILE=/engine-key/engine-key   # = engineKeyFile of waf@file, as Traefik sees it (lib.sh)
+      - OPENWAF_ENGINE_KEY_GID=4242   # the key file 0640, group 4242: a non-root Traefik in that group reads it (lib.sh KEY_GID)
       - OPENWAF_KEY_ROTATION_GRACE=10
       - OPENWAF_ENGINE_URL=http://waf:8080   # the authentication check after every apply
     volumes:
@@ -168,5 +169,6 @@ services:
       - ./run/rules:/rules
       - ./run/status:/status:ro
       - ./run/logs:/var/log/modsec
+    group_add: ["4242"]   # OPENWAF_ENGINE_KEY_GID: the backend may give the key file that group
 volumes:
   backend-data:

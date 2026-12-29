@@ -358,4 +358,11 @@ check "the new key works, the previous one is refused" sh -c "
   test \"\$(docker compose exec -T traefik wget -q -S -O /dev/null --header 'Host: $A' --header 'X-OpenWAF-Key: $old_key' http://waf:8080/ 2>&1 | grep -o 'HTTP/1\.[01] [0-9]*' | tail -1 | cut -d' ' -f2)\" = 511"
 check "openwaf status: no rotation in progress any more" sh -c \
   "docker compose exec -T backend openwaf status | grep -q '^engine key: set$'"
+# OPENWAF_ENGINE_KEY_GID (Traefik as a non-root user): the rotated key file is 0640 in group KEY_GID - a non-root
+# user in that group reads it, one outside it does not
+key_as() { as_root --user "$1" -v "$PWD/run/dynamic/openwaf:/k:ro" helper cat /k/engine-key 2>/dev/null | tr -d '\r\n'; }
+check "a non-root user in group $KEY_GID reads the rotated key" test "$(key_as "65532:$KEY_GID")" = "$new_key"
+check "a non-root user outside that group cannot read it" test -z "$(key_as 65532:65532)"
+check "openwaf status: no warning about the key file's group" sh -c \
+  "! docker compose exec -T backend openwaf status | grep -q 'not group $KEY_GID'"
 ENGINE_KEY=$new_key

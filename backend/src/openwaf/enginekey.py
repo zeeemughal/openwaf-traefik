@@ -71,24 +71,39 @@ def new_key() -> str:
     return secrets.token_urlsafe(32)  # 43 characters, 256 bits
 
 
-def write_temp(path: str, key: str) -> str:
-    """Write `key` to a new temp file (0600, unique name) next to `path`; returns its name (os.replace it to store)."""
+def write_temp(path: str, key: str, gid: int | None = None) -> str:
+    """Write `key` to a new temp file next to `path` (unique name); returns its name (os.replace it to store). Mode
+    0600; with `gid` (OPENWAF_ENGINE_KEY_GID, Traefik running as a non-root user in that group) group `gid` and mode
+    0640. Setting the group needs the backend to be in it (compose `group_add`); if it is not, nothing is written."""
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".engine-key-", dir=directory)  # 0600
     try:
+        if gid is not None:
+            try:
+                os.fchown(fd, -1, gid)
+            except PermissionError as error:
+                raise PermissionError(
+                    error.errno,
+                    f"cannot give the engine key file the group {gid} (OPENWAF_ENGINE_KEY_GID): the backend is not "
+                    f"in that group - add `group_add: [\"{gid}\"]` to the backend in the compose file",
+                ) from error
+            os.fchmod(fd, 0o640)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
             f.write(key + "\n")
     except BaseException:
+        if fd >= 0:
+            os.close(fd)
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
     return tmp
 
 
-def write(path: str, key: str) -> None:
-    """Store `key` (0600, atomically)."""
-    tmp = write_temp(path, key)
+def write(path: str, key: str, gid: int | None = None) -> None:
+    """Store `key` atomically (mode and group: write_temp)."""
+    tmp = write_temp(path, key, gid)
     try:
         os.replace(tmp, path)
     except BaseException:
@@ -97,11 +112,29 @@ def write(path: str, key: str) -> None:
         raise
 
 
-def create(path: str) -> str:
+def create(path: str, gid: int | None = None) -> str:
     """Write a new random key and return it."""
     key = new_key()
-    write(path, key)
+    write(path, key, gid)
     return key
+
+
+def access_problem(path: str, gid: int | None) -> str:
+    """What `status` reports when the key file's group / mode is not what OPENWAF_ENGINE_KEY_GID asks for ("" =
+    fine, no file, or the variable is unset: the mode is then not checked, as before)."""
+    if gid is None:
+        return ""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ""
+    if st.st_gid == gid and st.st_mode & 0o777 == 0o640:
+        return ""
+    return (
+        f"engine key {path} has group {st.st_gid}, mode {st.st_mode & 0o777:04o}, not group {gid}, mode 0640 "
+        "(OPENWAF_ENGINE_KEY_GID): a Traefik running in that group cannot read it - `openwaf key --rotate` "
+        "writes it again"
+    )
 
 
 def digest(key: str) -> str:

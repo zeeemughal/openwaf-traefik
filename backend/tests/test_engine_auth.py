@@ -309,6 +309,92 @@ def test_status_warns_about_inline_keys_and_missing_key_files(basic_config, monk
     assert not any(key in w for w in warnings)
 
 
+# ---------------------------------------------------------------- OPENWAF_ENGINE_KEY_GID (Traefik as a non-root user)
+def mode_of(path):
+    return os.stat(path).st_mode & 0o777
+
+
+@pytest.fixture
+def fchown_calls(monkeypatch):
+    """The real os.fchown, recorded (the test's own group: always allowed, also as an unprivileged user)."""
+    calls, real = [], os.fchown
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: (calls.append((uid, gid)), real(fd, uid, gid))[1])
+    return calls
+
+
+def test_the_key_is_0600_without_a_group(tmp_path, fchown_calls):
+    path = str(tmp_path / "engine-key")
+    enginekey.create(path)
+    assert mode_of(path) == 0o600 and fchown_calls == []
+    assert enginekey.access_problem(path, None) == ""
+
+
+def test_with_a_group_the_key_is_0640_and_in_that_group(tmp_path, fchown_calls):
+    path, gid = str(tmp_path / "engine-key"), os.getgid()
+    enginekey.create(path, gid)
+    assert mode_of(path) == 0o640 and os.stat(path).st_gid == gid and fchown_calls == [(-1, gid)]
+    assert enginekey.access_problem(path, gid) == ""
+
+
+def test_a_group_the_backend_is_not_in_writes_nothing(tmp_path, monkeypatch):
+    path = str(tmp_path / "engine-key")
+    enginekey.write(path, KEY)
+
+    def refused(fd, uid, gid):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "fchown", refused)
+    with pytest.raises(PermissionError, match=r'group_add: \["4242"\]'):
+        enginekey.write(path, OLD, 4242)
+    assert enginekey.read(path) == KEY and os.listdir(tmp_path) == ["engine-key"]  # no temp file left
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1_0", "+5", "1e3", "2147483648", "99999999999", " 1 2 "])
+def test_an_invalid_group_is_an_error(monkeypatch, value):
+    monkeypatch.setenv("OPENWAF_ENGINE_KEY_GID", value)
+    with pytest.raises(ValueError, match="OPENWAF_ENGINE_KEY_GID must be a numeric group id"):
+        Settings.from_env()
+
+
+def test_the_group_setting(monkeypatch):
+    for value, expected in (("", None), (" 65532 ", 65532), ("1", 1), ("2147483647", 2**31 - 1)):
+        monkeypatch.setenv("OPENWAF_ENGINE_KEY_GID", value)
+        assert Settings.from_env().engine_key_gid == expected
+
+
+def test_the_cli_reports_an_invalid_group(settings, monkeypatch, capsys):
+    from openwaf import cli
+
+    monkeypatch.setenv("OPENWAF_ENGINE_KEY_GID", "docker")
+    assert cli.main(["status"]) == 1
+    assert "OPENWAF_ENGINE_KEY_GID must be a numeric group id" in capsys.readouterr().err
+
+
+def test_create_and_rotation_keep_the_group(basic_config, watcher, fchown_calls):
+    gid = os.getgid()
+    basic_config.engine_key_gid = gid
+    os.remove(basic_config.engine_key_file)
+    svc(basic_config).apply()  # creates the key
+    path = basic_config.engine_key_file
+    assert mode_of(path) == 0o640 and os.stat(path).st_gid == gid
+    old = enginekey.read(path)
+    assert svc(basic_config).engine_key(new=True)["rotated"]
+    assert enginekey.read(path) != old and mode_of(path) == 0o640 and os.stat(path).st_gid == gid
+    assert fchown_calls == [(-1, gid), (-1, gid)]
+    assert not any("engine key" in w for w in svc(basic_config).status()["warnings"])
+
+
+def test_status_reports_a_key_written_before_the_group_was_set(basic_config, watcher):
+    svc(basic_config).apply()
+    assert mode_of(basic_config.engine_key_file) == 0o600
+    basic_config.engine_key_gid = os.getgid()
+    warnings = svc(basic_config).status()["warnings"]
+    assert any("mode 0600, not group" in w and "openwaf key --rotate" in w for w in warnings)
+    svc(basic_config).engine_key(new=True)
+    assert mode_of(basic_config.engine_key_file) == 0o640
+    assert not any("not group" in w for w in svc(basic_config).status()["warnings"])
+
+
 # ---------------------------------------------------------------- engine-only bootstrap (deploy/engine-key.sh)
 @pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
 def test_engine_key_script_writes_the_generated_gate(tmp_path):
@@ -330,6 +416,21 @@ def test_engine_key_script_writes_the_generated_gate(tmp_path):
     subprocess.run(["sh", script, str(tmp_path / "openwaf"), str(rules)], capture_output=True, check=True)
     assert enginekey.read(str(tmp_path / "openwaf" / "engine-key")) == key  # kept
     assert (rules / generator.GATE).read_text() == written
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_engine_key_script_with_a_group(tmp_path):
+    script, key_dir = str(ROOT / "deploy" / "engine-key.sh"), tmp_path / "openwaf"
+    gid = os.getgid()
+    env = {**os.environ, "OPENWAF_ENGINE_KEY_GID": str(gid)}
+    if gid and os.geteuid():  # as root the script chowns to 999 (not this test's business)
+        subprocess.run(["sh", script, str(key_dir)], capture_output=True, check=True, env=env)
+        assert mode_of(key_dir / "engine-key") == 0o640 and (key_dir / "engine-key").stat().st_gid == gid
+    for bad in ("0", "abc", "2147483648", "-5"):
+        run = subprocess.run(["sh", script, str(tmp_path / bad)], capture_output=True, text=True,
+                             env={**env, "OPENWAF_ENGINE_KEY_GID": bad})  # fmt: skip
+        assert run.returncode == 1 and "must be a numeric group id" in run.stderr
+        assert not (tmp_path / bad).exists()  # checked before anything is written
 
 
 # ---------------------------------------------------------------- custom rules cannot touch OpenWAF's rules (#18)

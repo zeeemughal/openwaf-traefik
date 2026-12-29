@@ -63,6 +63,7 @@ Used by `deploy/docker-compose.yml` itself, not by the backend:
 | `OPENWAF_MCP_ALLOWED_HOSTS` | – | Comma-separated `Host` values accepted by MCP over HTTP (DNS-rebinding protection when not on localhost). |
 | `OPENWAF_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 | `OPENWAF_ENGINE_KEY_FILE` | `$OPENWAF_DATA/engine-key` (`deploy/docker-compose.yml`: `/engine-key/engine-key`) | The engine key file, created by the first `openwaf apply` / `openwaf key` (0600). Traefik reads the same file (`engineKeyFile`): it must be in a directory Traefik mounts too - see [Engine key](../guides/engine-key.md). |
+| `OPENWAF_ENGINE_KEY_GID` | – (0600) | Numeric group id (1-2147483647) for the engine key file: the backend gives the file this group and mode 0640, so a Traefik running as a non-root user in that group can read it. `deploy/docker-compose.yml` adds the backend to the group. See [Traefik as a non-root user](../guides/engine-key.md#traefik-as-a-non-root-user). |
 | `OPENWAF_ENGINE_URL` | `http://openwaf-engine:8080` | The engine as the backend reaches it. After every apply the backend sends a request without the engine key (it must get 511) and one with it (it must not); otherwise the apply is rolled back. `openwaf status` repeats the check (`engine auth: enforced`). |
 | `OPENWAF_KEY_ROTATION_GRACE` | `300` | Seconds the previous key stays accepted after `openwaf key --rotate` (at least 10; the plugin re-reads the file every 2 s). The first apply after that drops it; `openwaf serve` applies on its own. |
 

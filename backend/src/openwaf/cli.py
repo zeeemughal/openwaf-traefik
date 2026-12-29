@@ -1115,7 +1115,11 @@ def subcommands(parser: argparse.ArgumentParser | None = None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    service = Service(interface="cli", actor=os.environ.get("USER", ""))
+    try:
+        service = Service(interface="cli", actor=os.environ.get("USER", ""))
+    except ValueError as error:  # an invalid setting (environment variable)
+        print("ERROR: " + str(error), file=sys.stderr)
+        return 1
     configure_logging(service.settings.log_level)
     try:
         return int(args.handler(service, args) or 0)

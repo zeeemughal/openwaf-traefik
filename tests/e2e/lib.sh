@@ -10,6 +10,7 @@ BARE=http://127.0.0.1:8001        # entrypoint without WAF (comparison only)
 SQLI_QS="?id=1%27%20UNION%20SELECT%20password%20FROM%20users--"
 TOKEN=e2e-test-token-not-a-secret-0123456789  # REST API token of the e2e backend (test only)
 ENGINE_KEY=e2e-engine-key-not-a-secret-0123456789  # run/dynamic/openwaf/engine-key: engineKeyFile of waf@file (test only)
+KEY_GID=4242  # OPENWAF_ENGINE_KEY_GID of the backend (docker-compose.yml): Traefik as a non-root user in this group
 WRONG_KEY=e2e-wrong-engine-key-not-a-secret-0123456  # run/dynamic/wrongkey/engine-key (waf-wrongkey@file)
 : "${pass:=0}" "${fail:=0}"
 
@@ -77,8 +78,9 @@ stack_up() { # fresh run dirs, start the stack, wait until the WAF blocks an att
   chmod -R a+rwX run # shared run dirs (engine uid 999, backend uid 999, this user) - the key dir is set up below
   # the engine key in a subdirectory of Traefik's dynamic configuration dir (the plugin's engineKeyFile; the backend
   # mounts only that subdirectory), and its digest in the engine's initial rules: the documented engine-only setup,
-  # run as root (sudo on a server) - the key dir and file then belong to the backend (999:999, 755 / 600)
-  as_root -v "$PWD/run:/e2e" -v "$PWD/../../deploy/engine-key.sh:/engine-key.sh:ro" helper \
+  # run as root (sudo on a server) - the key dir and file then belong to the backend (999:999, 755 / 640, file group
+  # KEY_GID: OPENWAF_ENGINE_KEY_GID as for the backend)
+  as_root -e OPENWAF_ENGINE_KEY_GID=$KEY_GID -v "$PWD/run:/e2e" -v "$PWD/../../deploy/engine-key.sh:/engine-key.sh:ro" helper \
     sh /engine-key.sh /e2e/dynamic/openwaf /e2e/rules >/dev/null || { echo "engine-key.sh failed"; exit 1; }
   local out
   out=$(dc up -d --build --quiet-pull 2>&1) || { echo "compose up failed:"; echo "$out" | tail -40; dc logs --tail 50; exit 1; }
