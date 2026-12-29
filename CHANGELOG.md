@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-30
+
+### Upgrade notes
+- **From 0.1.7 on, `deploy/upgrade.sh` upgrades** (`cd <checkout>/deploy && sudo ./upgrade.sh vX.Y.Z`, see Added).
+  A checkout of 0.1.6 or older does not have the script yet: for this upgrade, run the copy from the `v0.1.7` tag
+  in `<checkout>/deploy` (`sudo` for the `git` commands if the checkout belongs to root), as the upgrade guide shows:
+  `git fetch --tags`, then
+  `script=$(mktemp) && git show v0.1.7:deploy/upgrade.sh > "$script" && sudo sh "$script" v0.1.7; rm -f "$script"`.
+  Or use the manual steps once. Coming from a much older version, read the upgrade notes of every version in between
+  first.
+- **Traefik as a non-root user:** the new optional `OPENWAF_ENGINE_KEY_GID` in `deploy/.env` gives the engine key
+  file that group and mode `0640`. After setting it, add the group to the Traefik service, re-create the backend
+  (`docker compose up -d`) and run `openwaf key --rotate`: a key file written before keeps `0600` until then
+  (`openwaf status` warns). See the engine key guide. Unset: no change.
+- **The backend service has `group_add`** in `deploy/docker-compose.yml`: the group of `OPENWAF_ENGINE_KEY_GID`,
+  default `999`, the backend's own group (no change).
+
 ### Added
 - **`deploy/upgrade.sh [vX.Y.Z]`:** the upgrade steps in one command, run on the host from the checkout
   (`cd <checkout>/deploy && sudo ./upgrade.sh v0.1.7`; without a version: the latest release the update check found).
@@ -15,13 +32,24 @@ All notable changes to this project are documented here. The format is based on
   newest 2 are kept after a successful upgrade), and validates `openwaf.yml` with the
   new backend image. Then `git checkout`, `pull` (or `--build`), `up -d`, the engine re-created when its files
   changed, `openwaf apply` and `openwaf status`. `--dry-run` prints the commands. The backend still has no Docker
-  access: it never runs the script.
+  access: it never runs the script (#98).
 - **Check now** for the update notice: web UI (Overview banner and Settings → Updates), `openwaf update-check`,
   `POST /api/update/check` and the MCP tool `update_check`. At most one request a minute (GitHub's limit for
   unauthenticated requests is per IP address); nothing is sent with `update_check: false`. The notice now shows the
-  upgrade command.
+  upgrade command (#98).
 - **`OPENWAF_ENGINE_KEY_GID`:** Traefik running as a non-root user can read the engine key: the backend (and
-  `deploy/engine-key.sh`) give the key file that group and mode `0640`. See the engine key guide.
+  `deploy/engine-key.sh`) give the key file that group and mode `0640`. See the engine key guide (#99).
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.7` and `ghcr.io/zeeemughal/openwaf-ui:0.1.7`
+  (`deploy/docker-compose.yml`). **Engine image and `engine/` files unchanged:** `docker compose up -d` does not
+  re-create the engine (the compose file changed only for the backend - `OPENWAF_ENGINE_KEY_GID` and `group_add` - and the UI image tag;
+  the engine and allow services are unchanged).
+- **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.**
+- Release asset `openwaf-traefik-0.1.7.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.7`
+  for the released images, in a folder `openwaf-traefik-0.1.7/`, built by `tools/release-bundle.sh` from the tag.
+- Upgrade: `git checkout v0.1.7`, pull the images, `docker compose up -d`, `openwaf apply` (or the script from the
+  tag, see Upgrade notes) - see the upgrade guide. `openwaf.yml` is unchanged; rolling back to 0.1.6 needs no edits.
 
 ## [0.1.6] - 2026-12-28
 

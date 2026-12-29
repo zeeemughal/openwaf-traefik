@@ -10,8 +10,8 @@ configuration come from the Git repository: use the release tag, so they match t
 
 `openwaf serve` asks GitHub's API at most once a day whether a newer release exists. When there is one:
 
-- `openwaf status`: `update:     OpenWAF 0.1.7 is available (you run 0.1.6) - release notes https://github.com/...;
-  upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.7`
+- `openwaf status`: `update:     OpenWAF 0.1.8 is available (you run 0.1.7) - release notes https://github.com/...;
+  upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.8`
 - the REST API / MCP `status`: `update` (`enabled`, `current`, `latest`, `update_available`, `release_url`,
   `upgrade_command`, `checked_at`, `ok`, `error`),
 - the web UI: a banner on the Overview with the upgrade command. **Dismiss** hides it in that browser until a newer
@@ -37,8 +37,8 @@ again the next day.
 
 ```sh
 cd openwaf-traefik/deploy
-sudo ./upgrade.sh --dry-run v0.1.7     # optional: the checks, and the commands it would run
-sudo ./upgrade.sh v0.1.7               # without a version: the latest release the update check found
+sudo ./upgrade.sh --dry-run v0.1.8     # optional: the checks, and the commands it would run
+sudo ./upgrade.sh v0.1.8               # without a version: the latest release the update check found
 ```
 
 Before it changes anything it checks, and stops on the first problem:
@@ -65,7 +65,7 @@ The compose command: plain `docker compose` in `deploy/`, which reads `COMPOSE_F
 `deploy/.env` ([below](#use-the-same-compose-files-and-profiles-every-time)), or your own in `OPENWAF_COMPOSE`:
 
 ```sh
-sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.7
+sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.8
 ```
 
 The git commands run as the owner of the checkout (not as root). `sudo ./upgrade.sh` runs files of the checkout as
@@ -74,14 +74,17 @@ checkout)? Use the [steps](#steps).
 
 !!! note "Upgrading from 0.1.6 or older"
     A checkout of 0.1.6 or older does not have the script yet. Take it from the new release tag and run that copy
-    in `deploy/` (it upgrades the checkout of the current directory):
+    in `deploy/` of your checkout (it upgrades the checkout of the current directory). If the checkout belongs to
+    root, run the `git` commands with `sudo`:
 
     ```sh
-    cd openwaf-traefik/deploy
+    cd <checkout>/deploy
     git fetch --tags
-    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script"   # <tag>: the new release, e.g. v0.1.7
-    sudo sh "$script" <tag> && rm -f "$script"
+    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script" && sudo sh "$script" <tag>; rm -f "$script"   # <tag>: the new release, e.g. v0.1.7
     ```
+
+    With your own compose command, `OPENWAF_COMPOSE` goes after `sudo`: `sudo OPENWAF_COMPOSE="..." sh "$script" <tag>`.
+    Coming from a much older version, read the upgrade notes of every version in between first (below).
 
 ## Use the same compose files and profiles every time
 
@@ -137,7 +140,7 @@ By hand (what [the script](#upgrade-with-the-script) does):
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.6
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.7
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -205,6 +208,21 @@ docker exec openwaf-backend openwaf test
 
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
+
+## Upgrading from 0.1.6 to 0.1.7
+
+The [steps](#steps) as usual: `git checkout v0.1.7`, `wafc pull`, `wafc up -d`, `openwaf apply`. 0.1.6 does not have
+`deploy/upgrade.sh` yet; to use it for this upgrade, run the copy from the tag
+([Upgrading from 0.1.6 or older](#upgrade-with-the-script)). The engine image and the engine's files are unchanged,
+so `up -d` does not re-create the engine and the `--force-recreate` line is not needed. The Traefik plugin is
+unchanged: no plugin update or Traefik restart.
+
+- **`OPENWAF_ENGINE_KEY_GID`** (optional, new): for a Traefik that runs as a non-root user. After setting it, add the group to
+  Traefik, re-create the backend (`wafc up -d`) and run `openwaf key --rotate` ([Engine key](../guides/engine-key.md#traefik-as-a-non-root-user)). Unset: no change.
+- **The backend service has `group_add`**: the group of `OPENWAF_ENGINE_KEY_GID`, by default `999`, the backend's
+  own group (no change).
+
+Rolling back to 0.1.6 needs no edits to `openwaf.yml`.
 
 ## Upgrading from 0.1.5 to 0.1.6
 
@@ -377,7 +395,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.6` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.7` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
@@ -409,6 +427,13 @@ Other changes in 0.1.0:
 - The engine's rate-limit counters always start from zero when the engine container restarts.
 
 ## Roll back
+
+!!! note "Back to 0.1.6 from 0.1.7"
+    `openwaf.yml` needs no edits, and 0.1.6 ignores `data/upgrade-backups/`. With `OPENWAF_ENGINE_KEY_GID`: the key
+    file keeps its group and mode `0640` until 0.1.6 writes it again (`openwaf key --rotate`, or 0.1.6's
+    `sudo ./engine-key.sh`); then it is `0600`, and a Traefik that runs as a non-root user can no longer read it.
+    After the rotation's grace period the engine refuses the plugin's requests (`errorStatus`, or uninspected with
+    `failOpen`). Do not rotate the key while you run 0.1.6 with a non-root Traefik.
 
 !!! note "Back to 0.1.5 from 0.1.6"
     `openwaf.yml` needs no edits. 0.1.5's `openwaf apply` rewrites `openwaf.yml` once: it writes a `collection` into
