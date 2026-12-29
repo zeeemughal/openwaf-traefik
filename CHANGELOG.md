@@ -10,8 +10,11 @@ All notable changes to this project are documented here. The format is based on
 ### Upgrade notes
 - **From 0.1.7 on, `deploy/upgrade.sh` upgrades** (`cd <checkout>/deploy && sudo ./upgrade.sh vX.Y.Z`, see Added).
   A checkout of 0.1.6 or older does not have the script yet: for this upgrade, run the copy from the `v0.1.7` tag
-  (`git fetch --tags`, then `git show v0.1.7:deploy/upgrade.sh` into a temporary file and run it with `sudo sh` in
-  `deploy/`, as the upgrade guide shows), or use the manual steps once.
+  in `<checkout>/deploy` (`sudo` for the `git` commands if the checkout belongs to root), as the upgrade guide shows:
+  `git fetch --tags`, then
+  `script=$(mktemp) && git show v0.1.7:deploy/upgrade.sh > "$script" && sudo sh "$script" v0.1.7; rm -f "$script"`.
+  Or use the manual steps once. Coming from a much older version, read the upgrade notes of every version in between
+  first.
 - **Traefik as a non-root user:** the new optional `OPENWAF_ENGINE_KEY_GID` in `deploy/.env` gives the engine key
   file that group and mode `0640`. After setting it, add the group to the Traefik service, re-create the backend
   (`docker compose up -d`) and run `openwaf key --rotate`: a key file written before keeps `0600` until then
@@ -40,7 +43,8 @@ All notable changes to this project are documented here. The format is based on
 ### Release
 - Images `ghcr.io/zeeemughal/openwaf-backend:0.1.7` and `ghcr.io/zeeemughal/openwaf-ui:0.1.7`
   (`deploy/docker-compose.yml`). **Engine image and `engine/` files unchanged:** `docker compose up -d` does not
-  re-create the engine (the compose file changed only for the backend: `OPENWAF_ENGINE_KEY_GID` and `group_add`).
+  re-create the engine (the compose file changed only for the backend - `OPENWAF_ENGINE_KEY_GID` and `group_add` - and the UI image tag;
+  the engine and allow services are unchanged).
 - **Traefik plugin unchanged (catalog v0.2.0): no plugin update or Traefik restart needed.**
 - Release asset `openwaf-traefik-0.1.7.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.7`
   for the released images, in a folder `openwaf-traefik-0.1.7/`, built by `tools/release-bundle.sh` from the tag.

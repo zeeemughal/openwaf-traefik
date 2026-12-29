@@ -74,14 +74,17 @@ checkout)? Use the [steps](#steps).
 
 !!! note "Upgrading from 0.1.6 or older"
     A checkout of 0.1.6 or older does not have the script yet. Take it from the new release tag and run that copy
-    in `deploy/` (it upgrades the checkout of the current directory):
+    in `deploy/` of your checkout (it upgrades the checkout of the current directory). If the checkout belongs to
+    root, run the `git` commands with `sudo`:
 
     ```sh
-    cd openwaf-traefik/deploy
+    cd <checkout>/deploy
     git fetch --tags
-    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script"   # <tag>: the new release, e.g. v0.1.7
-    sudo sh "$script" <tag> && rm -f "$script"
+    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script" && sudo sh "$script" <tag>; rm -f "$script"   # <tag>: the new release, e.g. v0.1.7
     ```
+
+    With your own compose command, `OPENWAF_COMPOSE` goes after `sudo`: `sudo OPENWAF_COMPOSE="..." sh "$script" <tag>`.
+    Coming from a much older version, read the upgrade notes of every version in between first (below).
 
 ## Use the same compose files and profiles every time
 
@@ -427,8 +430,10 @@ Other changes in 0.1.0:
 
 !!! note "Back to 0.1.6 from 0.1.7"
     `openwaf.yml` needs no edits, and 0.1.6 ignores `data/upgrade-backups/`. With `OPENWAF_ENGINE_KEY_GID`: the key
-    file keeps its group and mode `0640` until 0.1.6 writes it again (`openwaf key --rotate`); then it is `0600`, and
-    a Traefik that runs as a non-root user can no longer read it.
+    file keeps its group and mode `0640` until 0.1.6 writes it again (`openwaf key --rotate`, or 0.1.6's
+    `sudo ./engine-key.sh`); then it is `0600`, and a Traefik that runs as a non-root user can no longer read it.
+    After the rotation's grace period the engine refuses the plugin's requests (`errorStatus`, or uninspected with
+    `failOpen`). Do not rotate the key while you run 0.1.6 with a non-root Traefik.
 
 !!! note "Back to 0.1.5 from 0.1.6"
     `openwaf.yml` needs no edits. 0.1.5's `openwaf apply` rewrites `openwaf.yml` once: it writes a `collection` into
