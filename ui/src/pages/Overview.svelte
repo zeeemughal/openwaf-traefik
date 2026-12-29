@@ -13,7 +13,7 @@
   import UpdateCheck from '../lib/components/UpdateCheck.svelte';
   import { fmtAgo, fmtNumber } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { UPGRADE_DOCS, dismissVersion, dismissedVersion, releaseLink, updateNotice } from '../lib/update';
+  import { dismissVersion, dismissedVersion, releaseLink, updateNotice } from '../lib/update';
 
   const PERIODS = [
     { hours: 1, label: 'Last hour' },
@@ -104,8 +104,7 @@
       </span>
     </div>
     <div class="upgrade">
-      Upgrade on the host in your OpenWAF checkout - see the
-      <a href={UPGRADE_DOCS} target="_blank" rel="noopener noreferrer">upgrade guide</a>:
+      Upgrade on the host, in your OpenWAF checkout:
       <code data-testid="upgrade-command">{update.command}</code>
     </div>
   </Notice>

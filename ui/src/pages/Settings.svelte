@@ -17,7 +17,7 @@
   import UpdateCheck from '../lib/components/UpdateCheck.svelte';
   import { fmtAgo, pretty, splitList } from '../lib/format';
   import { Resource, messageOf } from '../lib/resource.svelte';
-  import { UPGRADE_DOCS, releaseLink, updateNotice } from '../lib/update';
+  import { releaseLink, updateNotice } from '../lib/update';
 
   const config = new Resource(() => api.config());
   const status = new Resource(() => api.status());
@@ -240,10 +240,7 @@
         {/if}
       </p>
       {#if notice}
-        <p class="muted">
-          To upgrade, run this on the host in your OpenWAF checkout - see the
-          <a href={UPGRADE_DOCS} target="_blank" rel="noopener noreferrer">upgrade guide</a>:
-        </p>
+        <p class="muted">To upgrade, run this on the host, in your OpenWAF checkout (deploy/upgrade.sh):</p>
         <pre class="command" data-testid="upgrade-command">{notice.command}</pre>
       {/if}
     {/if}

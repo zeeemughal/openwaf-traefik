@@ -17,8 +17,6 @@ export function releaseLink(version: string): string | null {
   return isVersion(version) ? RELEASES + version : null;
 }
 
-export const UPGRADE_DOCS = 'https://zeeemughal.github.io/openwaf-traefik/operations/upgrade/';
-
 /** The host command that upgrades to `version` (the backend does not know where the checkout is). */
 export function upgradeCommand(version: string): string | null {
   return isVersion(version) ? `cd <checkout>/deploy && sudo ./upgrade.sh v${version}` : null;

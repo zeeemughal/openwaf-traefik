@@ -241,6 +241,7 @@ s = sqlite3.connect(sys.argv[1]); d = sqlite3.connect(sys.argv[2]); s.backup(d);
 }
 
 # a failure after the checkout: say how to go back (nothing is rolled back by itself)
+# shellcheck disable=SC2329 # run by the trap
 on_exit() {
   code=$?
   if [ "$changed" = 1 ] && [ "$code" != 0 ]; then
