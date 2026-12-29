@@ -143,7 +143,15 @@ def test_docs_use_documentation_addresses_only():
         ipaddress.ip_network(n)
         for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "10.0.1.0/24", "172.16.0.0/12")
     ]
-    pages = [p.read_text() for p in sorted(DOCS.rglob("*.md"))]
+    # the CDN guide shows Cloudflare's published ranges (https://www.cloudflare.com/ips/) as its example
+    cdn_guide = DOCS / "guides" / "behind-a-proxy.md"
+    cdn_text = cdn_guide.read_text()
+    cdn = [ipaddress.ip_network(n) for n in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}\b", cdn_text)]
+    assert ipaddress.ip_network("173.245.48.0/20") in cdn
+    for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", cdn_text):
+        address = ipaddress.ip_address(found)
+        assert any(address in n for n in allowed) or any(address == n.network_address for n in cdn), found
+    pages = [p.read_text() for p in sorted(DOCS.rglob("*.md")) if p != cdn_guide]
     for text in (README, *pages, (ROOT / "deploy" / "traefik-static.yml").read_text()):
         for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
             address = ipaddress.ip_address(found)

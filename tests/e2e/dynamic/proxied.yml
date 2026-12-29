@@ -19,4 +19,4 @@ http:
   services:
     proxied-app:
       loadBalancer:
-        servers: [{url: "http://app:80"}]
+        servers: [{url: "http://proxied-app:80"}]   # whoami (app), not grouped with the apps section's routes
