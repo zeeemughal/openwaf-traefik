@@ -36,7 +36,7 @@ case "$1" in
       *) printf '%s\n' $FAKE_RUNNING ;;
     esac ;;
   inspect)
-    if [ "$2" = "-f" ]; then echo "hash-${4#id-}"; else [ -n "${FAKE_BACKEND-1}" ]; fi ;;
+    if [ "$2" = "-f" ]; then echo "hash-${4#id-}"; else [ -n "${FAKE_BACKEND-1}" ] || exit 1; fi ;;
   exec)
     case "$*" in
       *update-check*) printf '{\n  "checked": true,\n  "update": {\n    "latest": "%s",\n    "ok": true\n  }\n}\n' \

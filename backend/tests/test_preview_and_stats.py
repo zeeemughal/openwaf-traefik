@@ -199,7 +199,7 @@ def test_apply_takes_the_preview_hash_too(client, basic_config, watcher):
 
 # ---------------------------------------------------------------- strict query parameters (review of #11, M2)
 CHANGES = {"POST", "PUT", "DELETE"}
-NOT_CHANGES = {"/api/validate", "/api/test"}  # POST, but change nothing
+NOT_CHANGES = {"/api/validate", "/api/test", "/api/update/check"}  # POST, but change nothing
 
 
 def _routes(app):
