@@ -97,12 +97,14 @@ example `user: 65532:65532` with `cap_drop: [ALL]`), give the key file a group o
 1. Pick a numeric group id that nothing else uses, e.g. `4242`. Everything in that group can read the key.
 2. In `deploy/.env`: `OPENWAF_ENGINE_KEY_GID=4242`. The compose file adds the backend to that group (`group_add`),
    so it can give the key file that group; the file is then mode `0640`.
-3. In Traefik's compose file: `group_add: ["4242"]` on the Traefik service.
+3. In Traefik's compose file: `group_add: ["4242"]` on the Traefik service, then re-create Traefik
+   (`docker compose up -d` in its directory) so it runs in the group.
 4. The folder stays `chmod 755`, owned by 999, as above.
 
 ```sh
 docker compose --profile backend up -d               # the backend with the new setting
 docker exec openwaf-backend openwaf key --rotate     # writes the key file again: group 4242, mode 0640
+docker exec <traefik container> test -r <engineKeyFile path> && echo "Traefik can read the key"
 ```
 
 A key file written before the setting keeps `0600` until the next `openwaf key --rotate` (`openwaf status` warns

@@ -69,8 +69,8 @@ engine_healthy() { # the image's healthcheck calls /healthz without a key: it ge
 check "the engine stays healthy (the image's healthcheck has no key)" engine_healthy
 backend_config openwaf.yml
 check "back to the e2e config" ow apply
-check "the key file belongs to the backend (engine-key.sh as root): 999 600" \
-  test "$(dc exec -T backend stat -c '%u %a' /engine-key/engine-key | tr -d '\r')" = "999 600"
+check "the key file belongs to the backend, group $KEY_GID (engine-key.sh as root, OPENWAF_ENGINE_KEY_GID): 999 $KEY_GID 640" \
+  test "$(dc exec -T backend stat -c '%u %g %a' /engine-key/engine-key | tr -d '\r')" = "999 $KEY_GID 640"
 
 echo "== engine authentication in monitor mode and for sites switched off (the refusal is the first rule, always)"
 mode_case() { # NAME OPENWAF_YML_LINES - forged requests under a rate rule with a penalty, in that mode

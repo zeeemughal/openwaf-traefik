@@ -159,6 +159,13 @@ def test_every_backend_variable_is_passed_on_by_the_compose_file():
         assert item.split("=", 1)[1].startswith("${"), item
 
 
+def test_the_backend_joins_the_engine_key_group():
+    """OPENWAF_ENGINE_KEY_GID: the backend must be in the group to give the key file to it; unset = its own gid 999."""
+    backend = compose("deploy/docker-compose.yml")["services"]["openwaf-backend"]
+    assert backend["group_add"] == ["${OPENWAF_ENGINE_KEY_GID:-999}"]
+    assert "OPENWAF_ENGINE_KEY_GID=${OPENWAF_ENGINE_KEY_GID:-}" in backend["environment"]
+
+
 def test_empty_variables_mean_the_default(monkeypatch):
     from openwaf.settings import Settings
 
