@@ -12,8 +12,13 @@ All notable changes to this project are documented here. The format is based on
   limits, IP lists, countries) and for the app. From any other peer, forwarded headers are ignored. An entry that is
   not an address stops the walk (the last trusted address is used); all entries trusted: the leftmost. Vendor headers
   are never read; `X-Forwarded-For` is passed on unchanged. Accepted only on inspecting file-provider middlewares; an
-  invalid entry stops the middleware from loading. Unset: no change. Guide: Behind a CDN or another proxy. The catalog
-  plugin gets the option with its next release.
+  invalid entry or a range wider than `/8` (IPv4) / `/16` (IPv6) stops the middleware from loading. Unset: no change.
+  Set it together with the entrypoint's `forwardedHeaders.trustedIPs`, and read the guide's notes on shared CDN
+  ranges. Guide: Behind a CDN or another proxy. The catalog plugin gets the option with its next release.
+
+### Changed
+- `engineKeyFile` (and `trustedProxies`) are refused on a middleware whose name does not end in `@file`, also on a
+  name without a provider.
 
 ## [0.1.7] - 2026-12-30
 

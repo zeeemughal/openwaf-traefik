@@ -103,6 +103,23 @@ func TestTrustedProxiesSetsRealIPForEngineAndApp(t *testing.T) {
 	}
 }
 
+func TestTrustedProxiesUnparseablePeerRemovesRealIP(t *testing.T) {
+	f := newFakeWAF(0)
+	defer f.srv.Close()
+	a := &headerApp{}
+	cfg := CreateConfig()
+	cfg.WafURL = f.srv.URL
+	cfg.TrustedProxies = testTrusted
+	r := httptest.NewRequest("GET", "http://site.test/", nil)
+	r.RemoteAddr = "not-an-address"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	r.Header.Set("X-Real-Ip", "203.0.113.2")
+	do(mw(t, cfg, a), r)
+	if got := f.hdr().Get("X-Real-Ip"); got != "" || a.realIP != "" {
+		t.Fatalf("engine got %q, app got %q", got, a.realIP)
+	}
+}
+
 func TestTrustedProxiesOnStaticSkipAndFailOpen(t *testing.T) {
 	a := &headerApp{}
 	cfg := CreateConfig()
@@ -147,7 +164,8 @@ func TestTrustedProxiesUnsetKeepsTraefiksRealIP(t *testing.T) {
 }
 
 func TestTrustedProxiesValidation(t *testing.T) {
-	ok := [][]string{{"173.245.48.0/20,2400:cb00::/32"}, {"10.0.0.1"}, {"2001:db8::1"}, {" 10.0.0.0/8 ", ""}}
+	ok := [][]string{{"173.245.48.0/20,2400:cb00::/32"}, {"10.0.0.1"}, {"2001:db8::1"}, {" 10.0.0.0/8 ", ""},
+		{"2001::/16"}}
 	for _, v := range ok {
 		cfg := CreateConfig()
 		cfg.WafURL = "http://waf"
@@ -156,7 +174,8 @@ func TestTrustedProxiesValidation(t *testing.T) {
 			t.Errorf("%v: %v", v, err)
 		}
 	}
-	for _, v := range [][]string{{"10.0.0.0/33"}, {"not-an-ip"}, {"10.0.0.0/8,bad"}, {"10.0.0.0/8", "fe80::1%eth0"}} {
+	for _, v := range [][]string{{"10.0.0.0/33"}, {"not-an-ip"}, {"10.0.0.0/8,bad"}, {"10.0.0.0/8", "fe80::1%eth0"},
+		{"0.0.0.0/0"}, {"::/0"}, {"10.0.0.0/7"}, {"2001::/15"}, {"[2001:db8::1]"}} {
 		cfg := CreateConfig()
 		cfg.WafURL = "http://waf"
 		cfg.TrustedProxies = v
@@ -168,8 +187,10 @@ func TestTrustedProxiesValidation(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.WafURL = "http://waf"
 	cfg.TrustedProxies = []string{"10.0.0.0/8"}
-	if _, err := New(context.Background(), &app{}, cfg, "waf-app@docker"); err == nil {
-		t.Error("trustedProxies accepted on a Docker-label middleware")
+	for _, name := range []string{"waf-app@docker", "waf", "waf@filex"} {
+		if _, err := New(context.Background(), &app{}, cfg, name); err == nil {
+			t.Errorf("trustedProxies accepted on %s", name)
+		}
 	}
 	cfg = CreateConfig()
 	cfg.SettingsOnly = true

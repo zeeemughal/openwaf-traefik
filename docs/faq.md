@@ -48,7 +48,9 @@ tests); do not add Traefik's `buffering` middleware to such routes.
 Yes. The OWASP rules do not depend on the client address, but the engine takes the visitor address from Traefik's
 `X-Real-Ip` header, and behind a CDN that is the CDN's address. Then IP lists, countries, networks and rate limits act
 on the CDN, not on the visitor. List the CDN's ranges in the plugin option `trustedProxies` and in the entrypoint's
-`forwardedHeaders.trustedIPs`: [Behind a CDN or another proxy](guides/behind-a-proxy.md). The end-to-end tests cover
+`forwardedHeaders.trustedIPs`, both at the same time: [Behind a CDN or another proxy](guides/behind-a-proxy.md).
+A CDN's ranges are shared by all of its customers, so also make sure only your own traffic reaches the server (a
+tunnel, or authenticated origin pulls with your own certificate) - the guide explains why. The end-to-end tests cover
 a trusted proxy in front of Traefik; a real CDN is not part of them. Check what the engine sees with
 [Verify it works](getting-started/verify.md#5-the-real-visitor-address).
 

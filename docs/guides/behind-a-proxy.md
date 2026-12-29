@@ -6,11 +6,40 @@ country of that address, and the app receives it in `X-Real-Ip` too.
 
 The plugin option `trustedProxies` fixes this. List the proxies' addresses, and the plugin works out the visitor
 address from `X-Forwarded-For` and sets `X-Real-Ip` to it. The engine and the app both get that address.
-`X-Forwarded-For` itself is passed on unchanged.
+`X-Forwarded-For` itself is passed on unchanged. Apps behind it should read the visitor from `X-Real-Ip`, not
+from the leftmost `X-Forwarded-For` entry, which the client can choose.
 
 !!! note "Plugin version"
     `trustedProxies` is in this repository's plugin (local plugin) from this version on. The catalog plugin gets it
     with its next release after v0.2.0.
+
+!!! warning "A CDN's ranges are shared by all of its customers"
+    Trusting a CDN's ranges trusts everyone who can send requests from them, not only your own zone. Another
+    customer can point their zone at your server, or send requests from the CDN's edge workers, and add any
+    `X-Forwarded-For` they like. That address then counts as the visitor: it can pass an allow list, avoid a ban or a
+    rate limit, or get another address banned on every site.
+
+    A firewall that lets only the CDN's ranges reach the server is needed, but it does not stop this. Make sure only
+    your own traffic arrives:
+
+    - **A tunnel** from the CDN to the server (for example Cloudflare Tunnel): the server has no inbound path at all.
+    - **Authenticated origin pulls with your own certificate** (per zone or per hostname), required by Traefik with
+      TLS client authentication (`clientAuth` in a TLS option). The CDN's shared certificate only proves that a
+      request came through the CDN, not through your account.
+    - Weaker: a secret header that a rule at the CDN adds, matched in the router rule (`Header(...)`).
+
+!!! warning "Set both together, on every inspecting instance"
+    Never add the CDN to `forwardedHeaders.trustedIPs` without also setting `trustedProxies` on **every** inspecting
+    OpenWAF middleware behind that entrypoint. Without `trustedProxies`, Traefik then passes on an `X-Forwarded-For`
+    and, depending on the CDN, an `X-Real-Ip` that the client chose, to the engine and the app - with no visible
+    symptom. Deploy both changes at the same time.
+
+    A request is inspected once per chain. If an instance without `trustedProxies` inspects it first (for example on
+    the entrypoint), a later instance with `trustedProxies` does not change `X-Real-Ip` any more.
+
+On a server shared by several apps, attach the OpenWAF middleware to the **entrypoint**, not to app routers. The
+engine's bans apply on every site, and a router's own middlewares (for example an app's `headers` middleware) run
+before a router-level OpenWAF instance.
 
 ## 1. Traefik must keep `X-Forwarded-For` from the proxy
 
@@ -67,20 +96,24 @@ http:
             # ... every range from step 1
 ```
 
-Entries are IPv4 or IPv6 addresses or CIDR ranges. An invalid entry stops the middleware from loading, and Traefik
-shows the error. The option is accepted only on file-provider middlewares (`@file`), and not on `settingsOnly`
+Entries are IPv4 or IPv6 addresses or CIDR ranges, at most `/8` (IPv4) or `/16` (IPv6) wide. An invalid entry stops
+the middleware from loading, and Traefik shows the error. The option is accepted only on file-provider middlewares (`@file`), and not on `settingsOnly`
 instances.
 
 ### The middleware on a second entrypoint
 
 Some setups route the public entrypoint to a service that points back at a second Traefik entrypoint, and attach the
-middleware only there. The plugin's peer is then Traefik itself, on its Docker network. Add that network to both
-lists: to `forwardedHeaders.trustedIPs` of the second entrypoint, and to `trustedProxies` next to the CDN ranges.
-The range is `REMOTEIP_INT_PROXY` in `deploy/.env`.
+middleware only there. The plugin's peer is then Traefik itself, on its Docker network. Add **Traefik's own address**
+to both lists: to `forwardedHeaders.trustedIPs` of the second entrypoint, and to `trustedProxies` next to the CDN
+ranges.
+
+Every address in these lists is fully trusted. Listing the whole Docker network would trust every container on it -
+on Dokploy, every app - and any of them could choose the visitor address. Give Traefik a fixed address (or a network
+that only Traefik joins) and list just that address:
 
 ```yaml
           trustedProxies:
-            - 172.18.0.0/16      # Traefik's Docker network (your range: REMOTEIP_INT_PROXY in deploy/.env)
+            - 172.18.0.2/32      # Traefik's own address on the network the second entrypoint is reached through
             - 173.245.48.0/20
             # ... the CDN's ranges
 ```

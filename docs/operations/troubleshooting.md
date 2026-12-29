@@ -115,8 +115,10 @@ knows which proxies to trust ([Behind a CDN or another proxy](../guides/behind-a
 - `trustedProxies` on the inspecting middleware lists the proxy's ranges, and every range of a CDN.
 - The entrypoint lists the same ranges in `forwardedHeaders.trustedIPs`. Without it Traefik removes `X-Forwarded-For`
   from the proxy, and the plugin can only use the peer.
-- The middleware sits on a second entrypoint behind the public one: Traefik's own Docker network must be in both lists
-  too ([how](../guides/behind-a-proxy.md#the-middleware-on-a-second-entrypoint)).
+- The middleware sits on a second entrypoint behind the public one: Traefik's own address must be in both lists too
+  ([how](../guides/behind-a-proxy.md#the-middleware-on-a-second-entrypoint)).
+- An earlier OpenWAF instance without `trustedProxies` (for example on the entrypoint) already inspected the request:
+  a later instance does not change `X-Real-Ip`. Set `trustedProxies` on every inspecting instance.
 - The plugin is this repository's plugin of this version or later. Traefik's log shows an error for the middleware if
   an entry in `trustedProxies` is not a valid address or range.
 

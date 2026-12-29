@@ -85,7 +85,7 @@ func main() {
 		for k, v := range set {
 			cfg.Elem().FieldByName(k).Set(reflect.ValueOf(v))
 		}
-		args := []reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(next), cfg, reflect.ValueOf("check")}
+		args := []reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(next), cfg, reflect.ValueOf("check@file")}
 		out := fnNew.Call(args)
 		if !out[1].IsNil() {
 			panic(out[1].Interface())

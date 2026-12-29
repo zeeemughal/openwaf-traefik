@@ -99,6 +99,8 @@ const (
 	engineKeyRecheck  = 250 * time.Millisecond                   // after a refusal: re-read the file sooner
 	maxKeyFileBytes   = 4096
 	authLogEvery      = 10 * time.Second // refusals are logged at most this often per instance
+	minTrustedPrefix4 = 8                // trustedProxies: the widest IPv4 range accepted
+	minTrustedPrefix6 = 16               // ... and IPv6 range
 )
 
 var ruleRefRe = regexp.MustCompile(`^(?:[0-9]{1,9}(?:-[0-9]{1,9})?|tag:[A-Za-z0-9_\-/.]{1,100})$`)
@@ -255,7 +257,7 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	}
 	var key *keySource
 	if config.EngineKeyFile != "" && !config.SettingsOnly {
-		if i := strings.LastIndex(name, "@"); i >= 0 && name[i:] != "@file" {
+		if !strings.HasSuffix(name, "@file") {
 			return nil, fmt.Errorf("openwaf: engineKeyFile is only accepted on middlewares of Traefik's file " +
 				"provider (@file): an app's labels could otherwise send the engine key to a server of their own")
 		}
@@ -270,7 +272,7 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 			return nil, fmt.Errorf("openwaf: trustedProxies is an option of the inspecting instance, not of a " +
 				"settingsOnly instance")
 		}
-		if i := strings.LastIndex(name, "@"); i >= 0 && name[i:] != "@file" {
+		if !strings.HasSuffix(name, "@file") {
 			return nil, fmt.Errorf("openwaf: trustedProxies is only accepted on middlewares of Traefik's file " +
 				"provider (@file): it decides the visitor address the engine counts, bans and logs")
 		}
@@ -321,8 +323,9 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		own: own, hasOwn: hasOwn, only: config.SettingsOnly, key: key, trusted: trusted}, nil
 }
 
-// parseTrusted: the trustedProxies entries (items may be comma separated, as in a Docker label) as networks; a bare
-// address is a /32 or /128. Any invalid entry is an error: the middleware does not load.
+// parseTrusted: the trustedProxies entries (items may be comma separated) as networks; a bare address is a /32 or
+// /128. Any invalid entry is an error: the middleware does not load. Ranges wider than /8 (IPv4) or /16 (IPv6) are
+// refused: they would trust nearly every address (0.0.0.0/0, ::/0).
 func parseTrusted(items []string) ([]*net.IPNet, error) {
 	var out []*net.IPNet
 	for _, item := range items {
@@ -335,6 +338,11 @@ func parseTrusted(items []string) ([]*net.IPNet, error) {
 				_, network, err := net.ParseCIDR(entry)
 				if err != nil {
 					return nil, fmt.Errorf("openwaf: trustedProxies: %q is not an IP address or CIDR range", entry)
+				}
+				ones, bits := network.Mask.Size()
+				if (bits == 32 && ones < minTrustedPrefix4) || (bits == 128 && ones < minTrustedPrefix6) {
+					return nil, fmt.Errorf("openwaf: trustedProxies: %q is too wide (at most /%d for IPv4, /%d for "+
+						"IPv6): list the proxies' own ranges", entry, minTrustedPrefix4, minTrustedPrefix6)
 				}
 				out = append(out, network)
 				continue
@@ -364,7 +372,8 @@ func isTrusted(ip net.IP, trusted []*net.IPNet) bool {
 }
 
 // parseHop: one address of X-Forwarded-For or RemoteAddr - a bare address, or with a port ("1.2.3.4:5",
-// "[2001:db8::1]:5"). nil = not an address.
+// "[2001:db8::1]:5"). nil = not an address: also an IPv6 address in brackets without a port ("[2001:db8::1]") and one
+// with a zone ("fe80::1%eth0") - neither is a public visitor address, so the walk stops there.
 func parseHop(text string) net.IP {
 	text = strings.TrimSpace(text)
 	if ip := net.ParseIP(text); ip != nil {
@@ -376,7 +385,7 @@ func parseHop(text string) net.IP {
 	return nil
 }
 
-// clientIP: the visitor address with trustedProxies set ("" = the peer is not an address). Only addresses written by
+// clientIP: the visitor address with trustedProxies set ("" = the peer is not an address: X-Real-Ip is removed). Only addresses written by
 // a trusted hop are believed; vendor headers (Cf-Connecting-Ip, True-Client-Ip, ...) are never read:
 //   - the peer (RemoteAddr) is not trusted: the peer is the client, forwarded headers are ignored;
 //   - otherwise X-Forwarded-For (every header line, comma separated) is read from right to left, skipping trusted
@@ -576,6 +585,8 @@ func (a *OpenWAF) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		// the same visitor address, on every path below (static skip and failOpen included)
 		if ip := clientIP(req, a.trusted); ip != "" {
 			req.Header.Set("X-Real-Ip", ip)
+		} else {
+			req.Header.Del("X-Real-Ip") // fail closed: never pass on an address that was not worked out
 		}
 	}
 	earlier := state.settings

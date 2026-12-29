@@ -1,6 +1,7 @@
 # Sites behind a CDN or another proxy (15-trusted-proxies.sh): the proxied entrypoint keeps forwarded headers from
 # everyone (forwardedHeaders.insecure, test only), so the plugin's trustedProxies alone decides the visitor address.
-# 192.0.2.254 is replaced by the neighbour container's address (the "proxy") when the section starts.
+# The cdn entrypoint is the documented setup: Traefik keeps forwarded headers only from the trusted proxy
+# (forwardedHeaders.trustedIPs). The neighbour container (172.30.250.10, docker-compose.yml) is the proxy.
 http:
   middlewares:
     waf-proxied:
@@ -9,12 +10,18 @@ http:
           wafUrl: http://waf:8080
           engineKeyFile: /dynamic/openwaf/engine-key
           trustedProxies:
-            - 192.0.2.254/32      # the neighbour container (set by the section)
+            - 172.30.250.10/32    # the neighbour container
             - 198.51.100.0/24     # a second proxy hop (only ever written into X-Forwarded-For)
+    waf-cdn:   # trusts the whole test network: Traefik's forwardedHeaders.trustedIPs alone decides here
+      plugin:
+        openwaf:
+          wafUrl: http://waf:8080
+          engineKeyFile: /dynamic/openwaf/engine-key
+          trustedProxies: [172.30.250.0/24]
   routers:
     proxied:
       rule: Host(`proxied.localhost`)
-      entryPoints: [proxied]
+      entryPoints: [proxied, cdn]
       service: proxied-app
   services:
     proxied-app:
