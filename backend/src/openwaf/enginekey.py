@@ -86,7 +86,7 @@ def write_temp(path: str, key: str, gid: int | None = None) -> str:
                 raise PermissionError(
                     error.errno,
                     f"cannot give the engine key file the group {gid} (OPENWAF_ENGINE_KEY_GID): the backend is not "
-                    f"in that group - add `group_add: [\"{gid}\"]` to the backend in the compose file",
+                    f'in that group - add `group_add: ["{gid}"]` to the backend in the compose file',
                 ) from error
             os.fchmod(fd, 0o640)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
