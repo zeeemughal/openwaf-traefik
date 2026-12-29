@@ -45,6 +45,13 @@ rules_in_sync() { ow --json status | jq -e '.rules_in_sync' >/dev/null; }
 github_blackholed() {
     dc exec -T backend python -c 'import socket; assert socket.gethostbyname("api.github.com") == "127.0.0.1"'
 }
+validate_read_only() { # what deploy/upgrade.sh runs with the new backend image: data/backend read-only, no network
+  local id volume
+  id=$(dc ps -q backend)
+  volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$id")
+  docker run --rm --network none -v "$volume:/data:ro" --entrypoint openwaf "$(docker inspect -f '{{.Image}}' "$id")" \
+    validate
+}
 api_update() { # JQ-FILTER - on the REST status' update object (from another container: the port is not published)
     dc exec -T backend python -c 'import json, urllib.request as u; r = u.Request("http://127.0.0.1:8080/api/status",
 headers={"Authorization": "Bearer e2e-test-token-not-a-secret-0123456789"}); print(json.dumps(json.load(u.urlopen(r))["update"]))' |
@@ -56,6 +63,7 @@ backend_config openwaf.yml
 check "config valid" ow validate
 check "apply -> engine reloaded" ow apply
 check "watcher reports reloaded" test "$(watcher_status)" = reloaded
+check "config valid with the data read-only and no network (deploy/upgrade.sh)" validate_read_only
 check "update notice: api.github.com is blackholed in the e2e stack" github_blackholed
 check "update notice: status line, not checked yet (first check 5-60 min after start)" update_line "not checked yet"
 check "update notice: REST status has update (on, no newer release known)" api_update '.enabled and (.update_available | not)'

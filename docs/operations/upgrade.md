@@ -71,13 +71,14 @@ The git commands run as the owner of the checkout (not as root). Installed from 
 checkout)? Use the [steps](#steps).
 
 !!! note "Upgrading from 0.1.6 or older"
-    The script comes with 0.1.7, so a checkout of an older release does not have it yet. Take it from the new
-    release and run that copy in `deploy/` (it upgrades the checkout of the current directory):
+    A checkout of 0.1.6 or older does not have the script yet. Take it from the new release tag and run that copy
+    in `deploy/` (it upgrades the checkout of the current directory):
 
     ```sh
     cd openwaf-traefik/deploy
-    git fetch --tags && git show v0.1.7:deploy/upgrade.sh > /tmp/openwaf-upgrade.sh
-    sudo sh /tmp/openwaf-upgrade.sh v0.1.7
+    git fetch --tags
+    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script"   # <tag>: the new release, e.g. v0.1.7
+    sudo sh "$script" <tag> && rm -f "$script"
     ```
 
 ## Use the same compose files and profiles every time

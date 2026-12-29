@@ -6,7 +6,7 @@
 # Usage: cd <checkout>/deploy && sudo ./upgrade.sh [--dry-run] [--force] [--build] [vX.Y.Z]
 #   vX.Y.Z     the release tag (default: the latest release the backend's update check found)
 #   --dry-run  run the checks and print the commands that would change something, change nothing (`git fetch --tags`
-#              still runs)
+#              and the validation, which pulls the new backend image, still run)
 #   --force    also the same or an older version, and skip the check that the compose command matches the running
 #              containers
 #   --build    you build the images from source (docker-compose.build.yml in COMPOSE_FILE / OPENWAF_COMPOSE):
@@ -15,9 +15,9 @@
 # command in OPENWAF_COMPOSE, e.g. OPENWAF_COMPOSE="docker compose --profile backend --profile ui".
 #
 # Nothing changes until every check passed: tracked files unchanged, the target is a vX.Y.Z tag and newer, the compose
-# command describes the running containers exactly (no profile or override file left out), a backup of .env and
-# data/backend (events.db as a consistent copy), and openwaf.yml validated by the new backend image. Then: git checkout
-# of the tag, pull (or build), up -d, the engine re-created if its files changed, `openwaf apply`, `openwaf status`.
+# command describes the running containers exactly (no profile or override file left out), and openwaf.yml is valid
+# for the new backend image. Then a backup of .env and data/backend (events.db as a consistent copy), git checkout of
+# the tag, pull (or build), up -d, the engine re-created if its files changed, `openwaf apply`, `openwaf status`.
 # The git commands run as the owner of the checkout (with sudo: not as root). Run from a copy (the first upgrade to a
 # release with this script): the checkout is the current directory's parent when this file is not in deploy/.
 # Requirements: sh, git, docker (with the compose plugin), awk, sed, grep; sudo when the checkout is not root's.
@@ -30,7 +30,7 @@ main() {
       --dry-run) dry_run=1 ;;
       --force) force=1 ;;
       --build) build=1 ;;
-      -h | --help) sed -n '3,25p' "$0"; return 0 ;;
+      -h | --help) sed -n '3,23p' "$0"; return 0 ;;
       -*) die "unknown option $arg (see --help)" ;;
       *) [ -z "$target" ] || die "one version only"; target=$arg ;;
     esac
@@ -114,7 +114,12 @@ docs/operations/upgrade.md"
     run dc up -d --force-recreate openwaf-engine
   fi
   if printf '%s\n' "$services" | grep -qx openwaf-backend; then
-    run docker exec openwaf-backend openwaf apply
+    if ! run docker exec openwaf-backend openwaf apply; then
+      changed=0
+      die "the new release runs, but \`openwaf apply\` failed (above). Run it again once the engine is up: docker \
+exec openwaf-backend openwaf apply. If it keeps failing, go back: git -C $root checkout $old_rev, then $compose up -d. \
+Backup: $backup_dir"
+    fi
     run docker exec openwaf-backend openwaf status || true # it exits 1 when openwaf.yml is invalid: shown above
   fi
   changed=0
