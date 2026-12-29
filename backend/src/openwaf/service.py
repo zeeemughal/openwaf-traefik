@@ -810,6 +810,19 @@ class Service:
             log.warning("update notice state unreadable: %s", error)
             return {"enabled": enabled, "current": __version__, "error": "update state unreadable", "ok": False}
 
+    def update_check_now(self) -> dict[str, Any]:
+        """The "Check now" button: ask GitHub for the latest release without waiting for the daily check (at most once
+        a minute, shared by every interface). `update_check: false` or an invalid openwaf.yml: no request (`checked:
+        false`). Returns {"checked", "retry_after" (only when refused by the cooldown), "update" (the notice)}."""
+        try:
+            cfg: Config | None = self.load()
+        except ConfigError:
+            cfg = None
+        result: dict[str, Any] = {"checked": False}
+        if cfg and cfg.update_check:
+            result = updatecheck.check_now(self.settings.state_dir)
+        return {**result, "update": self.update_status(cfg)}
+
     def _label_warnings(self, cfg: Config) -> list[str]:
         """Engine key problems seen in the Traefik API, and apps with per-app settings the engine ignores (needs the
         Traefik API; read-only; cached)."""

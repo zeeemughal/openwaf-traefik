@@ -10,13 +10,19 @@ configuration come from the Git repository: use the release tag, so they match t
 
 `openwaf serve` asks GitHub's API at most once a day whether a newer release exists. When there is one:
 
-- `openwaf status`: `update:     OpenWAF 0.1.7 is available (you run 0.1.6) - release notes https://github.com/...`
+- `openwaf status`: `update:     OpenWAF 0.1.7 is available (you run 0.1.6) - release notes https://github.com/...;
+  upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.7`
 - the REST API / MCP `status`: `update` (`enabled`, `current`, `latest`, `update_available`, `release_url`,
-  `checked_at`, `ok`, `error`),
-- the web UI: a banner on the Overview. **Dismiss** hides it in that browser until a newer release appears;
-  Settings → Updates shows the last check.
+  `upgrade_command`, `checked_at`, `ok`, `error`),
+- the web UI: a banner on the Overview with the upgrade command. **Dismiss** hides it in that browser until a newer
+  release appears; Settings → Updates shows the last check either way.
 
-It only tells you: nothing is downloaded or installed - upgrade with the steps below. The release-notes link is
+**Check now** (Overview banner, Settings → Updates), `openwaf update-check`, `POST /api/update/check` or the MCP tool
+`update_check` asks at once instead of waiting for the daily check - at most once a minute (a second click within
+the minute shows the last answer). With `update_check: false` it makes no request either.
+
+It only tells you: the dashboard downloads and installs nothing (the backend has no Docker access). Upgrade with
+[the upgrade script](#upgrade-with-the-script) or the [steps](#steps) below. The release-notes link is
 always `https://github.com/zeeemughal/openwaf-traefik/releases/tag/v<version>`, built from the version number
 (nothing else from GitHub's answer is used or shown). What is sent: one HTTPS request a day to GitHub's API
 (`api.github.com`, TLS verified) with the generic User-Agent `openwaf-update-check` - no install id, host name,
@@ -24,6 +30,58 @@ version or configuration. GitHub sees your server's IP address. Turn it off with
 `openwaf.yml` - then no request is made. An invalid `openwaf.yml` pauses it too ("check skipped"). No internet access, blocked egress or GitHub's rate limit for
 unauthenticated requests (shared by everybody behind the same IP address) only show "could not check"; it tries
 again the next day.
+
+## Upgrade with the script
+
+`deploy/upgrade.sh` runs the [steps](#steps) below for you, on the host, from your checkout:
+
+```sh
+cd openwaf-traefik/deploy
+sudo ./upgrade.sh --dry-run v0.1.7     # optional: the checks, and the commands it would run
+sudo ./upgrade.sh v0.1.7               # without a version: the latest release the update check found
+```
+
+Before it changes anything it checks, and stops on the first problem:
+
+- no local changes to tracked files (`git status`; your own settings belong in `.env` and
+  `docker-compose.override.yml`, which git does not track),
+- the version is a release tag `vX.Y.Z` newer than your checkout (`--force` for the same or an older one - read
+  [Roll back](#roll-back) first),
+- the compose command describes the running containers exactly: every running OpenWAF container is in it, with the
+  same settings - so a left-out profile or override file cannot stop or change containers half-way
+  (`--skip-compose-check` skips this; only when you are sure the command is right),
+- your images are not built from source (then add `--build`: `up -d --build` instead of `pull`),
+- the new backend image accepts your `openwaf.yml` (it reads `data/backend` read-only, without network).
+
+It backs up `.env` and `data/backend` (`openwaf.yml`, `api-token`, the audit trail, `lists/`, and a consistent copy
+of `events.db` made by the running backend) to `deploy/data/upgrade-backups/<date>-v<old version>.<random>/`, readable by
+root only; after a successful upgrade only the newest 2 backups are kept. Then: `git checkout` of the tag, `pull`, `up -d`, the engine re-created if its files changed and `up -d`
+did not re-create it (the same for `openwaf-allow` and `engine/allow-nginx.conf`), `openwaf apply` and `openwaf status`. At the end it prints the release-notes link, and says
+so when the Traefik plugin changed in the release - updating the plugin in Traefik stays a manual step (it
+restarts Traefik). If a step after the checkout fails, it stops and prints how to go back to the previous release;
+nothing is rolled back by itself.
+
+The compose command: plain `docker compose` in `deploy/`, which reads `COMPOSE_FILE` and `COMPOSE_PROFILES` from
+`deploy/.env` ([below](#use-the-same-compose-files-and-profiles-every-time)), or your own in `OPENWAF_COMPOSE`:
+
+```sh
+sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.7
+```
+
+The git commands run as the owner of the checkout (not as root). `sudo ./upgrade.sh` runs files of the checkout as
+root: the checkout must be writable by admins only. Installed from the release bundle (no git
+checkout)? Use the [steps](#steps).
+
+!!! note "Upgrading from 0.1.6 or older"
+    A checkout of 0.1.6 or older does not have the script yet. Take it from the new release tag and run that copy
+    in `deploy/` (it upgrades the checkout of the current directory):
+
+    ```sh
+    cd openwaf-traefik/deploy
+    git fetch --tags
+    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script"   # <tag>: the new release, e.g. v0.1.7
+    sudo sh "$script" <tag> && rm -f "$script"
+    ```
 
 ## Use the same compose files and profiles every time
 
@@ -74,6 +132,8 @@ A profile left out (for example `--profile ui` when the UI runs) can make compos
 stopped - every site `502` until you fix it ([stuck containers](#stuck-containers-after-a-failed-up)).
 
 ## Steps
+
+By hand (what [the script](#upgrade-with-the-script) does):
 
 ```sh
 git fetch --tags

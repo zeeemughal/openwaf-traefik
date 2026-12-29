@@ -106,7 +106,8 @@ export interface ListsAuto {
   applied?: boolean;
 }
 
-/** The update notice (`openwaf serve` asks GitHub once a day; nothing is ever installed). */
+/** The update notice (`openwaf serve` asks GitHub once a day, "Check now" on demand; the backend installs nothing:
+ * the admin runs deploy/upgrade.sh on the host). */
 export interface UpdateStatus {
   /** openwaf.yml `update_check` (false: no request is made, nothing else is reported) */
   enabled: boolean;
@@ -125,6 +126,15 @@ export interface UpdateStatus {
   /** why the last check could not check (rate limit, offline, ...) */
   error?: string;
   note?: string;
+  /** the host command that upgrades (the UI builds its own from `latest`) */
+  upgrade_command?: string;
+}
+
+/** POST /api/update/check ("Check now"): `checked` false = no request (off, or `retry_after` s of cooldown). */
+export interface UpdateCheckResult {
+  checked: boolean;
+  retry_after?: number;
+  update: UpdateStatus;
 }
 
 export interface Status {

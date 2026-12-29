@@ -75,6 +75,7 @@ CHANGING_TOOLS = frozenset(
         "exclusion_remove",
         "custom_rules_set",
         "lists_update",
+        "update_check",
         "rate_add",
         "rate_preset",
         "rate_remove",
@@ -119,7 +120,7 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
     @mcp.tool(annotations=READ)
     def status() -> dict[str, Any]:
         """Engine reload status, global mode, per-site modes, list and log statistics, whether the rules in the
-        engine match the config, and the update notice (`update`: a newer OpenWAF release, from the daily check)."""
+        engine match the config, and the update notice (`update`: a newer OpenWAF release, from the last check)."""
         return dict(_run(make().status))
 
     @mcp.tool(annotations=READ)
@@ -203,6 +204,13 @@ def build(service_factory: ServiceFactory | None = None) -> MCPServer:
         url / host are optional: by default the settings (OPENWAF_TEST_URL, else Traefik's host on port 80) and a
         site discovered from Traefik or configured (block mode first) are used; the result names the target."""
         return dict(_run(make().canary, url, host))
+
+    @mcp.tool(annotations=CHANGE_NET)  # sends a request to GitHub and writes the check's state
+    def update_check() -> dict[str, Any]:
+        """Ask GitHub now whether a newer OpenWAF release exists (otherwise checked once a day; at most once a minute;
+        nothing when update_check is false in openwaf.yml). `update` is the notice, as in status; `upgrade_command`
+        is what the admin runs on the host to upgrade - this tool installs nothing."""
+        return dict(_run(make().update_check_now))
 
     # ---------------- changes ----------------
     @mcp.tool(annotations=CHANGE)

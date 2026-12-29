@@ -21,6 +21,8 @@ openwaf sites                        # configured sites + hosts discovered from 
 openwaf test [--url http://traefik --host shop.example.com]    # canary: a fake attack must be blocked
                                      # (defaults: settings, else Traefik's host + a discovered/configured site)
 openwaf audit [-n N]                 # who changed what, when (CLI, MCP, REST API)
+openwaf update-check                 # ask GitHub now for the latest release (at most once a minute; nothing
+                                     # when update_check: false); prints the upgrade command for the host
 ```
 
 ## Sites and modes

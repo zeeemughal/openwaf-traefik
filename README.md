@@ -40,10 +40,11 @@ The same pages are in [`docs/`](docs/) in this repository.
 
 ## Update notice and privacy
 
-The backend asks GitHub once a day whether a newer OpenWAF release exists and shows it in `openwaf status`, the
-REST API / MCP status and a dismissible banner in the web UI. It never downloads or installs anything - upgrading
-stays your step ([Upgrade](https://zeeemughal.github.io/openwaf-traefik/operations/upgrade/)). What is sent: one
-HTTPS request a day to `api.github.com` with the generic User-Agent `openwaf-update-check` - no install id, host
+The backend asks GitHub once a day (and when you click **Check now**, at most once a minute) whether a newer
+OpenWAF release exists and shows it in `openwaf status`, the REST API / MCP status and a dismissible banner in the
+web UI. It never downloads or installs anything - upgrading stays your step: `deploy/upgrade.sh` on the host
+([Upgrade](https://zeeemughal.github.io/openwaf-traefik/operations/upgrade/)). What is sent: one
+HTTPS request a day (plus your manual checks) to `api.github.com` with the generic User-Agent `openwaf-update-check` - no install id, host
 name, version or configuration; GitHub sees your server's IP address. Turn it off with `update_check: false` in
 `openwaf.yml` (then no request is made). Besides this, the backend downloads only the public IP lists your
 configuration uses.

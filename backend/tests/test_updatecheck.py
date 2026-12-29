@@ -485,6 +485,135 @@ def test_cli_update_line(update, text):
     assert text in cli.render_update(update)
 
 
+# ----------------------------------------------------------------------------------------------- check now
+def test_check_now_asks_once_and_keeps_the_schedule(tmp_path):
+    updatecheck.save_state(str(tmp_path), {"checked_at": int(NOW - DAY), "ok": True, "latest": "0.1.4",
+                                           "next_check": int(NOW + 500)})  # fmt: skip
+    github = FakeGitHub(ok(release("v0.1.5")))
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW) == {"checked": True}
+    assert len(github.calls) == 1 and github.calls[0] == (updatecheck.API_URL, updatecheck.request_headers())
+    state = updatecheck.read_state(str(tmp_path))
+    assert state["latest"] == "0.1.5" and state["checked_at"] == int(NOW) and state["ok"] is True
+    assert state["next_check"] == int(NOW + 500)  # the daily schedule is not moved
+
+
+def test_check_now_has_a_cooldown(tmp_path):
+    github = FakeGitHub()
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW)["checked"] is True
+    again = updatecheck.check_now(str(tmp_path), github, lambda: NOW + 10)
+    assert again == {"checked": False, "retry_after": 50}
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW + 59.5)["retry_after"] == 1
+    assert len(github.calls) == 1  # no request during the cooldown
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW + updatecheck.COOLDOWN)["checked"] is True
+    assert len(github.calls) == 2
+
+
+def test_check_now_cooldown_counts_the_daily_check_too_and_a_failed_one(tmp_path):
+    """The cooldown is about GitHub's rate limit: any request counts, also one that failed."""
+    github = FakeGitHub(updatecheck.Response(429))
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW)["checked"] is True
+    assert updatecheck.read_state(str(tmp_path))["ok"] is False
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW + 30)["checked"] is False
+    assert len(github.calls) == 1
+
+
+@pytest.mark.parametrize("checked_at", [NOW + 3600, NOW + DAY * 365, "x", None])
+def test_check_now_a_future_or_damaged_checked_at_does_not_block_it(tmp_path, checked_at):
+    updatecheck.save_state(str(tmp_path), {"checked_at": checked_at})
+    github = FakeGitHub()
+    assert updatecheck.check_now(str(tmp_path), github, lambda: NOW)["checked"] is True
+    assert len(github.calls) == 1
+
+
+def test_check_now_and_the_schedule_share_the_state(tmp_path):
+    github = FakeGitHub()
+    clock = [NOW]
+    check = updatecheck.UpdateCheck(str(tmp_path), lambda: True, github, lambda: clock[0], lambda a, b: a,
+                                    lambda: clock[0])  # fmt: skip
+    clock[0] += updatecheck.FIRST_RUN[0]
+    assert check.tick() is not None
+    # a "Check now" right after the daily check: refused by the cooldown, nothing is asked twice
+    assert updatecheck.check_now(str(tmp_path), github, lambda: clock[0] + 5)["checked"] is False
+    assert len(github.calls) == 1
+    assert os.path.exists(os.path.join(str(tmp_path), updatecheck.LOCK_FILE))
+
+
+def _check_now_github(monkeypatch, *answers):
+    github = FakeGitHub(*answers)
+    monkeypatch.setattr(updatecheck, "https_get", github)
+    return github
+
+
+def test_check_now_through_the_service(basic_config, monkeypatch):
+    monkeypatch.setattr("openwaf.service.__version__", "0.1.4")
+    github = _check_now_github(monkeypatch, ok(release("v0.1.5")))
+    result = Service(basic_config).update_check_now()
+    assert result["checked"] is True and len(github.calls) == 1
+    update = result["update"]
+    assert update["update_available"] is True and update["latest"] == "0.1.5"
+    assert update["upgrade_command"] == "cd <checkout>/deploy && sudo ./upgrade.sh v0.1.5"
+    assert Service(basic_config).update_check_now()["retry_after"] > 0
+    assert len(github.calls) == 1
+
+
+def test_check_now_off_or_invalid_config_makes_no_request(basic_config, monkeypatch):
+    github = _check_now_github(monkeypatch)
+    path = Path(basic_config.config_file)
+    path.write_text(path.read_text() + "\nupdate_check: false\n")
+    result = Service(basic_config).update_check_now()
+    assert result == {"checked": False, "update": {"enabled": False, "current": result["update"]["current"]}}
+    path.write_text("mode: sometimes\n")
+    result = Service(basic_config).update_check_now()
+    assert result["checked"] is False and result["update"]["reason"] == "config_invalid"
+    assert not github.calls
+    assert not Path(basic_config.state_dir, updatecheck.STATE_FILE).exists()
+
+
+def test_check_now_rest_is_an_authenticated_post(basic_config, monkeypatch):
+    monkeypatch.setattr("openwaf.service.__version__", "0.1.4")
+    github = _check_now_github(monkeypatch, ok(release("v0.1.5")))
+    token = "test-token-0123456789abcdef"
+    client = TestClient(create_app(token, basic_config))
+    assert client.post("/api/update/check").status_code == 401
+    wrong = {"Authorization": "Bearer wrong-token-0123456789abcdef"}
+    assert client.post("/api/update/check", headers=wrong).status_code == 401
+    auth = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/update/check", headers=auth).status_code == 405
+    assert client.post("/api/update/check?dry_run=true", headers=auth).status_code == 400
+    assert not github.calls
+    answer = client.post("/api/update/check", headers=auth).json()
+    assert answer["checked"] is True and answer["update"]["latest"] == "0.1.5"
+    assert answer["update"]["upgrade_command"].endswith("./upgrade.sh v0.1.5")
+    assert client.post("/api/update/check", headers=auth).json()["checked"] is False
+    assert len(github.calls) == 1
+
+
+def test_check_now_mcp_and_cli(basic_config, monkeypatch, capsys):
+    monkeypatch.setattr("openwaf.service.__version__", "0.1.4")
+    github = _check_now_github(monkeypatch, ok(release("v0.1.5")))
+
+    async def main():
+        async with Client(mcp_server.build(lambda: Service(basic_config, interface="mcp"))) as c:
+            return await c.call_tool("update_check", {})
+
+    assert anyio.run(main).structured_content["update"]["latest"] == "0.1.5"
+    assert len(github.calls) == 1
+    assert cli.main(["update-check"]) == 0  # within the cooldown: the last check, no request
+    out = capsys.readouterr().out
+    assert "try again in" in out
+    assert "OpenWAF 0.1.5 is available (you run 0.1.4)" in out
+    assert "upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.5" in out
+    assert cli.main(["update-check", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["update"]["latest"] == "0.1.5"
+    assert len(github.calls) == 1
+
+
+def test_no_upgrade_command_without_a_newer_release(tmp_path):
+    updatecheck.save_state(str(tmp_path), {"checked_at": int(NOW), "ok": True, "latest": "0.1.4"})
+    assert updatecheck.status(str(tmp_path), True, "0.1.4")["upgrade_command"] == ""
+    assert updatecheck.status(str(tmp_path), True, "0+unknown")["upgrade_command"] == ""
+
+
 # ----------------------------------------------------------------------------------------------- the real fetcher
 class Stub(http.server.BaseHTTPRequestHandler):
     """Local stand-in for GitHub (plain HTTP on 127.0.0.1; the URL is a function argument, not a setting)."""

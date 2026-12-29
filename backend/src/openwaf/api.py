@@ -344,6 +344,10 @@ def create_app(token: str, settings: Settings | None = None) -> FastAPI:
         body = body or TestBody()
         return svc.canary(body.url, body.host)
 
+    @app.post("/api/update/check")
+    def update_check(svc: Service = Depends(service)) -> Any:
+        return svc.update_check_now()
+
     # changes
     @app.post("/api/apply")
     def apply(svc: Service = Depends(change)) -> Any:

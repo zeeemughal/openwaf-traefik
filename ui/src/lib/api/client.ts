@@ -25,6 +25,7 @@ import type {
   Sites,
   Stats,
   Status,
+  UpdateCheckResult,
   ValidateResult,
 } from './types';
 
@@ -191,6 +192,8 @@ export function createApi(options: ApiOptions) {
     validate: (yaml?: string) =>
       request<ValidateResult>('POST', '/api/validate', yaml === undefined ? {} : { body: { yaml } }),
     test: (url = '', host = '') => request<CanaryResult>('POST', '/api/test', { body: { url, host } }),
+    /** "Check now": asks GitHub for the latest release (at most once a minute; nothing is installed). */
+    checkUpdate: () => request<UpdateCheckResult>('POST', '/api/update/check'),
 
     // ---------------------------------------------------------------- changes (dryRun = preview only)
     applyPreview: () => request<ApplyPreview>('POST', '/api/apply', { query: { dry_run: true } }),

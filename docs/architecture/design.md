@@ -75,7 +75,8 @@ backend container (CLI and log collector; REST API and MCP over HTTP off unless 
   `{"result": "started|reloaded|invalid|error", "time": <unix>, "checksum": "<md5>", "message": "..."}`. An invalid
   config leaves the running rules untouched – the backend restores the previous files.
 - Updates: users pull images themselves; dependabot proposes digest / dependency updates; daily CI against the
-  pinned versions. No updater, **no docker.sock for the backend**.
+  pinned versions. No updater, **no docker.sock for the backend**. The update notice only tells (and names the
+  command); `deploy/upgrade.sh` is run by the admin on the host, never by the backend.
 - `skipStaticFiles` and similar trade-offs are **the user's choice, default off/safe**.
 - Interfaces (one core, all equal): **CLI**, **config file (YAML)**, **MCP server**, **REST API**, web UI last.
 
