@@ -80,7 +80,7 @@ checkout)? Use the [steps](#steps).
     ```sh
     cd <checkout>/deploy
     git fetch --tags
-    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script" && sudo sh "$script" <tag>; rm -f "$script"   # <tag>: the new release, e.g. v0.1.7
+    script=$(mktemp) && git show <tag>:deploy/upgrade.sh > "$script" && sudo sh "$script" <tag>; rm -f "$script"   # <tag>: the new release, e.g. v0.1.8
     ```
 
     With your own compose command, `OPENWAF_COMPOSE` goes after `sudo`: `sudo OPENWAF_COMPOSE="..." sh "$script" <tag>`.
@@ -176,8 +176,10 @@ entrypoints ([exact edit](../getting-started/turn-off.md#take-the-middleware-off
 
 === "Catalog plugin (Dokploy default)"
 
-    Change `version:` under `experimental.plugins.openwaf` in `traefik.yml` to the plugin release the changelog
-    names, then `docker restart dokploy-traefik`.
+    Change `version:` under `experimental.plugins.openwaf` in Traefik's static configuration (`traefik.yml`, or
+    `--experimental.plugins.openwaf.version=` on the command line) to the plugin release the changelog names, then
+    restart Traefik: `docker restart dokploy-traefik` on Dokploy, `docker compose restart traefik` in its directory
+    (or your Traefik's restart) on plain Traefik.
 
 === "Local plugin on Dokploy"
 
@@ -223,8 +225,8 @@ the engine and the `--force-recreate` line is not needed.
 - **`engineKeyFile` and `trustedProxies` are accepted only on a middleware whose name ends in `@file`** (Traefik's
   file provider).
 
-Rolling back to 0.1.7 needs no edits to `openwaf.yml`. Remove `trustedProxies` from the middleware first if you set
-it: the plugin of 0.1.7 (and the catalog plugin v0.2.0) does not have the option.
+Rolling back to 0.1.7 needs no edits to `openwaf.yml`. If you set `trustedProxies`, take it out together with the
+CDN ranges in the entrypoint's `forwardedHeaders.trustedIPs` ([Back to 0.1.7](#roll-back)).
 
 ## Upgrading from 0.1.6 to 0.1.7
 
@@ -446,9 +448,13 @@ Other changes in 0.1.0:
 ## Roll back
 
 !!! note "Back to 0.1.7 from 0.1.8"
-    `openwaf.yml` needs no edits. Remove `trustedProxies` from Traefik's dynamic `openwaf.yml` first if you set it
-    (the plugin of 0.1.7 and the catalog plugin v0.2.0 do not have it), then put the older plugin back (catalog
-    `version: v0.2.0`, or the local plugin of the checkout) and restart Traefik.
+    `openwaf.yml` needs no edits. If you set `trustedProxies`: the plugin of 0.1.7 and the catalog plugin v0.2.0
+    ignore it without a message (they have no such field, and Traefik drops unknown keys). That leaves the CDN in
+    `forwardedHeaders.trustedIPs` without `trustedProxies` - the setup
+    [Behind a CDN or another proxy](../guides/behind-a-proxy.md) warns about. Before you go back, remove
+    `trustedProxies` from the middleware in Traefik's dynamic `openwaf.yml` **and** the CDN ranges from the
+    entrypoint's `forwardedHeaders.trustedIPs` (static configuration). Then put the older plugin back (catalog
+    `version: v0.2.0`, or the local plugin of the checkout) and restart Traefik once.
 
 !!! note "Back to 0.1.6 from 0.1.7"
     `openwaf.yml` needs no edits, and 0.1.6 ignores `data/upgrade-backups/`. With `OPENWAF_ENGINE_KEY_GID`: the key

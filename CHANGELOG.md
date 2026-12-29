@@ -43,7 +43,9 @@ All notable changes to this project are documented here. The format is based on
   for the released images, in a folder `openwaf-traefik-0.1.8/`, built by `tools/release-bundle.sh` from the tag.
 - Upgrade: `sudo ./upgrade.sh v0.1.8` in `deploy/`, or `git checkout v0.1.8`, pull the images,
   `docker compose up -d`, `openwaf apply`; then the plugin - see the upgrade guide. `openwaf.yml` is unchanged;
-  rolling back to 0.1.7 needs no edits (remove `trustedProxies` from the middleware first if you set it).
+  rolling back to 0.1.7 needs no edits to it. If you set `trustedProxies`, remove it from the middleware and the CDN
+  ranges from the entrypoint's `forwardedHeaders.trustedIPs` before you go back: the 0.1.7 plugin ignores the option
+  without a message. Then put the older plugin back and restart Traefik once (upgrade guide, Roll back).
 
 ## [0.1.7] - 2026-12-30
 
