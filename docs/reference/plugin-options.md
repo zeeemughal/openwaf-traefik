@@ -1,6 +1,6 @@
 # Plugin options
 
-Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.7/deploy/dynamic/openwaf.yml))
+Set in Traefik's dynamic configuration (file provider, e.g. [`deploy/dynamic/openwaf.yml`](https://github.com/zeeemughal/openwaf-traefik/blob/v0.1.8/deploy/dynamic/openwaf.yml))
 or as Docker labels: `traefik.http.middlewares.<name>.plugin.openwaf.<option>=<value>`. Traefik picks up changes to
 the dynamic configuration without a restart.
 
@@ -8,7 +8,7 @@ The plugin inspects every HTTP request, including WebSocket handshakes; once a W
 messages that follow are passed on without inspection.
 
 Plugin versions: this repository's `plugin/` (local plugin), or the catalog plugin
-`github.com/zeeemughal/traefik-openwaf` **v0.2.0**. The catalog plugin v0.1.0 sends no engine key and does not work
+`github.com/zeeemughal/traefik-openwaf` **v0.3.0**. The catalog plugin v0.1.0 sends no engine key and does not work
 with OpenWAF 0.1.0 and later.
 
 ```yaml title="deploy/dynamic/openwaf.yml"

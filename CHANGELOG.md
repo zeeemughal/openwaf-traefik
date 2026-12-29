@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-30
+
+### Upgrade notes
+- **The Traefik plugin changed** (new option `trustedProxies`, and the stricter `@file` name rule for `engineKeyFile`
+  and `trustedProxies`, see Changed). Local plugin: after the checkout, update the plugin in Traefik (plain Traefik:
+  restart it; Dokploy: copy the plugin again and restart). Catalog plugin: change `version:` to **v0.3.0** and
+  restart Traefik. Restarting Traefik takes the sites offline for a few seconds; see the upgrade guide.
+- **`trustedProxies` must be set together with the entrypoint's `forwardedHeaders.trustedIPs`** (the same proxies,
+  on every inspecting instance behind that entrypoint), and read the notes on shared CDN ranges first: see the guide
+  [Behind a CDN or another proxy](https://zeeemughal.github.io/openwaf-traefik/guides/behind-a-proxy/). Unset: no
+  change.
+- Coming from 0.1.6 or older: read the 0.1.7 upgrade notes first (`deploy/upgrade.sh` is not in the checkout yet).
+
 ### Added
 - **Plugin option `trustedProxies`** for sites behind a CDN or another proxy: addresses / CIDR ranges (IPv4 and
   IPv6) of the proxies in front of Traefik. When the peer is one of them, the plugin reads `X-Forwarded-For` from right
@@ -14,11 +27,23 @@ All notable changes to this project are documented here. The format is based on
   are never read; `X-Forwarded-For` is passed on unchanged. Accepted only on inspecting file-provider middlewares; an
   invalid entry or a range wider than `/8` (IPv4) / `/16` (IPv6) stops the middleware from loading. Unset: no change.
   Set it together with the entrypoint's `forwardedHeaders.trustedIPs`, and read the guide's notes on shared CDN
-  ranges. Guide: Behind a CDN or another proxy. The catalog plugin gets the option with its next release.
+  ranges. Guide: Behind a CDN or another proxy. The catalog plugin has the option from v0.3.0 on.
 
 ### Changed
 - `engineKeyFile` (and `trustedProxies`) are refused on a middleware whose name does not end in `@file`, also on a
   name without a provider.
+
+### Release
+- Images `ghcr.io/zeeemughal/openwaf-backend:0.1.8` and `ghcr.io/zeeemughal/openwaf-ui:0.1.8`
+  (`deploy/docker-compose.yml`). **Engine image and `engine/` files unchanged:** `docker compose up -d` does not
+  re-create the engine (the compose file changed only in the image tags).
+- **Traefik plugin changed: catalog v0.3.0.** Update the plugin in Traefik and restart it (see Upgrade notes);
+  `deploy/upgrade.sh` says so at the end, but does not do it.
+- Release asset `openwaf-traefik-0.1.8.tar.gz` (+ `.sha256`): the install files of `git clone --branch v0.1.8`
+  for the released images, in a folder `openwaf-traefik-0.1.8/`, built by `tools/release-bundle.sh` from the tag.
+- Upgrade: `sudo ./upgrade.sh v0.1.8` in `deploy/`, or `git checkout v0.1.8`, pull the images,
+  `docker compose up -d`, `openwaf apply`; then the plugin - see the upgrade guide. `openwaf.yml` is unchanged;
+  rolling back to 0.1.7 needs no edits (remove `trustedProxies` from the middleware first if you set it).
 
 ## [0.1.7] - 2026-12-30
 

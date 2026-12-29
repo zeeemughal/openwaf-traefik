@@ -44,7 +44,7 @@ works. We found no Traefik setting that keeps entrypoint middlewares off its int
 [Take the middleware off the entrypoints](../getting-started/turn-off.md#take-the-middleware-off-the-entrypoints).
 
 - **Catalog plugin not downloaded**: Traefik needs outbound access to the plugin catalog when it starts, and
-  `moduleName: github.com/zeeemughal/traefik-openwaf` with `version: v0.2.0` under `experimental.plugins.openwaf`.
+  `moduleName: github.com/zeeemughal/traefik-openwaf` with `version: v0.3.0` under `experimental.plugins.openwaf`.
 - **The plugin folder is missing** (local plugin) in the container: on Dokploy, [copy it back](../getting-started/dokploy.md#recovery-all-sites-404).
   On plain Traefik, check the volume path (`.../openwaf-traefik/plugin:/plugins-local/src/github.com/zeeemughal/openwaf-traefik/plugin`).
 - **The module name does not match**: `moduleName` must be `github.com/zeeemughal/openwaf-traefik/plugin` for the
@@ -88,7 +88,7 @@ To keep sites online while you fix it: set `failOpen: true` ([how](../getting-st
 ## Every site answers 511
 
 The plugin sends no engine key, so the engine refuses every request and the old plugin passes the `511` on. This is
-the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use the catalog plugin v0.2.0
+the catalog plugin **v0.1.0**, or a local plugin copied before OpenWAF 0.1.0. Use the catalog plugin v0.3.0
 ([how](../getting-started/dokploy.md#6-turn-it-on-static-configuration)) or this repository's plugin (copy it again: [Upgrade](upgrade.md)).
 
 ## The logs show Traefik's address, not the visitor's
@@ -126,7 +126,7 @@ knows which proxies to trust ([Behind a CDN or another proxy](../guides/behind-a
 
 Dokploy re-creates `dokploy-traefik` when you change its settings. With the local plugin, the copied plugin is gone
 and every site answers 404. Follow [Recovery: all sites 404](../getting-started/dokploy.md#recovery-all-sites-404).
-The [catalog plugin v0.2.0](../getting-started/dokploy.md#6-turn-it-on-static-configuration) (the default in the Dokploy quick start) avoids this: Traefik downloads it.
+The [catalog plugin v0.3.0](../getting-started/dokploy.md#6-turn-it-on-static-configuration) (the default in the Dokploy quick start) avoids this: Traefik downloads it.
 
 ## A normal request gets 403
 

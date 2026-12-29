@@ -10,8 +10,8 @@ configuration come from the Git repository: use the release tag, so they match t
 
 `openwaf serve` asks GitHub's API at most once a day whether a newer release exists. When there is one:
 
-- `openwaf status`: `update:     OpenWAF 0.1.8 is available (you run 0.1.7) - release notes https://github.com/...;
-  upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.8`
+- `openwaf status`: `update:     OpenWAF 0.1.9 is available (you run 0.1.8) - release notes https://github.com/...;
+  upgrade on the host: cd <checkout>/deploy && sudo ./upgrade.sh v0.1.9`
 - the REST API / MCP `status`: `update` (`enabled`, `current`, `latest`, `update_available`, `release_url`,
   `upgrade_command`, `checked_at`, `ok`, `error`),
 - the web UI: a banner on the Overview with the upgrade command. **Dismiss** hides it in that browser until a newer
@@ -37,8 +37,8 @@ again the next day.
 
 ```sh
 cd openwaf-traefik/deploy
-sudo ./upgrade.sh --dry-run v0.1.8     # optional: the checks, and the commands it would run
-sudo ./upgrade.sh v0.1.8               # without a version: the latest release the update check found
+sudo ./upgrade.sh --dry-run v0.1.9     # optional: the checks, and the commands it would run
+sudo ./upgrade.sh v0.1.9               # without a version: the latest release the update check found
 ```
 
 Before it changes anything it checks, and stops on the first problem:
@@ -65,7 +65,7 @@ The compose command: plain `docker compose` in `deploy/`, which reads `COMPOSE_F
 `deploy/.env` ([below](#use-the-same-compose-files-and-profiles-every-time)), or your own in `OPENWAF_COMPOSE`:
 
 ```sh
-sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.8
+sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.9
 ```
 
 The git commands run as the owner of the checkout (not as root). `sudo ./upgrade.sh` runs files of the checkout as
@@ -140,7 +140,7 @@ By hand (what [the script](#upgrade-with-the-script) does):
 
 ```sh
 git fetch --tags
-git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.7
+git checkout <tag>                                 # the new release tag from the changelog, e.g. v0.1.8
 wafc pull                                          # or `wafc build` when you build from source
 wafc up -d                                         # built from source: wafc up -d --build
 wafc up -d --force-recreate openwaf-engine         # SKIP if `up -d` already printed "...openwaf-engine-1 Recreated"
@@ -208,6 +208,23 @@ docker exec openwaf-backend openwaf test
 
 Traefik logs one harmless `ERR middleware "openwaf@file" does not exist` for `routerName=acme-http@internal` at every
 start (its internal router starts before the file provider has loaded); ignore that line.
+
+## Upgrading from 0.1.7 to 0.1.8
+
+`sudo ./upgrade.sh v0.1.8` in `deploy/`, or the [steps](#steps) by hand: `git checkout v0.1.8`, `wafc pull`,
+`wafc up -d`, `openwaf apply`. The engine image and the engine's files are unchanged, so `up -d` does not re-create
+the engine and the `--force-recreate` line is not needed.
+
+- **The Traefik plugin changed:** update it in Traefik ([steps](#steps), the plugin part): catalog plugin
+  `version: v0.3.0`, or the local plugin of the checkout, then restart Traefik. `upgrade.sh` reminds you of this at
+  the end; it does not restart Traefik.
+- **`trustedProxies`** (optional, new): for sites behind a CDN or another proxy. Set it together with the
+  entrypoint's `forwardedHeaders.trustedIPs` ([Behind a CDN or another proxy](../guides/behind-a-proxy.md)).
+- **`engineKeyFile` and `trustedProxies` are accepted only on a middleware whose name ends in `@file`** (Traefik's
+  file provider).
+
+Rolling back to 0.1.7 needs no edits to `openwaf.yml`. Remove `trustedProxies` from the middleware first if you set
+it: the plugin of 0.1.7 (and the catalog plugin v0.2.0) does not have the option.
 
 ## Upgrading from 0.1.6 to 0.1.7
 
@@ -395,7 +412,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
       (Dokploy: [step 2](../getting-started/dokploy.md#2-make-a-folder-for-the-engine-key); plain Traefik:
       [step 3](../getting-started/traefik.md#3-make-traefiks-dynamic-folder-and-the-engine-key-folder)). Without
       it, `docker compose` refuses to start the backend.
-    - `git fetch --tags && git checkout v0.1.7` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
+    - `git fetch --tags && git checkout v0.1.8` (the latest release; it includes 0.1.0's changes), then **get the new images first**: `wafc pull` (released images) or
       `wafc build` (if you built from source before, keep building: the build file in `wafc`). A build takes minutes;
       done now, it does not add to the unprotected time.
 2. **Take the WAF out of Traefik's path:** take the middleware off the entrypoints
@@ -406,7 +423,7 @@ Traefik's path for that time - your sites are unprotected meanwhile, so prepare 
 4. **In Traefik's dynamic `openwaf.yml`**: remove `engineKey: ...` if you had it (the plugin now refuses a middleware
    with it), and add `engineKeyFile:` with the key's path inside the Traefik container. Check with
    `docker exec <traefik> test -r <that path>`.
-5. **Update the plugin** (above): the local plugin of this checkout, or the catalog plugin **v0.2.0** (on Dokploy
+5. **Update the plugin** (above): the local plugin of this checkout, or the catalog plugin **v0.3.0** (on Dokploy
    the default now - [step 6](../getting-started/dokploy.md#6-turn-it-on-static-configuration); the catalog v0.1.0
    does not work).
 6. **Put the middleware back** on the entrypoints, restart Traefik, and check: `openwaf status` must show
@@ -427,6 +444,11 @@ Other changes in 0.1.0:
 - The engine's rate-limit counters always start from zero when the engine container restarts.
 
 ## Roll back
+
+!!! note "Back to 0.1.7 from 0.1.8"
+    `openwaf.yml` needs no edits. Remove `trustedProxies` from Traefik's dynamic `openwaf.yml` first if you set it
+    (the plugin of 0.1.7 and the catalog plugin v0.2.0 do not have it), then put the older plugin back (catalog
+    `version: v0.2.0`, or the local plugin of the checkout) and restart Traefik.
 
 !!! note "Back to 0.1.6 from 0.1.7"
     `openwaf.yml` needs no edits, and 0.1.6 ignores `data/upgrade-backups/`. With `OPENWAF_ENGINE_KEY_GID`: the key

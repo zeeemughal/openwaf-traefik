@@ -31,7 +31,7 @@ where they run and how you install them.
 | Per-app settings from Docker labels | - | Yes (only stricter by default) |
 | Large request bodies (page builders) | - | **Refused over 128 KiB / 1000 fields** in block mode (limits per site and path up to 1 MiB / 5000 fields; only logged in monitor mode) - WordPress editing is blocked at the default limits ([known limitations](limitations.md)) |
 | AI assistants (MCP), REST API | - | Yes |
-| Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | With the catalog plugin v0.2.0 (the Dokploy default), Traefik downloads it again. With the local plugin, a re-created Traefik needs it copied back (Dokploy) |
+| Self-repair after the web server changes | Watchdog rebuilds and re-attaches the module | With the catalog plugin v0.3.0 (the Dokploy default), Traefik downloads it again. With the local plugin, a re-created Traefik needs it copied back (Dokploy) |
 
 ## Why the Traefik version has more steps
 
@@ -41,7 +41,7 @@ in a container that OpenWAF does not own, so today you:
 1. create folders with the right owner (`chown 999:999`), one of them for the engine key in Traefik's dynamic
    directory,
 2. write the network settings (`detect-network.sh`),
-3. give Traefik the plugin (a mount, a copy into the container on Dokploy, or the catalog plugin v0.2.0),
+3. give Traefik the plugin (a mount, a copy into the container on Dokploy, or the catalog plugin v0.3.0),
 4. add the middleware to Traefik's configuration, pointing it at the engine key file.
 
 The engine key is the price of running the engine as its own container on a shared Docker network: without it any

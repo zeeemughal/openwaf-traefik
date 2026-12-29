@@ -10,8 +10,8 @@ address from `X-Forwarded-For` and sets `X-Real-Ip` to it. The engine and the ap
 from the leftmost `X-Forwarded-For` entry, which the client can choose.
 
 !!! note "Plugin version"
-    `trustedProxies` is in this repository's plugin (local plugin) from this version on. The catalog plugin gets it
-    with its next release after v0.2.0.
+    `trustedProxies` is in this repository's plugin (local plugin) from OpenWAF 0.1.8 on, and in the catalog plugin
+    from v0.3.0 on. The catalog plugin v0.2.0 does not have it.
 
 !!! warning "A CDN's ranges are shared by all of its customers"
     Trusting a CDN's ranges trusts everyone who can send requests from them, not only your own zone. Another
