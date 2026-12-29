@@ -94,7 +94,9 @@ Traefik's log then shows `engine authentication failed`. Typical causes:
 By default only root (and the backend, uid 999) can read the key file. If your Traefik runs as another user (for
 example `user: 65532:65532` with `cap_drop: [ALL]`), give the key file a group of its own:
 
-1. Pick a numeric group id that nothing else uses, e.g. `4242`. Everything in that group can read the key.
+1. Pick a numeric group id that nothing else uses, e.g. `4242`. Everything in that group can read the key. Use a
+   dedicated group, not a system group (`adm`, `docker`, ...): every member of that gid on the host can read the key
+   too. Check with `getent group 4242` on the host (no output = unused).
 2. In `deploy/.env`: `OPENWAF_ENGINE_KEY_GID=4242`. The compose file adds the backend to that group (`group_add`),
    so it can give the key file that group; the file is then mode `0640`.
 3. In Traefik's compose file: `group_add: ["4242"]` on the Traefik service, then re-create Traefik
@@ -108,8 +110,10 @@ docker exec <traefik container> test -r <engineKeyFile path> && echo "Traefik ca
 ```
 
 A key file written before the setting keeps `0600` until the next `openwaf key --rotate` (`openwaf status` warns
-about it). A value that is not a number from 1 to 2147483647 stops the backend's commands with an error. Engine
-without the backend: `sudo OPENWAF_ENGINE_KEY_GID=4242 deploy/engine-key.sh ...`.
+about it). A value that is not a number from 1 to 2147483647 (no leading zero) is refused: with a name instead of a
+number `docker compose up` does not start the backend (`group_add` fails); otherwise the backend's commands and
+`openwaf serve` stop with an error. Engine without the backend: `sudo OPENWAF_ENGINE_KEY_GID=4242
+deploy/engine-key.sh ...`.
 
 ## Rotate the key
 

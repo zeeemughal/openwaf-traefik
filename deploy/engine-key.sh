@@ -53,6 +53,7 @@ if [ "$(printf '%s\n' "$key" | wc -l | tr -d ' ')" != 1 ] || ! printf '%s' "$key
   exit 1
 fi
 if [ "$(id -u)" = 0 ]; then
+  chmod 600 "$key_file" # first: no other group can read it while the owner and group change
   chown "$owner" "$dir" "$key_file"
   [ -z "$gid" ] || chgrp "$gid" "$key_file"
   chmod 755 "$dir"
