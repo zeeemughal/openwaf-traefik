@@ -64,7 +64,7 @@ def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
 
 
-def release(repo, version, engine="", plugin=""):
+def release(repo, version, engine="", plugin="", allow=""):
     (repo / "deploy" / "docker-compose.yml").write_text(
         f"services:\n  openwaf-backend:\n    image: ghcr.io/zeeemughal/openwaf-backend:{version}   # this release\n"
     )
@@ -72,6 +72,8 @@ def release(repo, version, engine="", plugin=""):
         (repo / "engine" / "waf-vhosts.conf").write_text(engine)
     if plugin:
         (repo / "plugin" / "plugin.go").write_text(plugin)
+    if allow:
+        (repo / "engine" / "allow-nginx.conf").write_text(allow)
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", f"Release {version}")
     git(repo, "tag", f"v{version}")
@@ -168,6 +170,7 @@ def test_upgrade_runs_the_documented_steps_in_order(run, setup):
     assert positions == sorted(positions) and positions[0] > validate
     assert "release notes: https://github.com/zeeemughal/openwaf-traefik/releases/tag/v0.1.7" in result.stdout
     assert "Traefik plugin changed" not in result.stdout
+    assert "compose up -d --force-recreate openwaf-allow" not in calls  # its file did not change
 
 
 def test_backup_is_complete_private_and_uses_a_consistent_events_db(run, setup):
@@ -211,7 +214,7 @@ def test_dry_run_changes_nothing(run, setup):
     assert result.head == "v0.1.6"
     assert not changes(result.calls) and not backups(setup)
     assert any(c.endswith(" validate") for c in result.calls)  # the checks still run
-    for line in ("+ git checkout --quiet v0.1.7", "+ docker compose up -d", "+ docker exec openwaf-backend openwaf"):
+    for line in ("+ git checkout --quiet refs/tags/v0.1.7", "+ docker compose up -d", "+ docker exec openwaf-backend"):
         assert line in result.stdout
     assert "dry run: nothing was changed" in result.stdout
 
@@ -229,6 +232,30 @@ def test_refuses_a_dirty_tracked_tree(run, setup):
     result = run("v0.1.7")
     assert result.returncode == 1 and "local changes" in result.stderr
     assert not changes(result.calls)
+
+
+def test_refuses_a_local_commit_the_release_does_not_have(run, setup):
+    (setup["install"] / "deploy" / "docker-compose.yml").write_text("edited\n")
+    git(setup["install"], "commit", "-qam", "local edit")
+    result = run("v0.1.7")
+    assert result.returncode == 1 and "leave them behind" in result.stderr
+    assert not changes(result.calls)
+
+
+def test_a_branch_named_like_the_tag_is_never_used(run, setup):
+    git(setup["upstream"], "checkout", "-q", "-b", "v0.1.9", "v0.1.6")
+    release(setup["upstream"], "0.1.9")
+    git(setup["upstream"], "tag", "-d", "v0.1.9")  # only a branch v0.1.9 remains upstream
+    git(setup["install"], "fetch", "-q", "origin", "v0.1.9:v0.1.9")
+    result = run("v0.1.9")
+    assert result.returncode == 1 and "no tag v0.1.9" in result.stderr
+
+
+def test_allow_is_recreated_when_its_file_changed(run, setup):
+    release(setup["upstream"], "0.1.8", allow="server_tokens off;")
+    result = run("v0.1.8")
+    assert result.returncode == 0, result.stderr
+    assert "compose up -d --force-recreate openwaf-allow" in result.calls
 
 
 def test_untracked_files_are_fine(run, setup):

@@ -56,7 +56,7 @@ Before it changes anything it checks, and stops on the first problem:
 It backs up `.env` and `data/backend` (`openwaf.yml`, `api-token`, the audit trail, `lists/`, and a consistent copy
 of `events.db` made by the running backend) to `deploy/data/upgrade-backups/<date>-v<old version>.<random>/`, readable by
 root only; after a successful upgrade only the newest 2 backups are kept. Then: `git checkout` of the tag, `pull`, `up -d`, the engine re-created if its files changed and `up -d`
-did not re-create it, `openwaf apply` and `openwaf status`. At the end it prints the release-notes link, and says
+did not re-create it (the same for `openwaf-allow` and `engine/allow-nginx.conf`), `openwaf apply` and `openwaf status`. At the end it prints the release-notes link, and says
 so when the Traefik plugin changed in the release - updating the plugin in Traefik stays a manual step (it
 restarts Traefik). If a step after the checkout fails, it stops and prints how to go back to the previous release;
 nothing is rolled back by itself.
@@ -68,7 +68,8 @@ The compose command: plain `docker compose` in `deploy/`, which reads `COMPOSE_F
 sudo OPENWAF_COMPOSE="docker compose --profile backend --profile ui" ./upgrade.sh v0.1.7
 ```
 
-The git commands run as the owner of the checkout (not as root). Installed from the release bundle (no git
+The git commands run as the owner of the checkout (not as root). `sudo ./upgrade.sh` runs files of the checkout as
+root: the checkout must be writable by admins only. Installed from the release bundle (no git
 checkout)? Use the [steps](#steps).
 
 !!! note "Upgrading from 0.1.6 or older"

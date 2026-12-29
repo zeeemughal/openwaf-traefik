@@ -52,6 +52,17 @@ validate_read_only() { # what deploy/upgrade.sh runs with the new backend image:
   docker run --rm --network none -v "$volume:/data:ro" --entrypoint openwaf "$(docker inspect -f '{{.Image}}' "$id")" \
     validate
 }
+compose_hashes_match() { # deploy/upgrade.sh's compose check on the real stack: config hash = the container's label
+  local svc want have
+  for svc in $(dc ps --format '{{.Service}}'); do
+    want=$(dc config --hash "$svc" | awk '{ print $2 }')
+    have=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$(dc ps -q "$svc")")
+    if [ -z "$want" ] || [ "$want" != "$have" ]; then
+      echo "$svc: config --hash $want, label $have"
+      return 1
+    fi
+  done
+}
 api_update() { # JQ-FILTER - on the REST status' update object (from another container: the port is not published)
     dc exec -T backend python -c 'import json, urllib.request as u; r = u.Request("http://127.0.0.1:8080/api/status",
 headers={"Authorization": "Bearer e2e-test-token-not-a-secret-0123456789"}); print(json.dumps(json.load(u.urlopen(r))["update"]))' |
@@ -59,6 +70,7 @@ headers={"Authorization": "Bearer e2e-test-token-not-a-secret-0123456789"}); pri
 }
 
 echo "== backend: CLI, apply, per-site modes"
+check "compose config --hash matches every running container (deploy/upgrade.sh)" compose_hashes_match
 backend_config openwaf.yml
 check "config valid" ow validate
 check "apply -> engine reloaded" ow apply
