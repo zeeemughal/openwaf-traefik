@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # OpenWAF for Traefik - backend (CLI, log collector, optional REST API / MCP over HTTP). No web UI in this image.
 # base image pinned by digest (updated by dependabot)
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
