@@ -95,7 +95,7 @@ def test_dokploy_guide_is_in_the_nav_and_complete():
         "openwaf test",
         "openwaf sites",
         "moduleName: github.com/zeeemughal/traefik-openwaf",
-        "version: v0.2.0",
+        "version: v0.3.0",
         "OPENWAF_KEY_DIR=/etc/dokploy/traefik/dynamic/openwaf",
         "/etc/dokploy/traefik/dynamic/openwaf/engine-key",
         "openwaf key --rotate",
@@ -133,7 +133,7 @@ def test_traefik_static_snippet():
     block = lines[first : first + 4]
     catalog = yaml.safe_load("\n".join(line.replace("  # ", "", 1) for line in block))
     assert catalog == {
-        "plugins": {"openwaf": {"moduleName": "github.com/zeeemughal/traefik-openwaf", "version": "v0.2.0"}}
+        "plugins": {"openwaf": {"moduleName": "github.com/zeeemughal/traefik-openwaf", "version": "v0.3.0"}}
     }
 
 

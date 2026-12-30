@@ -12,14 +12,14 @@ experimental:
     openwaf:
       moduleName: github.com/zeeemughal/openwaf-traefik/plugin
   # (b) plugin catalog (github.com/zeeemughal/traefik-openwaf): Traefik downloads it when it starts - nothing to
-  #     copy, survives re-created containers, but needs outbound access to the catalog at start. Use v0.2.0: v0.1.0
+  #     copy, survives re-created containers, but needs outbound access to the catalog at start. Use v0.3.0: v0.1.0
   #     sends no engine key (the engine refuses all its requests), does not strip client X-OpenWAF-* headers and has a
   #     weaker skipStaticFiles. The default on Dokploy (docs: getting-started/dokploy.md, step 6); replace the
   #     localPlugins block with:
   # plugins:
   #   openwaf:
   #     moduleName: github.com/zeeemughal/traefik-openwaf
-  #     version: v0.2.0                 # the first catalog release with engineKeyFile (v0.1.0 sends no engine key)
+  #     version: v0.3.0                 # the current catalog release (v0.2.0: no trustedProxies; v0.1.0: no engine key)
 entryPoints:
   web:                  # HTTP: protect it too - apps can be HTTP-only, and HTTP->HTTPS redirect routers live here
     http:

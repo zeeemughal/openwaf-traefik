@@ -1,6 +1,6 @@
 # Known limitations
 
-OpenWAF for Traefik is in early development (current release: 0.1.7). Read this page before you put it in front of
+OpenWAF for Traefik is in early development (current release: 0.1.8). Read this page before you put it in front of
 a real site. Items fixed in a release say so.
 
 !!! danger "Do not put OpenWAF in front of a WordPress site you edit"
@@ -90,7 +90,7 @@ regex-heavy input - see the [environment variables](reference/environment.md).
 ## Also good to know
 
 - **The catalog plugin v0.1.0 does not work with OpenWAF 0.1.0 and later.** It sends no engine key, so the engine refuses all its
-  requests. Use the catalog plugin **v0.2.0** (the Dokploy quick start) or this repository's plugin.
+  requests. Use the catalog plugin **v0.3.0** (the Dokploy quick start) or this repository's plugin.
 - **WebSocket messages are not inspected**, only the handshake that opens the connection.
 - **`openwaf.yml` loses its comments** when the CLI, the web UI, MCP or the REST API change it - and
   `openwaf apply` can rewrite it too, to store the counter slot of new [rate limits](guides/rate-limits.md).
